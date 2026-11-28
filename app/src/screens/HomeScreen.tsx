@@ -35,6 +35,7 @@ import {
   type PermissionState,
 } from "../components/notificationPermission";
 import { Sheet } from "../components/Sheet";
+import { PlaceVisitsSettings } from "../components/PlaceVisitsSettings";
 import { VoiceEntryTransaction } from "../components/voiceEntryTransaction";
 import { actionHaptic } from "../components/haptics";
 import * as Application from "expo-application";
@@ -95,6 +96,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
     getMonitorStatus,
   );
   const [settings, setSettings] = useState(false);
+  const [placeVisits, setPlaceVisits] = useState(false);
   const [permission, setPermission] = useState<PermissionState | null>(null);
   useEffect(() => {
     if (!settings) return;
@@ -732,140 +734,156 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
         <Ionicons name="add" size={22} color={colors.ink} />
         <Text style={{ color: colors.ink, fontSize: 15, fontWeight: "700" }}>New chat</Text>
       </Pressable>
-      <Sheet visible={settings} title="Settings" onClose={() => setSettings(false)}>
+      <Sheet
+        visible={settings}
+        title={placeVisits ? "Place visits" : "Settings"}
+        onClose={() => {
+          if (placeVisits) setPlaceVisits(false);
+          else setSettings(false);
+        }}
+        closeLabel={placeVisits ? "Back to settings" : "Close"}
+      >
         <ScrollView
+          key={placeVisits ? "place-visits" : "settings"}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ padding: 24, gap: 14 }}
         >
-          <View style={[ui.row, { justifyContent: "space-between" }]}>
-            <Text style={[ui.text, { flex: 1 }]}>Show reasoning and tool activity</Text>
-            <Switch
-              accessibilityLabel="Show reasoning and tool activity"
-              value={showActivity}
-              onValueChange={(value) => {
-                try {
-                  setShowActivity(value);
-                } catch (e) {
-                  Alert.alert("Could not save setting", String(e));
-                }
-              }}
-            />
-          </View>
-          <View style={[ui.row, { justifyContent: "space-between" }]}>
-            <Text style={[ui.text, { flex: 1 }]}>Read typed replies aloud</Text>
-            <Switch
-              accessibilityLabel="Read typed replies aloud"
-              value={speakReplies === true}
-              onValueChange={(value) => {
-                try {
-                  setSpeakReplies(value);
-                } catch (e) {
-                  Alert.alert("Could not save setting", String(e));
-                }
-              }}
-            />
-          </View>
-          <Text style={ui.muted}>
-            Voice conversations speak replies independently of this setting.
-          </Text>
-          <View style={[ui.row, { justifyContent: "space-between" }]}>
-            <Text style={[ui.text, { flex: 1 }]}>Collect response timings</Text>
-            <Switch
-              accessibilityLabel="Collect response timings"
-              value={timingEnabled}
-              onValueChange={(value) => {
-                // Apply first: turning off must clear collected timings even if saving fails.
-                conversationDiagnostics.setEnabled(value);
-                setTimingEnabled(value);
-                try {
-                  setCollectTimings(value);
-                } catch {
-                  Alert.alert("Could not save setting", "It applies until the app restarts.");
-                }
-              }}
-            />
-          </View>
-          <Text style={ui.muted}>
-            The switch is remembered after a restart. Timings stay in memory only and contain
-            elapsed stages, durations, save sizes and render counts, not conversation text. Turning
-            this off clears them.
-          </Text>
-          {timingEnabled && (
-            <Button
-              secondary
-              label="Copy response timings"
-              onPress={() => {
-                void Clipboard.setStringAsync(
-                  JSON.stringify(conversationDiagnostics.report()),
-                ).catch(() => Alert.alert("Could not copy timings"));
-              }}
-            />
-          )}
-          <Text style={ui.text}>
-            Background connection monitor:{" "}
-            {monitorMode === "whileturnruns" ? "while a turn runs" : monitorMode}
-          </Text>
-          <Text accessibilityLiveRegion="polite" style={ui.muted}>
-            {monitorStatusText[monitorState]}
-            {monitorState === "running" || monitorState === "finishing"
-              ? ` · ${state.connection === "ready" ? "Connected" : connectionMessage(state.connection)}`
-              : ""}
-          </Text>
-          <View style={[ui.row, { flexWrap: "wrap" }]}>
-            {(["off", "whileturnruns", "always"] as const).map((mode) => (
+          {placeVisits ? (
+            <PlaceVisitsSettings />
+          ) : (
+            <>
+              <View style={[ui.row, { justifyContent: "space-between" }]}>
+                <Text style={[ui.text, { flex: 1 }]}>Show reasoning and tool activity</Text>
+                <Switch
+                  accessibilityLabel="Show reasoning and tool activity"
+                  value={showActivity}
+                  onValueChange={(value) => {
+                    try {
+                      setShowActivity(value);
+                    } catch (e) {
+                      Alert.alert("Could not save setting", String(e));
+                    }
+                  }}
+                />
+              </View>
+              <View style={[ui.row, { justifyContent: "space-between" }]}>
+                <Text style={[ui.text, { flex: 1 }]}>Read typed replies aloud</Text>
+                <Switch
+                  accessibilityLabel="Read typed replies aloud"
+                  value={speakReplies === true}
+                  onValueChange={(value) => {
+                    try {
+                      setSpeakReplies(value);
+                    } catch (e) {
+                      Alert.alert("Could not save setting", String(e));
+                    }
+                  }}
+                />
+              </View>
+              <Text style={ui.muted}>
+                Voice conversations speak replies independently of this setting.
+              </Text>
+              <View style={[ui.row, { justifyContent: "space-between" }]}>
+                <Text style={[ui.text, { flex: 1 }]}>Collect response timings</Text>
+                <Switch
+                  accessibilityLabel="Collect response timings"
+                  value={timingEnabled}
+                  onValueChange={(value) => {
+                    // Apply first: turning off must clear collected timings even if saving fails.
+                    conversationDiagnostics.setEnabled(value);
+                    setTimingEnabled(value);
+                    try {
+                      setCollectTimings(value);
+                    } catch {
+                      Alert.alert("Could not save setting", "It applies until the app restarts.");
+                    }
+                  }}
+                />
+              </View>
+              <Text style={ui.muted}>
+                The switch is remembered after a restart. Timings stay in memory only and contain
+                elapsed stages, durations, save sizes and render counts, not conversation text.
+                Turning this off clears them.
+              </Text>
+              {timingEnabled && (
+                <Button
+                  secondary
+                  label="Copy response timings"
+                  onPress={() => {
+                    void Clipboard.setStringAsync(
+                      JSON.stringify(conversationDiagnostics.report()),
+                    ).catch(() => Alert.alert("Could not copy timings"));
+                  }}
+                />
+              )}
+              <Text style={ui.text}>
+                Background connection monitor:{" "}
+                {monitorMode === "whileturnruns" ? "while a turn runs" : monitorMode}
+              </Text>
+              <Text accessibilityLiveRegion="polite" style={ui.muted}>
+                {monitorStatusText[monitorState]}
+                {monitorState === "running" || monitorState === "finishing"
+                  ? ` · ${state.connection === "ready" ? "Connected" : connectionMessage(state.connection)}`
+                  : ""}
+              </Text>
+              <View style={[ui.row, { flexWrap: "wrap" }]}>
+                {(["off", "whileturnruns", "always"] as const).map((mode) => (
+                  <Button
+                    key={mode}
+                    label={
+                      mode === "whileturnruns" ? "While running" : mode === "off" ? "Off" : "Always"
+                    }
+                    secondary={monitorMode !== mode}
+                    onPress={() => {
+                      try {
+                        setMonitorMode(mode);
+                      } catch {
+                        Alert.alert("Could not save setting");
+                      }
+                    }}
+                  />
+                ))}
+              </View>
+              <Text style={ui.text}>
+                {permission === "enabled"
+                  ? "Notifications enabled"
+                  : permission === "blocked"
+                    ? "Notifications blocked"
+                    : permission === "request"
+                      ? "Notifications not enabled"
+                      : "Checking notification status…"}
+              </Text>
+              {permission && (
+                <Button
+                  label={permission === "request" ? "Enable notifications" : "Manage notifications"}
+                  secondary
+                  onPress={() => {
+                    actionHaptic();
+                    void (
+                      permission === "request"
+                        ? requestNotificationPermission().then((result) =>
+                            setPermission(notificationPermissionState(result.authorizationStatus)),
+                          )
+                        : openNotificationSettings()
+                    ).catch(() => Alert.alert("Could not open notification settings"));
+                  }}
+                />
+              )}
+              <Text style={ui.muted}>
+                Installed version {Application.nativeApplicationVersion ?? "unknown"}
+                {Application.nativeBuildVersion ? ` (${Application.nativeBuildVersion})` : ""}
+              </Text>
+              <Button label="Place visits" secondary onPress={() => setPlaceVisits(true)} />
               <Button
-                key={mode}
-                label={
-                  mode === "whileturnruns" ? "While running" : mode === "off" ? "Off" : "Always"
-                }
-                secondary={monitorMode !== mode}
+                label="Connection setup"
+                secondary
                 onPress={() => {
-                  try {
-                    setMonitorMode(mode);
-                  } catch {
-                    Alert.alert("Could not save setting");
-                  }
+                  setSettings(false);
+                  onSetup();
                 }}
               />
-            ))}
-          </View>
-          <Text style={ui.text}>
-            {permission === "enabled"
-              ? "Notifications enabled"
-              : permission === "blocked"
-                ? "Notifications blocked"
-                : permission === "request"
-                  ? "Notifications not enabled"
-                  : "Checking notification status…"}
-          </Text>
-          {permission && (
-            <Button
-              label={permission === "request" ? "Enable notifications" : "Manage notifications"}
-              secondary
-              onPress={() => {
-                actionHaptic();
-                void (
-                  permission === "request"
-                    ? requestNotificationPermission().then((result) =>
-                        setPermission(notificationPermissionState(result.authorizationStatus)),
-                      )
-                    : openNotificationSettings()
-                ).catch(() => Alert.alert("Could not open notification settings"));
-              }}
-            />
+            </>
           )}
-          <Text style={ui.muted}>
-            Installed version {Application.nativeApplicationVersion ?? "unknown"}
-            {Application.nativeBuildVersion ? ` (${Application.nativeBuildVersion})` : ""}
-          </Text>
-          <Button
-            label="Connection setup"
-            secondary
-            onPress={() => {
-              setSettings(false);
-              onSetup();
-            }}
-          />
         </ScrollView>
       </Sheet>
       <Sheet

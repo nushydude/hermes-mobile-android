@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'net.taild39a23.hermesmobile.placevisits'
+version = '1.0.0'
+
+expoModule { v2 true }
+android {
+  namespace 'net.taild39a23.hermesmobile.placevisits'
+  defaultConfig { testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
+}
+dependencies {
+  implementation 'com.google.android.gms:play-services-location:21.3.0'
+  implementation 'androidx.work:work-runtime-ktx:2.10.0'
+  testImplementation 'junit:junit:4.13.2'
+  androidTestImplementation 'androidx.test:runner:1.6.2'
+  androidTestImplementation 'junit:junit:4.13.2'
+}

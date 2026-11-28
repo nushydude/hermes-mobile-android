@@ -1,0 +1,85 @@
+package net.taild39a23.hermesmobile.placevisits
+
+import android.content.ContextWrapper
+import android.location.Location
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+
+/** Synthetic readings and isolated app-private storage. */
+class AutomaticReadingStoreTest {
+  private val context by lazy { object : ContextWrapper(InstrumentationRegistry.getInstrumentation().context) {
+    override fun getNoBackupFilesDir(): File = File(super.getNoBackupFilesDir(), "automatic-reading-tests").apply { mkdirs() }
+  } }
+  private val credential = CredentialStore.Credential("https://example.ts.net", "pv1_" + "a".repeat(42) + "A")
+  private fun file() = File(context.noBackupFilesDir, "automatic-readings-v2.db")
+  private fun reading(time: Long) = Location("synthetic").apply {
+    latitude = -33.0
+    longitude = 151.0
+    accuracy = 30f
+    this.time = time
+  }
+  @Before fun setUp() {
+    file().delete()
+    CredentialStore.save(context, credential.origin, credential.token)
+  }
+  @After fun tearDown() {
+    file().delete()
+    CredentialStore.clear(context)
+  }
+
+  @Test fun callbacksBeforeOptInAndAfterPauseAreIgnored() {
+    val store = AutomaticReadingStore(context)
+    val generation = store.enable(credential)
+    val now = System.currentTimeMillis()
+    store.add(generation, listOf(reading(now - 100_000), reading(now + 1), reading(now + 1)))
+    assertEquals(1, store.status()["pendingCount"])
+    store.pause()
+    store.add(generation, listOf(reading(now + 2)))
+    assertEquals(false, store.status()["enabled"])
+    assertEquals(0, store.status()["pendingCount"])
+  }
+
+  @Test fun staleAcknowledgementAndRejectionDoNotAffectNewEnrollment() {
+    val store = AutomaticReadingStore(context)
+    val first = store.enable(credential)
+    store.add(first, listOf(reading(System.currentTimeMillis() + 1)))
+    val oldBatch = store.batch(first)!!
+    store.pause()
+    val second = store.enable(credential)
+    store.add(second, listOf(reading(System.currentTimeMillis() + 2)))
+    assertNull(store.batch(first))
+    store.acknowledge(oldBatch)
+    assertFalse(store.disableIfCurrent(oldBatch, "automatic_readings_disabled"))
+    assertEquals(true, store.status()["enabled"])
+    assertEquals(1, store.status()["pendingCount"])
+  }
+
+  @Test fun replacingCredentialFencesAndErasesOldQueue() {
+    val store = AutomaticReadingStore(context)
+    val generation = store.enable(credential)
+    store.add(generation, listOf(reading(System.currentTimeMillis() + 1)))
+    CredentialStore.save(context, credential.origin, "pv1_" + "b".repeat(42) + "A")
+    assertNull(store.batch(generation))
+    assertEquals(false, store.status()["enabled"])
+    assertEquals("automatic_pair_again", store.status()["reason"])
+    assertEquals(0, store.status()["pendingCount"])
+  }
+
+  @Test fun expiredUnsentReadingsCannotBeUploadedAfterRestart() {
+    var now = System.currentTimeMillis()
+    val store = AutomaticReadingStore(context) { now }
+    val generation = store.enable(credential)
+    store.add(generation, listOf(reading(now)))
+    assertNotNull(store.batch(generation))
+
+    now += AutomaticReadingStore.RETENTION + 1
+    val reopened = AutomaticReadingStore(context) { now }
+    assertNull(reopened.batch(generation))
+    assertEquals(0, reopened.status()["pendingCount"])
+    assertEquals(1L, reopened.status()["expiredCount"])
+  }
+}

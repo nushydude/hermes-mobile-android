@@ -1,0 +1,163 @@
+package net.taild39a23.hermesmobile.placevisits
+
+import android.Manifest
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Build
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.location.Geofence
+import com.google.android.gms.location.GeofencingEvent
+import com.google.android.gms.location.GeofencingRequest
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.tasks.Task
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+internal suspend fun <T> Task<T>.awaitVisitTask(): T = suspendCancellableCoroutine { continuation ->
+  addOnSuccessListener { if (continuation.isActive) continuation.resume(it) }
+  addOnFailureListener { if (continuation.isActive) continuation.resumeWithException(it) }
+  addOnCanceledListener { continuation.cancel() }
+}
+
+internal object PlaceVisitCapture {
+  private val registrationLock = Mutex()
+  @Volatile private var registeredGeneration: Long? = null
+  fun invalidate() { registeredGeneration = null }
+  fun foreground(context: Context) = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+  fun background(context: Context) = Build.VERSION.SDK_INT < 29 || context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+  fun locationEnabled(context: Context): Boolean {
+    val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    return if (Build.VERSION.SDK_INT >= 28) manager.isLocationEnabled else
+      manager.isProviderEnabled(LocationManager.GPS_PROVIDER) || manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+  }
+  fun reason(context: Context): String? = when {
+    !foreground(context) -> "foreground_permission_required"
+    !background(context) -> "background_permission_required"
+    !locationEnabled(context) -> "location_disabled"
+    GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) != ConnectionResult.SUCCESS -> "geofence_unavailable"
+    else -> null
+  }
+  private fun intent(context: Context, generation: Long): PendingIntent = PendingIntent.getBroadcast(context, 17305,
+    Intent(context, PlaceVisitReceiver::class.java).setAction("net.taild39a23.hermesmobile.PLACE_VISIT").setData(Uri.parse(PlaceVisitPolicy.fenceIdentity(generation))),
+    PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+
+  @Suppress("MissingPermission")
+  suspend fun register(context: Context, expected: Long, onGeneration: (Long) -> Unit) = withTimeout(4_000) { registrationLock.withLock {
+    check(reason(context) == null) { reason(context) ?: "geofence_unavailable" }
+    val store = PlaceVisitStore(context)
+    val current = synchronized(PlaceVisitLock.lock) {
+      if (!CredentialStore.hasCredentials(context) || store.status()["recording"] != true) return@withLock null
+      store.places()
+    }
+    if (current.first != expected) return@withLock null
+    if (registeredGeneration == current.first) return@withLock current.first
+    if (current.second.isEmpty()) return@withLock null
+    val generation = synchronized(PlaceVisitLock.lock) {
+      if (!CredentialStore.hasCredentials(context) || store.status()["recording"] != true) return@withLock null
+      store.prepareRegistration(expected) ?: return@withLock null
+    }; onGeneration(generation)
+    val places = store.places().second
+    val client = LocationServices.getGeofencingClient(context)
+    val oldFences = store.rememberFence(generation) ?: return@withLock null
+    for (old in oldFences) {
+      client.removeGeofences(intent(context,old)).awaitVisitTask()
+      store.forgetFence(old)
+    }
+    if (places.isEmpty()) return@withLock null
+    val fences = places.map { place -> Geofence.Builder().setRequestId("$generation:${place.id}")
+      .setCircularRegion(place.lat, place.lon, 150f).setExpirationDuration(Geofence.NEVER_EXPIRE)
+      .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_DWELL or Geofence.GEOFENCE_TRANSITION_EXIT)
+      .setLoiteringDelay(300_000).build() }
+    synchronized(PlaceVisitLock.lock) {
+      if (!CredentialStore.hasCredentials(context) || store.status()["recording"] != true || store.places().first != generation || reason(context) != null) return@withLock null
+    }
+    client.addGeofences(GeofencingRequest.Builder().setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_DWELL).addGeofences(fences).build(), intent(context,generation)).awaitVisitTask()
+    registeredGeneration = generation
+    generation
+  } }
+  /** Recover opted-in capture when the app opens, without resetting an already registered dwell. */
+  suspend fun reconcile(context: Context) {
+    val store = PlaceVisitStore(context)
+    var generation = synchronized(PlaceVisitLock.lock) {
+      if (!CredentialStore.hasCredentials(context) || store.status()["recording"] != true) return
+      store.places().first
+    }
+    try {
+      if (reason(context) != null) {
+        store.interrupted(generation)?.let { removeIfGeneration(context,it) }
+      } else {
+        register(context,generation) { generation = it }?.let { store.resumed(it) }
+      }
+    } catch (_: Exception) {
+      store.interrupted(generation)?.let { removeIfGeneration(context,it) }
+    }
+  }
+  suspend fun removeIfGeneration(context: Context, generation: Long) = registrationLock.withLock {
+    val store = PlaceVisitStore(context)
+    val fences = store.fencesForCleanup(generation) ?: return@withLock
+    invalidate()
+    try { withTimeout(2_000) {
+      for (fence in fences) {
+        LocationServices.getGeofencingClient(context).removeGeofences(intent(context,fence)).awaitVisitTask()
+        store.forgetFence(fence)
+      }
+    } } catch (_: Exception) { }
+  }
+}
+
+class PlaceVisitReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    if (intent.action != "net.taild39a23.hermesmobile.PLACE_VISIT") return
+    val receivedGeneration = intent.data?.lastPathSegment?.toLongOrNull() ?: return
+    val result = GeofencingEvent.fromIntent(intent) ?: return
+    val pending = goAsync()
+    Thread {
+      try {
+        val store = PlaceVisitStore(context)
+        if (result.hasError()) {
+          store.interrupted(receivedGeneration)?.let { kotlinx.coroutines.runBlocking { PlaceVisitCapture.removeIfGeneration(context,it) } }
+        }
+        else {
+          val dwell = when (result.geofenceTransition) { Geofence.GEOFENCE_TRANSITION_DWELL -> true; Geofence.GEOFENCE_TRANSITION_EXIT -> false; else -> null }
+          if (dwell != null) synchronized(PlaceVisitLock.lock) {
+            if (!CredentialStore.hasCredentials(context) || PlaceVisitCapture.reason(context) != null) {
+              store.interrupted(receivedGeneration)
+            } else for (fence in result.triggeringGeofences.orEmpty()) {
+              val parts = fence.requestId.split(':', limit = 2)
+              if (parts.size == 2 && parts[0].toLongOrNull() == receivedGeneration) store.event(parts[1],receivedGeneration,dwell,System.currentTimeMillis())
+            }
+          }
+        }
+        PlaceVisitSync.schedule(context)
+      } finally { pending.finish() }
+    }.start()
+  }
+}
+
+class PlaceVisitBootReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+    val pending = goAsync()
+    Thread {
+      try {
+        val store = PlaceVisitStore(context)
+        val generation = store.places().first
+        store.interrupted(generation)
+        try { kotlinx.coroutines.runBlocking { withTimeout(7_000) { PlaceVisitCapture.reconcile(context) } } } catch (_: Exception) { /* Retry on next foreground. */ }
+        PlaceVisitSync.schedule(context)
+        try { kotlinx.coroutines.runBlocking { withTimeout(7_000) { AutomaticReadingCapture.reconcile(context) } } } catch (_: Exception) { }
+        AutomaticReadingSync.schedule(context)
+      } finally { pending.finish() }
+    }.start()
+  }
+}
