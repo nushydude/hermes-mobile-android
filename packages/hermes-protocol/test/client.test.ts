@@ -99,6 +99,40 @@ describe("canonical client transport", () => {
     client.close();
   });
 
+  it("replaces an in-flight ticket request when the network route changes", async () => {
+    const server = new FakeServer();
+    let signal: AbortSignal | null | undefined;
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      if (signal) return server.fetch(url, init);
+      signal = init?.signal;
+      return new Promise(() => {});
+    };
+    const client = make(server, { fetch });
+    const oldDial = expect(client.connect()).rejects.toThrow("cancelled");
+    await until(() => !!signal);
+    await client.reconnectNow({ networkChanged: true });
+    await oldDial;
+    expect(signal?.aborted).toBe(true);
+    expect(client.connectionState).toBe("ready");
+    expect(server.sockets).toHaveLength(1);
+    client.close();
+  });
+
+  it("reconnects over a changed route while retaining the active session", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    await client.openSession("s");
+    const previousSocket = server.socket;
+    await client.reconnectNow({ networkChanged: true });
+    expect(server.sockets).toHaveLength(2);
+    expect(server.socket).not.toBe(previousSocket);
+    expect(client.connectionState).toBe("ready");
+    expect(client.getSession("s")).toBeDefined();
+    expect(server.calls.some((call) => call.method === "session.events.since")).toBe(true);
+    client.close();
+  });
+
   it("applies the ticket deadline through response body parsing", async () => {
     const server = new FakeServer();
     let signal: AbortSignal | null | undefined;

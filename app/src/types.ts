@@ -52,6 +52,8 @@ export interface AppState {
   historyTruncated: boolean;
   credentialsConfigured: boolean;
   connection: ConnectionState;
+  gatewayUsesTailscale?: boolean;
+  vpnActive?: boolean | null;
   error: string | null;
   sessions: SessionRow[];
   activeSessionId: string | null;

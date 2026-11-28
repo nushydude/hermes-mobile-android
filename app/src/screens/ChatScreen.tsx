@@ -551,6 +551,8 @@ export function ChatScreen() {
       outbox: s.outbox,
       queuedEdits: s.queuedEdits,
       connection: s.connection,
+      gatewayUsesTailscale: s.gatewayUsesTailscale,
+      vpnActive: s.vpnActive,
       error: s.error,
     })),
     id = state.activeSessionId!,
@@ -1045,6 +1047,8 @@ export function ChatScreen() {
   }
   const status = chatStatus({
     connection: state.connection,
+    gatewayUsesTailscale: state.gatewayUsesTailscale,
+    vpnActive: state.vpnActive,
     connectionGrace,
     submitting,
     uploading,
@@ -1926,6 +1930,24 @@ export function ChatScreen() {
                 </>
               )}
             </View>
+            {state.connection !== "ready" &&
+              state.connection !== "auth-failed" &&
+              state.connection !== "incompatible" &&
+              !connectionGrace && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry connection"
+                  onPress={() => void appManager.retryConnection()}
+                  style={{
+                    minWidth: 44,
+                    minHeight: 44,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text style={{ color: colors.accent, fontWeight: "700" }}>Retry</Text>
+                </Pressable>
+              )}
             {chat?.running && (
               <Pressable
                 accessibilityRole="button"

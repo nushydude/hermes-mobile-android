@@ -12,6 +12,12 @@ test("explains incompatible and rejected-token states", () => {
   assert.match(connectionMessage("auth-failed"), /Connection setup/);
   assert.match(connectionMessage("offline"), /Tailscale/);
 });
+test("suggests connecting Tailscale only when the route and missing VPN are known", () => {
+  assert.match(connectionMessage("reconnecting", true, false), /No VPN detected/);
+  assert.doesNotMatch(connectionMessage("reconnecting", true, null), /No VPN detected/);
+  assert.doesNotMatch(connectionMessage("offline", false, false), /Tailscale/);
+  assert.match(connectionMessage("auth-failed", true, false), /Token rejected/);
+});
 test("formats nested and direct usage without exposing unknown fields", () => {
   assert.equal(
     formatUsage({
@@ -44,6 +50,18 @@ const base = {
   failedCount: 0,
   acceptedCount: 0,
 };
+test("chat keeps the VPN recovery hint when a message is waiting", () => {
+  assert.match(
+    chatStatus({
+      ...base,
+      connection: "reconnecting",
+      gatewayUsesTailscale: true,
+      vpnActive: false,
+      unsentCount: 1,
+    })?.detail,
+    /Open Tailscale/,
+  );
+});
 test("chat feedback follows actual send, run and queue state", () => {
   assert.equal(chatStatus(base), null);
   assert.equal(chatStatus({ ...base, submitting: true })?.label, "Sending");

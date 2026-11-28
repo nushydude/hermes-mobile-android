@@ -18,16 +18,20 @@ import { limitedText } from "./voiceHttp";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
 import { validAction } from "../notificationCore";
 import { buildVersion } from "../buildVersion";
+import { vpnStatus } from "./vpnStatus";
 
 const BASE = "hermes.baseUrl",
   TOKEN = "hermes.token",
   CONFIG = "hermes.config.v1";
 type Credentials = { version: 1; origin: string; token: string };
 const cacheKey = (origin: string) => `state:${origin}`;
+const usesTailscale = (origin: string) =>
+  new URL(origin).hostname.replace(/\.$/, "").endsWith(".ts.net");
 const initial = (): AppState => ({
   historyTruncated: false,
   credentialsConfigured: false,
   connection: "offline",
+  vpnActive: null,
   error: null,
   sessions: [],
   activeSessionId: null,
@@ -386,20 +390,59 @@ export class AppManager {
       await SecureStore.deleteItemAsync(BASE);
       await SecureStore.deleteItemAsync(TOKEN);
     }
-    const appListener = NativeAppState.addEventListener("change", (state) => {
-      if (state === "active") void this.client?.reconnectNow().catch(() => {});
-    });
-    if (appListener?.remove) this.cleanup.push(() => appListener.remove());
-    const unsubscribe = NetInfo.addEventListener((state) => {
-      if (state.isConnected) void this.client?.reconnectNow().catch(() => {});
-    });
-    if (unsubscribe) this.cleanup.push(unsubscribe);
+    this.watchConnectivity();
     if (credentials) {
-      this.update({ credentialsConfigured: true });
+      this.update({
+        credentialsConfigured: true,
+        gatewayUsesTailscale: usesTailscale(credentials.origin),
+      });
       this.startClient(credentials);
       void this.client!.connect().catch(() => {});
     }
   }
+  private watchConnectivity() {
+    let vpnRevision = 0;
+    let lastKnownVpn: boolean | null = null;
+    const receiveVpn = (active: boolean | null, routeChanged = false) => {
+      if (this.disposed) return;
+      const restored = active === true && (lastKnownVpn === false || routeChanged);
+      if (active !== null) lastKnownVpn = active;
+      if (this.state.vpnActive !== active) this.update({ vpnActive: active });
+      if (restored && this.state.gatewayUsesTailscale)
+        void this.client?.reconnectNow({ networkChanged: true }).catch(() => {});
+    };
+    const refreshVpn = () => {
+      const revision = ++vpnRevision;
+      void vpnStatus
+        ?.getVpnState()
+        .then((active) => {
+          if (revision === vpnRevision) receiveVpn(active);
+        })
+        .catch(() => {});
+    };
+    const vpnListener = vpnStatus?.addListener("onVpnChanged", ({ active, routeChanged }) => {
+      vpnRevision++;
+      receiveVpn(active, routeChanged);
+    });
+    if (vpnListener) this.cleanup.push(() => vpnListener.remove());
+    refreshVpn();
+
+    const appListener = NativeAppState.addEventListener("change", (state) => {
+      if (state !== "active") return;
+      refreshVpn();
+      void this.client?.reconnectNow().catch(() => {});
+    });
+    if (appListener?.remove) this.cleanup.push(() => appListener.remove());
+    const unsubscribe = NetInfo.addEventListener((state) => {
+      if (!vpnStatus) receiveVpn(state.type === "vpn" && state.isConnected ? true : null);
+      if (state.isConnected) void this.client?.reconnectNow().catch(() => {});
+    });
+    if (unsubscribe) this.cleanup.push(unsubscribe);
+  }
+  retryConnection = () => {
+    if (this.state.connection === "ready") return;
+    void this.client?.reconnectNow({ networkChanged: true }).catch(() => {});
+  };
   private restoreCache(c: any) {
     this.draftRevision = Math.max(this.draftRevision, Number(c.draftRevision) || 0);
     this.recent = Array.isArray(c.recent) ? c.recent.slice(0, 8) : [];
@@ -793,6 +836,7 @@ export class AppManager {
         }
         this.update({
           credentialsConfigured: true,
+          gatewayUsesTailscale: usesTailscale(origin),
           connection: staged.client.connectionState,
           error: null,
           secureRequest: null,

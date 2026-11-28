@@ -1,4 +1,8 @@
-export function connectionMessage(state: string): string {
+export function connectionMessage(
+  state: string,
+  gatewayUsesTailscale?: boolean,
+  vpnActive?: boolean | null,
+): string {
   switch (state) {
     case "ready":
       return "Connected";
@@ -6,11 +10,13 @@ export function connectionMessage(state: string): string {
       return "Token rejected. Open Connection setup to scan a new code.";
     case "incompatible":
       return "Hermes was updated or this endpoint does not support shared sessions. The app may need updating.";
-    case "connecting":
-      return "Connecting to Hermes…";
-    default:
-      return "Connection unavailable. Check Tailscale and that the PC is awake. Showing saved sessions.";
   }
+  if (gatewayUsesTailscale && vpnActive === false)
+    return "No VPN detected. Open Tailscale and connect, then return here.";
+  if (state === "connecting") return "Connecting to Hermes…";
+  return gatewayUsesTailscale === false
+    ? "Connection unavailable. Check that the PC is awake. Showing saved sessions."
+    : "Connection unavailable. Check Tailscale and that the PC is awake. Showing saved sessions.";
 }
 
 export function localMessageStatusLabel(status: string): string {
@@ -44,6 +50,8 @@ export function formatUsage(value: unknown): string {
 
 export type ChatStatusInput = {
   connection: string;
+  gatewayUsesTailscale?: boolean;
+  vpnActive?: boolean | null;
   connectionGrace?: boolean;
   submitting: boolean;
   uploading: boolean;
@@ -94,6 +102,19 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
       return { label: "Message saved", detail: "Waiting to send", tone: "active", spinning: false };
     return null;
   }
+  if (
+    input.connection !== "ready" &&
+    input.connection !== "auth-failed" &&
+    input.connection !== "incompatible" &&
+    input.gatewayUsesTailscale &&
+    input.vpnActive === false
+  )
+    return {
+      label: "No VPN detected",
+      detail: "Open Tailscale and connect, then return here",
+      tone: "warning",
+      spinning: false,
+    };
   if (input.connection !== "ready")
     return {
       label:

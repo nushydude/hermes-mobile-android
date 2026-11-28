@@ -23,6 +23,21 @@ const mocks = vi.hoisted(() => ({
   readHook: null as null | ((key: string) => Promise<void>),
   ackReceipt: {} as any,
   receiptResult: {} as any,
+  vpnSnapshot: null as boolean | null,
+  vpnListener: null as null | ((event: { active: boolean | null; routeChanged?: boolean }) => void),
+}));
+vi.mock("./vpnStatus", () => ({
+  vpnStatus: {
+    getVpnState: async () => mocks.vpnSnapshot,
+    addListener: (_name: string, listener: NonNullable<typeof mocks.vpnListener>) => {
+      mocks.vpnListener = listener;
+      return {
+        remove: () => {
+          mocks.vpnListener = null;
+        },
+      };
+    },
+  },
 }));
 vi.mock("react-native", () => ({ AppState: { addEventListener: vi.fn() } }));
 vi.mock("@react-native-community/netinfo", () => ({ default: { addEventListener: vi.fn() } }));
@@ -118,7 +133,7 @@ vi.mock("@hermes-mobile/protocol", () => ({
     }
     async detachSession() {}
     close() {}
-    reconnectNow() {}
+    reconnectNow = vi.fn(async () => {});
     getSession() {
       return { execution_generation: 1 };
     }
@@ -311,6 +326,33 @@ describe("durable outbox", () => {
 });
 
 describe("connection lifecycle", () => {
+  it("replaces a stale transport when a Tailscale VPN appears or is recreated", async () => {
+    mocks.secure.set("hermes.baseUrl", "https://gateway.example.ts.net");
+    mocks.secure.set("hermes.token", "secret");
+    mocks.vpnSnapshot = false;
+    const manager = new AppManager();
+    try {
+      await manager.initialize();
+      expect(manager.getState()).toMatchObject({ vpnActive: false, gatewayUsesTailscale: true });
+      const client = mocks.clients[0];
+      mocks.vpnListener?.({ active: null });
+      mocks.vpnListener?.({ active: true });
+      mocks.vpnListener?.({ active: true });
+      expect(client.reconnectNow).toHaveBeenCalledExactlyOnceWith({ networkChanged: true });
+      mocks.vpnListener?.({ active: null });
+      mocks.vpnListener?.({ active: true, routeChanged: true });
+      mocks.vpnListener?.({ active: true });
+      expect(client.reconnectNow.mock.calls).toEqual([
+        [{ networkChanged: true }],
+        [{ networkChanged: true }],
+      ]);
+    } finally {
+      manager.dispose();
+      mocks.vpnSnapshot = null;
+    }
+    expect(mocks.vpnListener).toBeNull();
+  });
+
   it("initializes once and cancels an open secret request when withdrawn", async () => {
     mocks.secure.set("hermes.baseUrl", "https://example.test");
     mocks.secure.set("hermes.token", "secret");

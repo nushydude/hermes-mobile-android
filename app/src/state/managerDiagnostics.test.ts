@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("react-native", () => ({ AppState: { addEventListener: vi.fn() } }));
 vi.mock("@react-native-community/netinfo", () => ({ default: { addEventListener: vi.fn() } }));
+vi.mock("./vpnStatus", () => ({ vpnStatus: null }));
 vi.mock("expo-secure-store", () => ({
   getItemAsync: async (k: string) => h.secure.get(k) ?? null,
   setItemAsync: async (k: string, v: string) => {

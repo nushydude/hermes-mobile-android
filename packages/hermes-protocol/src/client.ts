@@ -137,6 +137,7 @@ export class CanonicalClient {
   private openedAt: number | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private ticketController: AbortController | null = null;
+  private cancelHandshake: (() => void) | null = null;
   private connecting: Promise<void> | null = null;
   private readyWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
   private state: ConnectionState = "offline";
@@ -200,14 +201,13 @@ export class CanonicalClient {
       this.retryTimer = null;
     }
     if (this.connecting) return this.connecting;
-    this.setState(this.attempt ? "reconnecting" : "connecting");
+    this.setState(this.attempt || this.state === "reconnecting" ? "reconnecting" : "connecting");
     const work = this.dial();
     this.connecting = work;
     try {
       await work;
     } catch (error) {
-      if (this.desired && this.state !== "incompatible" && this.state !== "auth-failed")
-        this.scheduleReconnect();
+      if (this.connecting === work) this.scheduleReconnect();
       throw error;
     } finally {
       if (this.connecting === work) this.connecting = null;
@@ -273,6 +273,8 @@ export class CanonicalClient {
       resolveReady = resolve;
       rejectReady = reject;
     });
+    const cancelHandshake = () => rejectReady(new Error("Connection cancelled"));
+    this.cancelHandshake = cancelHandshake;
     let gotReady = false;
     const timer = setTimeout(
       () => rejectReady(new Error("Gateway ready timed out")),
@@ -330,11 +332,17 @@ export class CanonicalClient {
     socket.addEventListener("error", lost);
     try {
       const first = await ready;
+      if (generation !== this.generation || this.socket !== socket)
+        throw new Error("Connection cancelled");
       if (object(first.payload).heartbeat === true) this.channel.startHeartbeat();
       // The vendored channel advertises capabilities upon gateway.ready. This explicit
       // call observes acceptance before any session work rather than assuming it.
       await this.channel.request("client.capabilities", { server_requests: true });
+      if (generation !== this.generation || this.socket !== socket)
+        throw new Error("Connection cancelled");
       const description = await this.channel.request<RuntimeDescription>("runtime.describe", {});
+      if (generation !== this.generation || this.socket !== socket)
+        throw new Error("Connection cancelled");
       if (
         !Array.isArray(description?.capabilities) ||
         !Array.isArray(description?.session_create?.parameters) ||
@@ -358,6 +366,7 @@ export class CanonicalClient {
       throw error;
     } finally {
       clearTimeout(timer);
+      if (this.cancelHandshake === cancelHandshake) this.cancelHandshake = null;
     }
   }
 
@@ -394,27 +403,42 @@ export class CanonicalClient {
     }, wait);
   }
 
-  close(): void {
-    this.desired = false;
+  private resetTransport(): void {
     this.generation++;
+    this.connecting = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.ticketController?.abort();
     this.ticketController = null;
+    this.cancelHandshake?.();
+    this.cancelHandshake = null;
     const socket = this.socket;
     this.socket = null;
     this.channel.detach(new Error("Gateway closed"));
     this.unboundEvents = [];
     this.abortServerRequests();
     socket?.close();
+  }
+
+  close(): void {
+    this.desired = false;
+    this.resetTransport();
     this.setState("offline");
     for (const waiter of this.readyWaiters) waiter.reject(new Error("Gateway closed"));
     this.readyWaiters.clear();
   }
 
-  /** Call on app foreground/network change to bypass an existing retry delay. */
-  reconnectNow(): Promise<void> {
+  /** Bypass backoff, or replace a transport opened before the network route changed. */
+  reconnectNow({ networkChanged = false }: { networkChanged?: boolean } = {}): Promise<void> {
+    if (this.state === "auth-failed" || this.state === "incompatible") return Promise.resolve();
     if (!this.desired) return this.connect();
+    if (networkChanged) {
+      this.resetTransport();
+      this.openedAt = null;
+      this.attempt = 0;
+      this.setState("reconnecting");
+      return this.connect();
+    }
     if (this.state === "ready") return Promise.resolve();
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
@@ -743,6 +767,7 @@ export class CanonicalClient {
           last_sequence: session.cursor,
           replay_epoch: session.replayEpoch,
         } satisfies CanonicalRpcMethods["session.events.since"]["params"]);
+        if (generation !== this.generation) throw new Error("Connection changed during replay");
         if (session.cancelled) return;
         if (!Array.isArray(replay?.events)) throw new Error("Invalid replay response");
         rebuild =
@@ -753,6 +778,7 @@ export class CanonicalClient {
       }
       if (generation !== this.generation) throw new Error("Connection changed during replay");
       const snapshot = await this.resumeSnapshot(session);
+      if (generation !== this.generation) throw new Error("Connection changed during replay");
       // The authority catches up events published after events.since during attach.
       // They can arrive before the resume response and therefore sit in hold. Do
       // not jump over those frames to snapshot.last_sequence before flushing them.
@@ -762,6 +788,7 @@ export class CanonicalClient {
       this.flushHold(session);
       if (session.rebuilding) await session.rebuilding;
     } catch (error) {
+      if (generation !== this.generation) throw error;
       session.hold = null;
       if (error instanceof SessionDetachedError) return;
       // Only the gateway's structured, specific not-found refusal proves this

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentRef,
+} from "react";
 import {
   Alert,
   FlatList,
@@ -80,6 +87,8 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
     outbox: s.outbox,
     queuedEdits: s.queuedEdits,
     connection: s.connection,
+    gatewayUsesTailscale: s.gatewayUsesTailscale,
+    vpnActive: s.vpnActive,
     error: s.error,
     historyTruncated: s.historyTruncated,
   }));
@@ -299,6 +308,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
   const selectionGeneration = useRef(0);
   selectedRef.current = selected;
   const [rename, setRename] = useState("");
+  const renameInput = useRef<ComponentRef<typeof TextInput>>(null);
   const [renaming, setRenaming] = useState(false);
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState("");
@@ -391,9 +401,29 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
           </Pressable>
         </View>
         {state.connection !== "ready" && !connectionGrace && (
-          <Text style={{ color: colors.warning, fontSize: 13 }}>
-            {connectionMessage(state.connection)}
-          </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text
+              accessibilityLiveRegion="polite"
+              style={{ color: colors.warning, fontSize: 13, flex: 1 }}
+            >
+              {connectionMessage(state.connection, state.gatewayUsesTailscale, state.vpnActive)}
+            </Text>
+            {state.connection !== "auth-failed" && state.connection !== "incompatible" && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Retry connection"
+                onPress={() => void appManager.retryConnection()}
+                style={{
+                  minWidth: 44,
+                  minHeight: 44,
+                  justifyContent: "center",
+                  alignItems: "center",
+                }}
+              >
+                <Text style={{ color: colors.accent, fontWeight: "700" }}>Retry</Text>
+              </Pressable>
+            )}
+          </View>
         )}
         {state.historyTruncated && (
           <Text style={ui.muted}>
@@ -823,7 +853,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
               <Text accessibilityLiveRegion="polite" style={ui.muted}>
                 {monitorStatusText[monitorState]}
                 {monitorState === "running" || monitorState === "finishing"
-                  ? ` · ${state.connection === "ready" ? "Connected" : connectionMessage(state.connection)}`
+                  ? ` · ${state.connection === "ready" ? "Connected" : connectionMessage(state.connection, state.gatewayUsesTailscale, state.vpnActive)}`
                   : ""}
               </Text>
               <View style={[ui.row, { flexWrap: "wrap" }]}>
@@ -1047,16 +1077,57 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
         >
           {renaming ? (
             <>
-              <TextInput
-                accessibilityLabel="Session title"
-                autoFocus
-                value={rename}
-                onChangeText={(value) => {
-                  setRename(value);
-                  setRenameError("");
-                }}
-                style={ui.input}
-              />
+              <View
+                style={[
+                  ui.input,
+                  {
+                    flexDirection: "row",
+                    alignItems: "center",
+                    paddingVertical: 0,
+                    paddingHorizontal: 0,
+                  },
+                ]}
+              >
+                <TextInput
+                  ref={renameInput}
+                  accessibilityLabel="Session title"
+                  autoFocus
+                  editable={!renameBusy}
+                  value={rename}
+                  onChangeText={(value) => {
+                    setRename(value);
+                    setRenameError("");
+                  }}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    minHeight: 48,
+                    paddingHorizontal: 14,
+                    color: colors.text,
+                    fontSize: 16,
+                  }}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear session title"
+                  accessibilityState={{ disabled: renameBusy || !rename }}
+                  disabled={renameBusy || !rename}
+                  onPress={() => {
+                    setRename("");
+                    setRenameError("");
+                    renameInput.current?.focus();
+                  }}
+                  style={{
+                    width: 48,
+                    height: 48,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    opacity: renameBusy || !rename ? 0.4 : 1,
+                  }}
+                >
+                  <Ionicons name="close-circle" size={24} color={colors.muted} />
+                </Pressable>
+              </View>
               {!!renameError && <Text style={{ color: colors.warning }}>{renameError}</Text>}
               <Button
                 label={renameBusy ? "Saving…" : "Save"}
