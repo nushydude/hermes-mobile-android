@@ -156,7 +156,7 @@ class PlaceVisitBootReceiver : BroadcastReceiver() {
         try { kotlinx.coroutines.runBlocking { withTimeout(7_000) { PlaceVisitCapture.reconcile(context) } } } catch (_: Exception) { /* Retry on next foreground. */ }
         PlaceVisitSync.schedule(context)
         try { kotlinx.coroutines.runBlocking { withTimeout(7_000) { AutomaticReadingCapture.reconcile(context) } } } catch (_: Exception) { }
-        AutomaticReadingSync.schedule(context)
+        runCatching { AutomaticReadingSync.schedule(context) }
       } finally { pending.finish() }
     }.start()
   }

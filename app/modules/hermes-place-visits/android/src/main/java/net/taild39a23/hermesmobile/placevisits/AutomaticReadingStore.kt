@@ -2,6 +2,7 @@ package net.taild39a23.hermesmobile.placevisits
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.location.Location
 import org.json.JSONObject
 import java.io.File
@@ -18,7 +19,11 @@ internal class AutomaticReadingStore(context: Context, private val clock: () -> 
   private fun <T> transaction(block: () -> T): T = synchronized(PlaceVisitLock.lock) {
     db = SQLiteDatabase.openOrCreateDatabase(file, null)
     try {
-      db.execSQL("PRAGMA secure_delete=ON")
+      // Android requires the query API for pragmas that return a result row.
+      db.rawQuery("PRAGMA secure_delete=ON", null).use { result ->
+        if (!result.moveToFirst() || result.getInt(0) != 1)
+          throw SQLiteException("secure_delete_unavailable")
+      }
       db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
       db.execSQL("CREATE TABLE IF NOT EXISTS readings (id TEXT PRIMARY KEY, captured INTEGER NOT NULL, payload TEXT NOT NULL)")
       db.beginTransaction()

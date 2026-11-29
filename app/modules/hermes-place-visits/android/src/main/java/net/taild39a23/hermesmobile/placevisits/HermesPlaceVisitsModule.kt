@@ -32,7 +32,7 @@ class HermesPlaceVisitsModule : Module() {
           PlaceVisitSync.schedule(context)
         }
         try { withTimeout(7_000) { AutomaticReadingCapture.reconcile(context) } } catch (_: Exception) { }
-        AutomaticReadingSync.schedule(context)
+        runCatching { AutomaticReadingSync.schedule(context) }
       }
     }
     AsyncFunction("automaticStatus") Coroutine { ->

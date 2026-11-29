@@ -83,6 +83,8 @@ class AutomaticReadingReceiver : BroadcastReceiver() {
           }
         }
         AutomaticReadingSync.schedule(context)
+      } catch (_: android.database.sqlite.SQLiteException) {
+        // Keep the app usable if the optional location store cannot be opened.
       } finally { pending.finish() }
     }.start()
   }

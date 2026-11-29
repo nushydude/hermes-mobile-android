@@ -31,6 +31,13 @@ class AutomaticReadingStoreTest {
     CredentialStore.clear(context)
   }
 
+  @Test fun opensTheQueueAtStartupWithRecordingOff() {
+    val store = AutomaticReadingStore(context)
+    assertNull(store.generation())
+    assertEquals(false, store.status()["enabled"])
+    assertEquals(0, store.status()["pendingCount"])
+  }
+
   @Test fun callbacksBeforeOptInAndAfterPauseAreIgnored() {
     val store = AutomaticReadingStore(context)
     val generation = store.enable(credential)
