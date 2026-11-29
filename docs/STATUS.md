@@ -8,7 +8,10 @@ Recorded 18 November 2026. This is a documentation snapshot, not a live service-
 
 ## Release
 
-Last recorded successful installation: **[0.3.3 (10)](releases/0.3.3.md)** on the owner's Pixel.
+Last recorded successful installation: **[0.3.8 (15)](releases/0.3.8.md)** on the owner's Pixel.
+The installed APK hash matches the reviewed build. Android Back behavior remains an owner check.
+
+Earlier recorded installation: **[0.3.3 (10)](releases/0.3.3.md)** on the owner's Pixel.
 `adb install -r` returned Success and package metadata confirmed version/code. Previous installed
 build: 0.3.2 (9). No app launch or phone behavior tests were performed during this installation.
 
