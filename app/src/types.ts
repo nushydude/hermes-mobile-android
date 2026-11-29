@@ -56,6 +56,7 @@ export interface AppState {
   vpnActive?: boolean | null;
   error: string | null;
   sessions: SessionRow[];
+  pendingSessionTitles: Record<string, string>;
   activeSessionId: string | null;
   chats: Record<string, ChatState>;
   drafts: Record<string, string>;

@@ -547,6 +547,7 @@ export function ChatScreen() {
       activeSessionId: s.activeSessionId,
       chat: s.chats[s.activeSessionId!],
       sessions: s.sessions,
+      pendingTitle: s.pendingSessionTitles[s.activeSessionId ?? ""],
       drafts: s.drafts,
       outbox: s.outbox,
       queuedEdits: s.queuedEdits,
@@ -558,6 +559,7 @@ export function ChatScreen() {
     id = state.activeSessionId!,
     chat = state.chat,
     row = state.sessions.find((s) => s.id === id),
+    displayedTitle = state.pendingTitle ?? row?.title,
     draft = state.drafts[id] ?? "";
   const attachments = chat?.draftAttachments ?? [];
   const setAttachments = (value: Attachment[] | ((current: Attachment[]) => Attachment[])) => {
@@ -1622,10 +1624,11 @@ export function ChatScreen() {
           </Pressable>
           <Pressable style={{ flex: 1 }} onPress={openSettings}>
             <Text numberOfLines={1} style={[ui.text, { fontWeight: "700", fontSize: 18 }]}>
-              {row?.title || "Chat"}
+              {displayedTitle || "Chat"}
             </Text>
             <Text numberOfLines={1} style={ui.muted}>
               {currentConversationMode(chat?.snapshot?.info)} · {row?.model || "Default model"}
+              {state.pendingTitle !== undefined ? " · Saving title…" : ""}
               {chat?.running && state.connection === "ready" ? " · Running" : ""} ▾
             </Text>
           </Pressable>
@@ -2316,7 +2319,7 @@ export function ChatScreen() {
             origin={appManager.getConfiguredOrigin()}
             endpointEpoch={endpointEpoch}
             navigationRevision={navigationRevision}
-            title={row?.title || "Chat"}
+            title={displayedTitle || "Chat"}
             model={String(obj(chat?.snapshot?.info).model ?? row?.model ?? "Default model")}
             reasoning={String(obj(chat?.snapshot?.info).reasoning_effort ?? "Default reasoning")}
             reply={voice.reply}
@@ -2549,22 +2552,17 @@ export function ChatScreen() {
           <Button
             label="Rename"
             secondary
+            disabled={!title.trim() || state.pendingTitle !== undefined}
             onPress={() => {
-              const scope = settingsScope.current;
-              void appManager
-                .mutate(id, "rename", { title: title.trim() })
-                .then(() => {
-                  if (
-                    settingsScope.current === scope &&
-                    appManager.getEndpointEpoch() === endpointEpoch &&
-                    appManager.getState().activeSessionId === id
-                  )
-                    closeSettings();
-                })
-                .catch(() => {
-                  if (settingsScope.current === scope)
-                    Alert.alert("Could not rename", "Please try again.");
-                });
+              if (!title.trim() || state.pendingTitle !== undefined) return;
+              closeSettings();
+              void appManager.mutate(id, "rename", { title: title.trim() }).catch((error) => {
+                if (appManager.getEndpointEpoch() === endpointEpoch)
+                  Alert.alert(
+                    "Could not rename session",
+                    error instanceof Error ? error.message : "Please try again.",
+                  );
+              });
             }}
           />
           <Text style={ui.label}>Conversation mode</Text>

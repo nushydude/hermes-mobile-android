@@ -34,6 +34,7 @@ const initial = (): AppState => ({
   vpnActive: null,
   error: null,
   sessions: [],
+  pendingSessionTitles: {},
   activeSessionId: null,
   chats: {},
   drafts: {},
@@ -77,6 +78,7 @@ export class AppManager {
   private credentials: Credentials | null = null;
   private endpointEpoch = 0;
   private navigationRevision = 0;
+  private inventoryRevision = 0;
   private configuring = false;
   private commitSource: string | null = null;
   private commitTarget: string | null = null;
@@ -837,6 +839,7 @@ export class AppManager {
         this.update({
           credentialsConfigured: true,
           gatewayUsesTailscale: usesTailscale(origin),
+          pendingSessionTitles: {},
           connection: staged.client.connectionState,
           error: null,
           secureRequest: null,
@@ -1422,6 +1425,7 @@ export class AppManager {
     this.update({ activeSessionId: null });
   };
   private loadSessions = async (client: CanonicalClient, epoch: number) => {
+    const revision = this.inventoryRevision;
     const [live, stored] = await Promise.all([
       client.request<{ sessions: SessionRow[] }>("session.list", {
         scope: "live",
@@ -1435,6 +1439,7 @@ export class AppManager {
       }),
     ]);
     this.assertEndpointEpoch(epoch);
+    if (this.inventoryRevision !== revision) return;
     this.update({
       historyTruncated: stored.sessions.length >= 200,
       sessions: [
@@ -1507,12 +1512,13 @@ export class AppManager {
       void this.client?.detachSession(old).catch(() => {});
     }
     this.trimIdleChats();
-    await this.persist();
-    this.assertEndpointEpoch(epoch);
-    if (this.state.connection !== "ready" || this.state.chats[sessionId]?.sessionUnavailable)
+    if (this.state.connection !== "ready" || this.state.chats[sessionId]?.sessionUnavailable) {
+      await this.persist();
+      this.assertEndpointEpoch(epoch);
       return sessionId;
+    }
     const client = this.requireClient();
-    const snapshot = await client.openSession(sessionId);
+    const [snapshot] = await Promise.all([client.openSession(sessionId), this.persist()]);
     if (this.client !== client) return;
     await this.resolveSessionAlias(sessionId, snapshot.session_id, client);
     void this.recoverReceipts(snapshot.session_id, client);
@@ -1764,13 +1770,21 @@ export class AppManager {
     void this.drain();
     return submission.submission_id;
   };
-  forgetSession = async (sessionId: string, preserveLocal = false) => {
+  forgetSession = async (sessionId: string, preserveLocal = false, discardDraft = false) => {
+    this.inventoryRevision++;
     this.transcriptVersions.set(sessionId, (this.transcriptVersions.get(sessionId) ?? 0) + 1);
     this.recent = this.recent.filter((x) => x !== sessionId);
-    const chat = this.state.chats[sessionId] ?? emptyChat();
+    const before = this.state.chats[sessionId] ?? emptyChat();
+    const drafts = { ...this.state.drafts };
+    const chat = discardDraft ? { ...before, draftAttachments: [], draftAlternatives: [] } : before;
+    if (discardDraft) {
+      delete drafts[sessionId];
+      this.draftVersions.set(sessionId, (this.draftVersions.get(sessionId) ?? 0) + 1);
+      this.version(`attachments:${sessionId}`);
+    }
     const hasRecovery =
       preserveLocal &&
-      (!!(this.state.drafts[sessionId] ?? "").length ||
+      (!!(drafts[sessionId] ?? "").length ||
         !!chat.draftAttachments?.length ||
         this.state.outbox.some((x) => x.session_id === sessionId) ||
         this.state.queuedEdits.some((x) => x.session_id === sessionId) ||
@@ -1806,6 +1820,7 @@ export class AppManager {
     this.update({
       chats,
       sessions,
+      ...(discardDraft ? { drafts } : {}),
       ...(hasRecovery
         ? {
             outbox: this.state.outbox.map((x) =>
@@ -1833,30 +1848,90 @@ export class AppManager {
     });
     await this.persist();
   };
-  mutate = async (sessionId: string, operation: string, payload: Record<string, unknown>) => {
-    const client = this.requireClient();
-    if (
-      operation === "delete" &&
-      ((this.state.drafts[sessionId] ?? "").length ||
-        this.state.chats[sessionId]?.draftAttachments?.length ||
-        this.state.outbox.some((x) => x.session_id === sessionId) ||
-        this.state.queuedEdits.some((x) => x.session_id === sessionId))
-    ) {
-      throw new Error("Resolve the draft and queued messages before deleting this session.");
+  mutate = async (
+    sessionId: string,
+    operation: string,
+    payload: Record<string, unknown>,
+    options?: { discardDraft?: boolean },
+  ) => {
+    if (operation === "rename") return this.renameSession(sessionId, payload.title);
+    const deleting = operation === "delete";
+    const hasQueuedWork = (id: string) =>
+      this.state.outbox.some((x) => x.session_id === id) ||
+      this.state.queuedEdits.some((x) => x.session_id === id);
+    const draft = deleting && options?.discardDraft ? this.captureDraft(sessionId) : null;
+    const attachments = this.state.chats[sessionId]?.draftAttachments;
+    const alternatives = this.state.chats[sessionId]?.draftAlternatives;
+    if (deleting) {
+      if (hasQueuedWork(sessionId))
+        throw new Error("Resolve queued messages and edits before deleting this session.");
+      if (
+        !draft &&
+        ((this.state.drafts[sessionId] ?? "").length || attachments?.length || alternatives?.length)
+      )
+        throw new Error("Confirm discarding the unsent draft before deleting this session.");
+      if (draft && this.state.chats[sessionId]?.sessionUnavailable) {
+        await this.forgetSession(sessionId, false, true);
+        return { deleted: true };
+      }
     }
-    await client.openSession(sessionId);
+    const client = this.requireClient();
+    const snapshot = await client.openSession(sessionId);
     if (this.client !== client) throw new Error("Gateway changed");
+    if (deleting && (hasQueuedWork(sessionId) || hasQueuedWork(snapshot.session_id)))
+      throw new Error("Resolve queued messages and edits before deleting this session.");
     const result = await client.mutate(sessionId, operation, payload);
     if (this.client !== client) return result;
     if (operation === "delete") {
       await client.detachSession(sessionId).catch(() => {});
       if (this.client !== client) return result;
-      await this.forgetSession(sessionId, true);
+      await this.forgetSession(
+        sessionId,
+        true,
+        draft !== null &&
+          draft.version === (this.draftVersions.get(sessionId) ?? 0) &&
+          this.state.chats[sessionId]?.draftAttachments === attachments &&
+          this.state.chats[sessionId]?.draftAlternatives === alternatives,
+      );
       if (this.client !== client) return result;
+      if (this.state.connection === "ready") void this.refreshSessions().catch(() => {});
+      return result;
     }
     await this.refreshSessions();
     return result;
   };
+  private async renameSession(sessionId: string, value: unknown) {
+    const title = typeof value === "string" ? value.trim() : "";
+    if (!title) throw new Error("Enter a session title.");
+    const client = this.requireClient();
+    const epoch = this.endpointEpoch;
+    if (this.state.pendingSessionTitles[sessionId] !== undefined)
+      throw new Error("A title change is already being saved.");
+    this.update({
+      pendingSessionTitles: { ...this.state.pendingSessionTitles, [sessionId]: title },
+    });
+    try {
+      const snapshot = await client.openSession(sessionId);
+      this.assertEndpointEpoch(epoch);
+      const result = await client.mutate(sessionId, "rename", { title });
+      this.assertEndpointEpoch(epoch);
+      this.inventoryRevision++;
+      this.update({
+        sessions: this.state.sessions.map((row) =>
+          row.id === sessionId || row.id === snapshot.session_id ? { ...row, title } : row,
+        ),
+      });
+      void this.persist().catch(() => {});
+      return result;
+    } finally {
+      if (this.endpointEpoch === epoch) {
+        const pendingSessionTitles = { ...this.state.pendingSessionTitles };
+        delete pendingSessionTitles[sessionId];
+        this.update({ pendingSessionTitles });
+        if (this.state.connection === "ready") void this.refreshSessions().catch(() => {});
+      }
+    }
+  }
   /** Serialize a preset mutation with durable sends at the endpoint boundary. */
   setConversationMode = (
     sessionId: string,

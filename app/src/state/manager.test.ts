@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   readHook: null as null | ((key: string) => Promise<void>),
   ackReceipt: {} as any,
   receiptResult: {} as any,
+  renameHook: null as null | (() => Promise<Record<string, unknown>>),
   vpnSnapshot: null as boolean | null,
   vpnListener: null as null | ((event: { active: boolean | null; routeChanged?: boolean }) => void),
 }));
@@ -100,6 +101,10 @@ vi.mock("@hermes-mobile/protocol", () => ({
         execution_generation: 1,
         prompts: [{ prompt_id: "p", choices: ["once", "deny"] }],
       };
+    }
+    async mutate(_id: string, operation: string) {
+      if (operation === "rename") return mocks.renameHook?.();
+      throw new Error("Unexpected mutation");
     }
     async request(method: string, params: any) {
       if (method === "approval.respond") mocks.wire.push({ method, params });
@@ -326,6 +331,44 @@ describe("durable outbox", () => {
 });
 
 describe("connection lifecycle", () => {
+  it.each([true, false])(
+    "previews a rename and reconciles the gateway outcome (%s)",
+    async (accepted) => {
+      mocks.secure.set("hermes.baseUrl", "https://example.test");
+      mocks.secure.set("hermes.token", "secret");
+      mocks.storedRows = [{ id: "s", title: "Old title" }];
+      const manager = new AppManager();
+      await manager.initialize();
+      await flush();
+      let finish!: () => void;
+      mocks.renameHook = () =>
+        new Promise((resolve, reject) => {
+          finish = () => {
+            if (accepted) {
+              mocks.storedRows = [{ id: "s", title: "New title" }];
+              resolve({});
+            } else reject(new Error("Rename rejected"));
+          };
+        });
+      try {
+        const rename = manager.mutate("s", "rename", { title: " New title " });
+        const completion = accepted
+          ? expect(rename).resolves.toEqual({})
+          : expect(rename).rejects.toThrow("Rename rejected");
+        expect(manager.getState().pendingSessionTitles.s).toBe("New title");
+        expect(manager.getState().sessions[0]?.title).toBe("Old title");
+        await Promise.resolve();
+        finish();
+        await completion;
+        expect(manager.getState().pendingSessionTitles.s).toBeUndefined();
+        expect(manager.getState().sessions[0]?.title).toBe(accepted ? "New title" : "Old title");
+      } finally {
+        mocks.renameHook = null;
+        manager.dispose();
+      }
+    },
+  );
+
   it("replaces a stale transport when a Tailscale VPN appears or is recreated", async () => {
     mocks.secure.set("hermes.baseUrl", "https://gateway.example.ts.net");
     mocks.secure.set("hermes.token", "secret");
@@ -2762,7 +2805,7 @@ it("preserves new endpoint and same-endpoint recovery during delayed deletion", 
     entered();
     await blocked;
   };
-  const first = manager.mutate("same", "delete", {});
+  const first = manager.mutate("same", "delete", {}, { discardDraft: true });
   await started;
   await manager.setDraftAttachments("same", [
     { uri: "file:///fixture.png", path: "/new.png", mime: "image/png" },
@@ -2793,6 +2836,42 @@ it("preserves new endpoint and same-endpoint recovery during delayed deletion", 
     release();
     manager.dispose();
     vi.unstubAllGlobals();
+  }
+});
+
+it("discards an unsent draft and attachments only after delete succeeds", async () => {
+  mocks.rows = new Map();
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "fixture");
+  mocks.storedRows = [{ id: "s", title: "Untitled session" }];
+  const manager = new AppManager();
+  try {
+    await manager.initialize();
+    await flush();
+    manager.setDraft("s", "Unsent note");
+    await manager.setDraftAttachments("s", [
+      { uri: "file:///fixture.png", path: "/fixture.png", mime: "image/png" },
+    ]);
+    const client = mocks.clients[0];
+    client.mutate = async () => {
+      throw new Error("Delete rejected");
+    };
+    await expect(manager.mutate("s", "delete", {}, { discardDraft: true })).rejects.toThrow(
+      "Delete rejected",
+    );
+    expect(manager.getState().drafts.s).toBe("Unsent note");
+    expect(manager.getState().chats.s.draftAttachments).toHaveLength(1);
+    client.mutate = async () => {
+      mocks.storedRows = [];
+      return { deleted: true };
+    };
+    await manager.mutate("s", "delete", {}, { discardDraft: true });
+    expect(manager.getState().drafts.s).toBeUndefined();
+    expect(manager.getState().chats.s).toBeUndefined();
+    expect(manager.getState().sessions.some((row) => row.id === "s")).toBe(false);
+    expect(cachePayload(mocks.rows.get("state:https://example.test")!).drafts.s).toBeUndefined();
+  } finally {
+    manager.dispose();
   }
 });
 

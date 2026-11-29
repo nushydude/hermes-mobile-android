@@ -83,6 +83,7 @@ function age(value: unknown) {
 export function HomeScreen({ onSetup }: { onSetup: () => void }) {
   const state = useAppStore((s) => ({
     sessions: s.sessions,
+    pendingSessionTitles: s.pendingSessionTitles,
     drafts: s.drafts,
     outbox: s.outbox,
     queuedEdits: s.queuedEdits,
@@ -310,7 +311,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
   const [rename, setRename] = useState("");
   const renameInput = useRef<ComponentRef<typeof TextInput>>(null);
   const [renaming, setRenaming] = useState(false);
-  const [renameBusy, setRenameBusy] = useState(false);
+  const renameBusy = selected !== null && state.pendingSessionTitles[selected] !== undefined;
   const [renameError, setRenameError] = useState("");
   const inventory = useMemo(
     () =>
@@ -334,21 +335,34 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
     ],
   );
   const rows = useMemo(
-    () => filterSessions(state.sessions, inventory.flags, filter, search),
-    [state.sessions, inventory.flags, filter, search],
+    () =>
+      filterSessions(
+        state.sessions.map((row) => {
+          const title = state.pendingSessionTitles[row.id];
+          return title === undefined ? row : { ...row, title };
+        }),
+        inventory.flags,
+        filter,
+        search,
+      ),
+    [state.sessions, state.pendingSessionTitles, inventory.flags, filter, search],
   );
   const selectedRow = state.sessions.find((s) => s.id === selected);
   const workingCount = state.sessions.filter(
     (s) => inventory.flags[s.id]?.running && !inventory.flags[s.id]?.attention,
   ).length;
   const attentionCount = inventory.counts.attention;
-  async function action(operation: string, payload: Record<string, unknown>) {
+  async function action(
+    operation: string,
+    payload: Record<string, unknown>,
+    options?: { discardDraft?: boolean },
+  ) {
     if (!selected) return;
     const target = selected,
       epoch = endpointEpoch;
     if (appManager.getEndpointEpoch() !== epoch || selectedRef.current !== target) return;
     try {
-      await appManager.mutate(target, operation, payload);
+      await appManager.mutate(target, operation, payload, options);
       if (appManager.getEndpointEpoch() === epoch && selectedRef.current === target)
         setSelected(null);
     } catch (e) {
@@ -570,7 +584,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
                 }}
               >
                 <Text style={{ color: colors.accent, paddingVertical: 6 }}>
-                  {item.title || item.id}
+                  {state.pendingSessionTitles[item.id] ?? (item.title || item.id)}
                 </Text>
               </Pressable>
             ))}
@@ -678,6 +692,9 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
                       </Text>
                       <Text style={[ui.muted, { fontSize: 12 }]}>{age(item.last_active_at)}</Text>
                     </View>
+                    {state.pendingSessionTitles[item.id] !== undefined && (
+                      <Text style={[ui.muted, { fontSize: 12 }]}>Saving title…</Text>
+                    )}
                     <Text numberOfLines={2} style={[ui.muted, { fontSize: 14, lineHeight: 20 }]}>
                       {flags?.draft ? (
                         <>
@@ -1136,28 +1153,25 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
                   if (!selected || !rename.trim() || renameBusy) return;
                   actionHaptic();
                   const target = selected,
-                    epoch = endpointEpoch;
+                    epoch = endpointEpoch,
+                    title = rename.trim(),
+                    selection = ++selectionGeneration.current;
                   if (appManager.getEndpointEpoch() !== epoch) return;
-                  setRenameBusy(true);
-                  setRenameError("");
-                  void appManager
-                    .mutate(target, "rename", { title: rename.trim() })
-                    .then(() => {
-                      if (appManager.getEndpointEpoch() !== epoch || selectedRef.current !== target)
-                        return;
-                      setSelected(null);
-                      setRenaming(false);
-                    })
-                    .catch((e) => {
-                      if (appManager.getEndpointEpoch() !== epoch || selectedRef.current !== target)
-                        return;
-                      setRenameError(
-                        e instanceof Error
-                          ? e.message
-                          : "Could not rename session. Please try again.",
-                      );
-                    })
-                    .finally(() => setRenameBusy(false));
+                  setSelected(null);
+                  setRenaming(false);
+                  void appManager.mutate(target, "rename", { title }).catch((e) => {
+                    if (appManager.getEndpointEpoch() !== epoch) return;
+                    const message = e instanceof Error ? e.message : "Please try again.";
+                    if (
+                      selectionGeneration.current === selection &&
+                      !appManager.getState().activeSessionId
+                    ) {
+                      setSelected(target);
+                      setRenaming(true);
+                      setRename(title);
+                      setRenameError(message);
+                    } else Alert.alert("Could not rename session", message);
+                  });
                 }}
               />
               <Button
@@ -1201,23 +1215,27 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
                 onPress={() => {
                   const generation = selectionGeneration.current,
                     epoch = endpointEpoch;
-                  Alert.alert("Delete session?", "This permanently deletes the session.", [
-                    { text: "Cancel", style: "cancel" },
-                    {
-                      text: "Delete",
-                      style: "destructive",
-                      onPress: () => {
-                        if (
-                          generation === selectionGeneration.current &&
-                          appManager.getEndpointEpoch() === epoch &&
-                          selectedRef.current === selected
-                        ) {
-                          actionHaptic();
-                          void action("delete", {});
-                        }
+                  Alert.alert(
+                    "Delete session?",
+                    "This deletes the session and discards its unsent draft and attachments.",
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Delete",
+                        style: "destructive",
+                        onPress: () => {
+                          if (
+                            generation === selectionGeneration.current &&
+                            appManager.getEndpointEpoch() === epoch &&
+                            selectedRef.current === selected
+                          ) {
+                            actionHaptic();
+                            void action("delete", {}, { discardDraft: true });
+                          }
+                        },
                       },
-                    },
-                  ]);
+                    ],
+                  );
                 }}
               />
             </>
