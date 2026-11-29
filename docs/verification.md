@@ -97,6 +97,8 @@ an update failure. The owner requested to perform device behaviour testing perso
 ## Owner phone checklist
 
 - Cold start: cached readable list, connection recovery and quiet grace.
+- Open a chat and use Android Back to return to the sessions list. Check that Back dismisses the
+  keyboard or an open sheet first and follows Android's default behavior from the list.
 - Three concurrent sessions; no stream loss while switching; Desktop-phone handoff both directions.
 - Long-press actions, exact selection/quotes, loaded-message Find, history anchors and long-chat scrolling.
 - Text/image drafts across navigation/restart; filters/counts including image-only drafts.

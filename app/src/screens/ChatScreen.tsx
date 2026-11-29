@@ -33,6 +33,7 @@ import {
   Alert,
   AppState,
   ActivityIndicator,
+  BackHandler,
   FlatList,
   Image,
   KeyboardAvoidingView,
@@ -539,6 +540,15 @@ function Prompt({ value, id }: { value: unknown; id: string }) {
 type Attachment = { uri: string; path: string; mime: string };
 export function ChatScreen() {
   useRenderCounter("chat_screen");
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (appManager.getState().activeSessionId === null) return false;
+      appManager.goHome();
+      return true;
+    });
+    return () => subscription.remove();
+  }, []);
+
   const endpointEpoch = appManager.getEndpointEpoch();
   const navigationRevision = appManager.getNavigationRevision();
   const connectionGrace = useConnectionGrace();

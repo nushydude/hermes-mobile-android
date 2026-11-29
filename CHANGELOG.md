@@ -3,6 +3,10 @@
 User-facing history updated 18 November 2026. Version numbers identify the app, not the root
 npm workspace. Artifact identity and acceptance are in [release records](docs/releases/README.md).
 
+## 0.3.8 (15) - 29 November 2026 preview
+
+- Android Back returns from an open chat to the sessions list.
+
 ## 0.3.2 (9) - 18 November 2026 preview candidate
 
 - Optional bounded conversation timings and offline baseline/candidate summaries.
