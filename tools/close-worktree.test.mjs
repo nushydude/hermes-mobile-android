@@ -39,12 +39,14 @@ function close(cwd, path) {
   return result;
 }
 
-test("removes and unregisters a merged worktree with installed dependencies", (t) => {
+test("removes and unregisters a merged worktree with long dependency paths", (t) => {
   const { git, main, worktree } = fixture(t);
   git(main, "merge", "--ff-only", "feature");
   git(main, "update-ref", "refs/remotes/origin/main", "HEAD");
-  mkdirSync(join(worktree, "node_modules"));
-  writeFileSync(join(worktree, "node_modules", "generated"), "fixture");
+  git(main, "config", "core.longpaths", "false");
+  const dependency = join(worktree, "node_modules", ...Array(4).fill("dependency-".repeat(6)));
+  mkdirSync(dependency, { recursive: true });
+  writeFileSync(join(dependency, "generated"), "fixture");
   const path =
     process.platform === "win32"
       ? worktree.replace(/^[A-Z]:/i, (drive) => drive.toLowerCase())

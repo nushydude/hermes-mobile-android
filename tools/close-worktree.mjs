@@ -64,7 +64,7 @@ try {
     throw new Error("Worktree has local changes or files to retain.");
   }
 
-  git(["worktree", "remove", "--", registered]);
+  git(["-c", "core.longpaths=true", "worktree", "remove", "--", registered]);
   if (existsSync(worktree) || worktrees().includes(registered)) {
     throw new Error("Worktree closeout could not be verified.");
   }
