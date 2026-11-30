@@ -94,15 +94,20 @@ owner-side Play Protect step. See [verification](verification.md) and [release r
 
 ## Change workflow
 
-1. Read PLAN, the relevant ADR/design and protocol observations.
+1. Read the applicable ADR, design or protocol observations. Consult the relevant section of
+   [PLAN.md](../PLAN.md) when the task depends on scope, an owner decision or an implementation
+   constraint. For deployment work, follow the [machine rules](../PLAN.md#4-rules-for-the-implementing-agent).
 2. Keep changes scoped; verify internal gateway assumptions with an owned fixture before relying on them.
-3. Run affected checks, strict types and required contract/native checks. Obtain independent review
-   for consequential changes and repair demonstrated failures.
-4. Update app.json version/versionCode, app/package.json version and lockfile metadata together.
-5. Freeze source/artifact identity and record actual evidence and remaining owner acceptance.
-6. Update status, changelog, release record and relevant ADR. Install only within owner authorization.
-7. Verify test and build teardown before closing the release. After merge, run the
-   [worktree closeout](../AGENTS.md#post-merge-worktree-cleanup) for the temporary checkout if one was created.
+3. Run affected checks. For code changes, run strict types and applicable contract and native checks.
+   Obtain independent review for consequential changes and repair demonstrated failures.
+
+Keep local agent planning drafts in ignored `.hermes/plans/`. Save agreed plans meant for
+the project in [docs/plans](plans/).
+
+For a release, update app.json version/versionCode, app/package.json version and lockfile
+metadata together. Record source and artifact identity, verification and remaining owner
+acceptance. Update status, changelog, release record and relevant ADR. Install only within
+owner authorization. Follow [release and worktree closeout](../AGENTS.md#release-closeout).
 
 After a Hermes update, run `npm run check:contract` against a separate local Hermes source checkout. This check requires that checkout and is not part of a clean-clone offline quickstart; set `HERMES_HOME` when the Hermes home is nonstandard or `HERMES_SOURCE` to the source checkout. If it differs, use `npm run sync:contract`,
 inspect changes, typecheck/test and run the attended smoke procedure. Sync only copies from Hermes.

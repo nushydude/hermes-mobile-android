@@ -2,7 +2,10 @@
 
 > This remains the governing scope/constraints document. Section 2 is the original 15 November baseline; later owner-authorized follow-ups supersede earlier exclusions and checkpoints. For the current installed build and acceptance gaps, see [status](docs/STATUS.md), [setup](PC_SETUP.md), and [ADRs](docs/adr/README.md).
 
-Supersedes `spec.md` (the Gemini draft). Read this whole file before doing anything.
+Supersedes `spec.md` (the Gemini draft). Read the sections that cover the current task. The
+[implementing rules](#4-rules-for-the-implementing-agent) apply when work touches local machine
+or deployment constraints. Use [development](docs/development.md) and
+[verification](docs/verification.md) for current commands.
 
 ## 1. What is being built
 
