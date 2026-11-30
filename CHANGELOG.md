@@ -3,6 +3,10 @@
 User-facing history updated 30 November 2026. Version numbers identify the app, not the root
 npm workspace. Artifact identity and acceptance are in [release records](docs/releases/README.md).
 
+## 0.3.15 (22) - local preview
+
+- Keep healthy chats connected and deliver their queued work when the gateway confirms a recent chat is unavailable. Retain the unavailable chat’s saved work for local recovery.
+
 ## 0.3.14 (21) - 30 November 2026 local preview
 
 - Preserve the generated Android project during ordinary builds and verify the expected Preview signing certificate before replacing the prior APK.

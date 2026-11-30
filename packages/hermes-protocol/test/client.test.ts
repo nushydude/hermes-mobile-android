@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Snapshot } from "../src/index.js";
+import { SessionUnavailableError, type Snapshot } from "../src/index.js";
 import { FakeServer, make, sleep, snapshot, until, type Frame } from "./fake-gateway.js";
 
 describe("canonical client transport", () => {
@@ -254,6 +254,272 @@ describe("sessions and durable events", () => {
       client.close();
     },
   );
+
+  it.each([4001, 4004])("isolates a missing initial session with code %i", async (code) => {
+    const server = new FakeServer();
+    const unavailable: unknown[] = [];
+    const events: Frame[] = [];
+    const client = make(server, {
+      onSessionUnavailable: (...args) => unavailable.push(args),
+      onEvent: (event) => events.push(event),
+    });
+    await client.connect();
+    await client.openSession("good");
+    let pending: Frame | undefined;
+    server.custom = (_socket, frame) => {
+      if (frame.method === "session.resume" && frame.params.session_id === "bad") {
+        pending = frame;
+        return true;
+      }
+      return false;
+    };
+    const first = client.openSession("bad");
+    const second = client.openSession("bad");
+    const failures = Promise.allSettled([first, second]);
+    await until(() => !!pending);
+    server.socket.frame({
+      id: pending!.id,
+      error: { code, message: "private", data: { reason: "not_found", secret: "private" } },
+    });
+    const results = await failures;
+    expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    for (const result of results) {
+      if (result.status === "rejected") {
+        expect(result.reason).toBeInstanceOf(SessionUnavailableError);
+        expect(result.reason.message).toBe("Session is unavailable");
+      }
+    }
+    expect(unavailable).toEqual([["bad", { reason: "not_found", code }]]);
+    expect(
+      server.calls.filter(
+        (call) => call.method === "session.resume" && call.params.session_id === "bad",
+      ),
+    ).toHaveLength(1);
+    expect(client.connectionState).toBe("ready");
+    expect(client.getSession("good")?.session_id).toBe("good");
+    expect(server.tickets).toBe(1);
+    server.event(
+      "message.delta",
+      { turn_id: "t", segment: 0, offset: 0, text: "still live" },
+      1,
+      "good",
+    );
+    expect(
+      events.some((event) => event.session_id === "good" && event.payload.text === "still live"),
+    ).toBe(true);
+    client.close();
+  });
+
+  it("does not retire the socket or notify when a detached initial resume is missing", async () => {
+    const server = new FakeServer();
+    const unavailable: unknown[] = [];
+    let pending: Frame | undefined;
+    const client = make(server, { onSessionUnavailable: (...args) => unavailable.push(args) });
+    await client.connect();
+    server.custom = (_socket, frame) => {
+      if (frame.method === "session.resume") {
+        pending = frame;
+        return true;
+      }
+      return false;
+    };
+    const opened = client.openSession("bad").catch((error) => error);
+    await until(() => !!pending);
+    const detached = client.detachSession("bad").catch((error) => error);
+    server.socket.frame({
+      id: pending!.id,
+      error: { code: 4001, message: "missing", data: { reason: "not_found" } },
+    });
+    await detached;
+    expect((await opened).message).toContain("detached");
+    expect(unavailable).toEqual([]);
+    expect(client.connectionState).toBe("ready");
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it("retires the socket when detach fails after a pending resume succeeded", async () => {
+    const server = new FakeServer();
+    const unavailable: unknown[] = [];
+    let pending: Frame | undefined;
+    const client = make(server, {
+      backoff: () => 1000,
+      onSessionUnavailable: (...args) => unavailable.push(args),
+    });
+    await client.connect();
+    server.custom = (socket, frame) => {
+      if (frame.method === "session.resume") {
+        pending = frame;
+        return true;
+      }
+      if (frame.method === "session.detach") {
+        queueMicrotask(() =>
+          socket.frame({
+            id: frame.id,
+            error: { code: 4001, message: "missing", data: { reason: "not_found" } },
+          }),
+        );
+        return true;
+      }
+      return false;
+    };
+    const opened = client.openSession("bad").catch((error) => error);
+    await until(() => !!pending);
+    const detached = client.detachSession("bad").catch((error) => error);
+    server.socket.frame({ id: pending!.id, result: snapshot("bad") });
+    await detached;
+    await opened;
+    expect(unavailable).toEqual([]);
+    expect(client.connectionState).toBe("reconnecting");
+    expect(server.calls.filter((frame) => frame.method === "session.detach")).toHaveLength(1);
+    client.close();
+  });
+
+  it("does not report a missing session from a socket retired before its refusal is processed", async () => {
+    const server = new FakeServer();
+    const unavailable: unknown[] = [];
+    let pending: Frame | undefined;
+    const client = make(server, {
+      backoff: () => 1000,
+      onSessionUnavailable: (...args) => unavailable.push(args),
+    });
+    await client.connect();
+    server.custom = (_socket, frame) => {
+      if (frame.method === "session.resume") {
+        pending = frame;
+        return true;
+      }
+      return false;
+    };
+    const opened = client.openSession("bad").catch((error) => error);
+    await until(() => !!pending);
+    server.socket.frame({
+      id: pending!.id,
+      error: { code: 4001, message: "missing", data: { reason: "not_found" } },
+    });
+    server.socket.close();
+    await opened;
+    expect(unavailable).toEqual([]);
+    expect(client.connectionState).toBe("reconnecting");
+    client.close();
+  });
+
+  it("reports only an established alias and its missing owner", async () => {
+    const server = new FakeServer();
+    const unavailable: unknown[] = [];
+    const client = make(server, { onSessionUnavailable: (...args) => unavailable.push(args) });
+    await client.connect();
+    server.custom = (socket, frame) => {
+      if (frame.method === "session.resume" && frame.params.session_id === "tip") {
+        queueMicrotask(() => socket.frame({ id: frame.id, result: snapshot("owner") }));
+        return true;
+      }
+      return false;
+    };
+    await client.openSession("tip");
+    await client.detachSession("owner");
+    server.custom = (socket, frame) => {
+      if (frame.method === "session.resume" && frame.params.session_id === "owner") {
+        queueMicrotask(() =>
+          socket.frame({
+            id: frame.id,
+            error: { code: 4001, message: "missing", data: { reason: "not_found" } },
+          }),
+        );
+        return true;
+      }
+      return false;
+    };
+    await expect(client.openSession("tip")).rejects.toBeInstanceOf(SessionUnavailableError);
+    expect(unavailable).toEqual([
+      ["owner", { reason: "not_found", code: 4001 }],
+      ["tip", { reason: "not_found", code: 4001 }],
+    ]);
+    expect(client.connectionState).toBe("ready");
+    client.close();
+  });
+
+  it.each(["permission", "message-only", "malformed", "replay"])(
+    "retires the socket for an ambiguous initial %s failure",
+    async (kind) => {
+      const server = new FakeServer();
+      const unavailable: unknown[] = [];
+      const client = make(server, {
+        backoff: () => 1000,
+        onSessionUnavailable: (...args) => unavailable.push(args),
+      });
+      await client.connect();
+      server.custom = (socket, frame) => {
+        if (frame.method === "session.resume") {
+          const response =
+            kind === "permission"
+              ? { error: { code: 4001, message: "denied", data: { reason: "permission_denied" } } }
+              : kind === "message-only"
+                ? { error: { code: 4001, message: "not_found" } }
+                : kind === "malformed"
+                  ? { result: {} }
+                  : { result: { ...snapshot("bad"), running: true } };
+          queueMicrotask(() => socket.frame({ id: frame.id, ...response }));
+          return true;
+        }
+        if (kind === "replay" && frame.method === "session.events.since") {
+          queueMicrotask(() =>
+            socket.frame({
+              id: frame.id,
+              error: { code: 4001, message: "missing", data: { reason: "not_found" } },
+            }),
+          );
+          return true;
+        }
+        return false;
+      };
+      await expect(client.openSession("bad")).rejects.toThrow();
+      expect(client.connectionState).toBe("reconnecting");
+      expect(unavailable).toEqual([]);
+      client.close();
+    },
+  );
+
+  it("retires an initial acquisition whose response times out", async () => {
+    const server = new FakeServer();
+    const unavailable: unknown[] = [];
+    const client = make(server, {
+      backoff: () => 1000,
+      requestTimeoutMs: 20,
+      onSessionUnavailable: (...args) => unavailable.push(args),
+    });
+    await client.connect();
+    server.custom = (_socket, frame) => frame.method === "session.resume";
+    await expect(client.openSession("bad")).rejects.toThrow("timed out");
+    expect(client.connectionState).toBe("reconnecting");
+    expect(unavailable).toEqual([]);
+    client.close();
+  });
+
+  it("retires the socket if a refresh of an existing session is refused", async () => {
+    const server = new FakeServer();
+    const unavailable: unknown[] = [];
+    const client = make(server, {
+      backoff: () => 1000,
+      onSessionUnavailable: (...args) => unavailable.push(args),
+    });
+    await client.connect();
+    await client.openSession("s");
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume") return false;
+      queueMicrotask(() =>
+        socket.frame({
+          id: frame.id,
+          error: { code: 4001, message: "missing", data: { reason: "not_found" } },
+        }),
+      );
+      return true;
+    };
+    await expect(client.refreshSession("s")).rejects.toThrow();
+    expect(client.connectionState).toBe("reconnecting");
+    expect(unavailable).toEqual([]);
+    client.close();
+  });
 
   it.each(["permission", "malformed"])(
     "does not swallow reconnect %s failures",

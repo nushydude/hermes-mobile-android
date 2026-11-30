@@ -6,6 +6,7 @@ import * as SQLite from "expo-sqlite";
 import {
   CanonicalClient,
   JsonRpcGatewayError,
+  SessionUnavailableError,
   randomUUID,
   type GatewayEvent,
   type PendingSubmission,
@@ -503,6 +504,7 @@ export class AppManager {
         return [id, { ...chat, cursor: undefined, blocks: compactActivity(chat.blocks ?? []) }];
       }),
     );
+    this.recent = this.recent.filter((id) => !chats[id]?.sessionUnavailable);
     this.update({
       sessions: (c.sessions ?? []).map((row: SessionRow) => ({
         ...row,
@@ -1030,10 +1032,13 @@ export class AppManager {
         if (!this.eventTimer) this.eventTimer = setTimeout(() => this.flushEvents(), 50);
       },
       onSessionUnavailable: (sessionId) => {
-        if (this.client === client && active)
-          void this.forgetSession(sessionId, true).catch(() =>
-            this.update({ error: "Could not save session recovery." }),
-          );
+        if (this.client === client && active) {
+          void this.forgetSession(sessionId, true).catch(() => {
+            if (this.client === client && active)
+              this.update({ error: "Could not save session recovery." });
+          });
+          if (this.inventoryFlight?.client === client) this.inventoryFlight.again = true;
+        }
       },
       onPartialUnavailable: (sessionId) => {
         if (this.client !== client || !active) return;
@@ -1301,7 +1306,13 @@ export class AppManager {
     const client = this.client;
     if (!client) return;
     for (const sessionId of this.recent) {
-      if (this.state.chats[sessionId]?.localRecovery) continue;
+      if (this.client !== client) return;
+      if (!this.recent.includes(sessionId)) continue;
+      if (
+        this.state.chats[sessionId]?.localRecovery ||
+        this.state.chats[sessionId]?.sessionUnavailable
+      )
+        continue;
       const revision = this.navigationRevision;
       try {
         const snapshot = await this.openHistory(client, sessionId);
@@ -1310,7 +1321,8 @@ export class AppManager {
         if (this.client !== client) return;
         this.confirmTranscript(snapshot.session_id);
         void this.recoverReceipts(snapshot.session_id, client);
-      } catch {
+      } catch (error) {
+        if (error instanceof SessionUnavailableError && this.client === client) continue;
         this.reportHistoryOpenFailure(client, sessionId, revision);
         break;
       }
@@ -1402,6 +1414,12 @@ export class AppManager {
             }
           }
         } catch (error) {
+          if (
+            error instanceof SessionUnavailableError &&
+            this.client === client &&
+            this.endpointEpoch === epoch
+          )
+            continue;
           if (!(error instanceof JsonRpcGatewayError)) return;
           for (;;) {
             const barrier = this.mutations;
@@ -1713,7 +1731,8 @@ export class AppManager {
         row.id === sessionId ? { ...row, unread: false } : row,
       ),
     });
-    this.recent = [sessionId, ...this.recent.filter((x) => x !== sessionId)];
+    if (!this.state.chats[sessionId]?.sessionUnavailable)
+      this.recent = [sessionId, ...this.recent.filter((x) => x !== sessionId)];
     while (this.recent.length > 8) {
       const index = this.recent.findLastIndex(
         (x) =>

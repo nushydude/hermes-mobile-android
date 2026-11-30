@@ -76,6 +76,7 @@ vi.mock("expo-sqlite", () => ({
 vi.mock("@hermes-mobile/protocol", () => ({
   randomUUID: () => crypto.randomUUID(),
   JsonRpcGatewayError: class extends Error {},
+  SessionUnavailableError: class extends Error {},
   CanonicalClient: class {
     opts: any;
     connectionState = "offline";
@@ -1675,6 +1676,179 @@ it("retains a recoverable missing session and marks its pending queue failed", a
   await flush();
   await manager.openSession("s");
   expect(manager.getState().sessions.some((x) => x.id === "s")).toBe(true);
+  expect(cachePayload(mocks.saved).recent).not.toContain("s");
+  const open = vi.spyOn(client, "openSession");
+  client.opts.onState("ready");
+  await flush();
+  expect(open).not.toHaveBeenCalledWith("s");
+  manager.dispose();
+  const restored = new AppManager();
+  await restored.initialize();
+  await flush();
+  expect((restored as any).recent).not.toContain("s");
+  expect(restored.getState().drafts.s).toBe("unfinished");
+  restored.dispose();
+});
+
+it("continues reopening healthy sessions after an initial missing session", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  client.opts.onState("offline");
+  manager.setDraft("bad", "saved");
+  await manager.openSession("good");
+  await manager.openSession("bad");
+  const { SessionUnavailableError } = await import("@hermes-mobile/protocol");
+  const opened: string[] = [];
+  client.openSession = async (id: string) => {
+    opened.push(id);
+    if (id === "bad") {
+      client.opts.onSessionUnavailable(id, { reason: "not_found", code: 4001 });
+      throw new SessionUnavailableError();
+    }
+    return { session_id: id, execution_generation: 1 };
+  };
+  client.opts.onState("ready");
+  await flush();
+  expect(opened).toEqual(["bad", "good"]);
+  expect(manager.getState().connection).toBe("ready");
+  expect(manager.getState().drafts.bad).toBe("saved");
+  expect(manager.getState().chats.bad.sessionUnavailable).toBe(true);
+  expect(cachePayload(mocks.saved).recent).not.toContain("bad");
+  manager.dispose();
+});
+
+it("does not reopen a proven alias removed from the in-flight recent list", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  client.opts.onState("offline");
+  await manager.openSession("healthy");
+  await manager.openSession("alias");
+  await manager.openSession("owner");
+  const { SessionUnavailableError } = await import("@hermes-mobile/protocol");
+  const opened: string[] = [];
+  client.openSession = async (id: string) => {
+    opened.push(id);
+    if (id === "owner") {
+      client.opts.onSessionUnavailable("owner", { reason: "not_found", code: 4001 });
+      client.opts.onSessionUnavailable("alias", { reason: "not_found", code: 4001 });
+      throw new SessionUnavailableError();
+    }
+    return { session_id: id, execution_generation: 1 };
+  };
+  client.opts.onState("ready");
+  await flush();
+  expect(opened).toEqual(["owner", "healthy"]);
+  expect(manager.getState().connection).toBe("ready");
+  manager.dispose();
+});
+
+it("skips unavailable entries already present in a legacy recent cache", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  client.opts.onState("offline");
+  manager.setDraft("bad", "saved");
+  await manager.openSession("bad");
+  client.opts.onSessionUnavailable("bad", { reason: "not_found", code: 4001 });
+  await flush();
+  (manager as any).recent = ["bad", "good"];
+  const open = vi.spyOn(client, "openSession");
+  client.opts.onState("ready");
+  await flush();
+  expect(open).not.toHaveBeenCalledWith("bad");
+  expect(open).toHaveBeenCalledWith("good");
+  manager.dispose();
+});
+
+it("reopens a locally reviewed session after inventory restores its authority", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  client.opts.onState("offline");
+  manager.setDraft("returning", "saved draft");
+  await manager.openLocalRecovery("returning", manager.getEndpointEpoch());
+  expect(manager.getState().chats.returning.localRecovery).toBe(true);
+  const open = vi.spyOn(client, "openSession");
+  mocks.storedRows = [{ id: "returning" }];
+  client.opts.onState("ready");
+  await flush();
+  expect(manager.getState().chats.returning.localRecovery).toBe(false);
+  client.opts.onState("ready");
+  await flush();
+  expect(open).toHaveBeenCalledWith("returning");
+  expect(manager.getState().drafts.returning).toBe("saved draft");
+  manager.dispose();
+});
+
+it("refreshes inventory again when an unavailable session invalidates an in-flight list", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let calls = 0;
+  mocks.listHook = async (params) => {
+    calls++;
+    if (calls <= 2) await blocked;
+    return { sessions: params.scope === "stored" ? [{ id: "healthy" }] : [] };
+  };
+  const refresh = manager.refreshSessions();
+  await flush();
+  client.opts.onSessionUnavailable("bad", { reason: "not_found", code: 4001 });
+  release();
+  await refresh;
+  expect(calls).toBe(4);
+  expect(manager.getState().sessions.map((session) => session.id)).toContain("healthy");
+  manager.dispose();
+});
+
+it("skips an unavailable queue head and delivers healthy queued work", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  client.opts.onState("offline");
+  await manager.send("bad", "missing message");
+  await manager.send("good", "healthy message");
+  const queued = manager.getState().outbox.map((item) => ({ ...item }));
+  const { SessionUnavailableError } = await import("@hermes-mobile/protocol");
+  client.openSession = async (id: string) => {
+    if (id === "bad") {
+      client.opts.onSessionUnavailable(id, { reason: "not_found", code: 4001 });
+      throw new SessionUnavailableError();
+    }
+    return { session_id: id, execution_generation: 1 };
+  };
+  client.opts.onState("ready");
+  await flush();
+  expect(client.submissions.map((item: any) => item.submission_id)).toEqual([
+    queued[1].submission_id,
+  ]);
+  expect(manager.getState().outbox).toMatchObject([
+    { submission_id: queued[0].submission_id, enqueue_order: queued[0].enqueue_order },
+  ]);
+  expect(manager.getState().outbox[0].error).toMatch("unavailable");
   manager.dispose();
 });
 
