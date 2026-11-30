@@ -11,6 +11,17 @@ test("inventory merges stored aliases into live owner and preserves live fields"
   assert.equal(rows[0].title, "Live");
   assert.equal(rows[0].cwd, "C:/work");
 });
+test("inventory retains a stored pin when the live row omits it", () => {
+  const rows = mergeSessions(
+    [{ id: "owner", pinned: null }],
+    [{ resolved_id: "owner", pinned: true }],
+  );
+  assert.equal(rows[0].pinned, true);
+  assert.equal(
+    mergeSessions([{ id: "owner", pinned: false }], [{ id: "owner", pinned: true }])[0].pinned,
+    false,
+  );
+});
 test("approval settlement removes only its matching prompt", () => {
   let chat = emptyChat();
   chat = reduceEvent(chat, { type: "approval.request", payload: { prompt_id: "a" } });
@@ -40,6 +51,33 @@ test("idle resume retires a partial reply that completed offline", () => {
   );
   assert.equal(chat.liveText, "");
   assert.equal(chat.messages[0].text, "complete");
+});
+
+test("resume renders the supplied display projection and replaces it for an empty snapshot", () => {
+  const saved = [
+    { role: "user", text: "saved question", row_id: 1 },
+    { role: "assistant", text: "saved answer", row_id: 2 },
+  ];
+  const resumed = snapshotChat({ session_id: "s", messages: [], display_messages: saved });
+  assert.deepEqual(resumed.messages, saved);
+  assert.deepEqual(snapshotChat({ session_id: "s", messages: [] }, resumed).messages, []);
+});
+
+test("resume retires only the pending bubble bound to the canonical user row", () => {
+  const pending = [
+    { submission_id: "sent", text: "Same caption", attachments: [{ path: "fixture.png" }] },
+    { submission_id: "later", text: "Same caption" },
+  ];
+  const row = { role: "user", row_id: 1, display_metadata: { submission_id: "sent" } };
+  const resumed = snapshotChat(
+    {
+      session_id: "s",
+      display_messages: [row, { role: "assistant", display_metadata: { submission_id: "later" } }],
+    },
+    { ...emptyChat(), localMessages: pending },
+  );
+  assert.equal(resumed.messages[0], row);
+  assert.deepEqual(resumed.localMessages, [pending[1]]);
 });
 
 test("idle live sessions sort before newer stored history", () => {

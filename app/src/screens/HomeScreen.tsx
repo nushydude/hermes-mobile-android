@@ -1,55 +1,24 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ComponentRef,
-} from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import {
   Alert,
+  AppState as NativeAppState,
   FlatList,
-  AppState,
+  Keyboard,
   Pressable,
   RefreshControl,
   ScrollView,
-  Switch,
   Text,
   TextInput,
   View,
 } from "react-native";
 import { appManager, useAppStore, type SessionRow } from "../state";
 import { colors } from "../theme";
+import { SettingsScreen } from "./SettingsScreen";
 import { Button, Card, ui } from "../components/UI";
-import {
-  setShowActivity,
-  useShowActivity,
-  setMonitorMode,
-  useMonitorMode,
-  useSpeakReplies,
-  setSpeakReplies,
-  setCollectTimings,
-} from "../preferences";
-import {
-  requestNotificationPermission,
-  getNotificationPermission,
-  openNotificationSettings,
-  getMonitorStatus,
-  subscribeMonitorStatus,
-} from "../notifications";
-import {
-  notificationPermissionState,
-  type PermissionState,
-} from "../components/notificationPermission";
 import { Sheet } from "../components/Sheet";
-import { PlaceVisitsSettings } from "../components/PlaceVisitsSettings";
 import { VoiceEntryTransaction } from "../components/voiceEntryTransaction";
 import { actionHaptic } from "../components/haptics";
-import * as Application from "expo-application";
-import * as Clipboard from "expo-clipboard";
-import { conversationDiagnostics } from "../state/conversationDiagnostics";
 import { ModelPicker, type LoadState } from "../components/ModelPicker";
-import { monitorStatusText } from "../components/monitorStatus";
 import {
   mobileModelChoices,
   recentWorkspaces,
@@ -60,6 +29,8 @@ import {
 import {
   chatAttentionKey,
   chatDraftKey,
+  chatDraftAliases,
+  projectLocalWork,
   filterSessions,
   sessionFlags,
   type SessionFilter,
@@ -81,6 +52,26 @@ function age(value: unknown) {
   return `${Math.floor(minutes / 1440)}d`;
 }
 export function HomeScreen({ onSetup }: { onSetup: () => void }) {
+  const [settings, setSettings] = useState(false);
+  return (
+    <>
+      <View style={{ flex: 1, display: settings ? "none" : "flex" }}>
+        <HomeContent onSettings={() => setSettings(true)} />
+      </View>
+      {settings && (
+        <SettingsScreen
+          onBack={() => setSettings(false)}
+          onSetup={() => {
+            setSettings(false);
+            onSetup();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function HomeContent({ onSettings }: { onSettings: () => void }) {
   const state = useAppStore((s) => ({
     sessions: s.sessions,
     pendingSessionTitles: s.pendingSessionTitles,
@@ -95,41 +86,8 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
   }));
   const attentionKey = useAppStore((s) => chatAttentionKey(s.chats));
   const draftImageKey = useAppStore((s) => chatDraftKey(s.chats));
+  const aliasKey = useAppStore((s) => chatDraftAliases(s.chats));
   const connectionGrace = useConnectionGrace();
-  const showActivity = useShowActivity();
-  const speakReplies = useSpeakReplies();
-  const [timingEnabled, setTimingEnabled] = useState(() => conversationDiagnostics.isEnabled());
-  const monitorMode = useMonitorMode();
-  const monitorState = useSyncExternalStore(
-    subscribeMonitorStatus,
-    getMonitorStatus,
-    getMonitorStatus,
-  );
-  const [settings, setSettings] = useState(false);
-  const [placeVisits, setPlaceVisits] = useState(false);
-  const [permission, setPermission] = useState<PermissionState | null>(null);
-  useEffect(() => {
-    if (!settings) return;
-    setTimingEnabled(conversationDiagnostics.isEnabled());
-    let live = true;
-    const refresh = () => {
-      void getNotificationPermission()
-        .then((result) => {
-          if (live) setPermission(notificationPermissionState(result.authorizationStatus));
-        })
-        .catch(() => {
-          if (live) setPermission(null);
-        });
-    };
-    refresh();
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") refresh();
-    });
-    return () => {
-      live = false;
-      subscription.remove();
-    };
-  }, [settings]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<SessionFilter>("all");
   const [found, setFound] = useState<SessionRow[] | null>(null);
@@ -142,15 +100,24 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
   const [workspaceSearch, setWorkspaceSearch] = useState("");
   const [model, setModel] = useState<ModelChoice | null>(null);
   const [modelSearch, setModelSearch] = useState("");
-  const [modelOptions, setModelOptions] = useState<ModelChoice[]>([]);
-  const [modelDefault, setModelDefault] = useState("");
+  const [catalogue, setCatalogue] = useState<unknown>(null);
+  const modelOptions = useMemo(() => mobileModelChoices(catalogue), [catalogue]);
+  const defaults = catalogue as { model?: unknown; provider?: unknown } | null;
+  const modelDefault =
+    typeof defaults?.model === "string"
+      ? `${defaults.model}${typeof defaults.provider === "string" ? ` · ${defaults.provider}` : ""}`
+      : "";
   const [modelLoad, setModelLoad] = useState<LoadState>("loading");
   const [modelRetry, setModelRetry] = useState(0);
   const [createBusy, setCreateBusy] = useState(false);
   const createFlight = useRef<object | null>(null);
   const createUncertain = useRef(false);
   const createScope = useRef<number | null>(null);
+  const createModelScope = useRef<string | null>(null);
   const endpointEpoch = appManager.getEndpointEpoch();
+  const modelScope = appManager.getNewChatModelScope();
+  const creatingHere =
+    creating && createScope.current === endpointEpoch && createModelScope.current === modelScope;
   const navigationRevision = appManager.getNavigationRevision();
   useEffect(() => {
     lookupGeneration.current++;
@@ -159,40 +126,48 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
   }, [endpointEpoch]);
   const workspaces = useMemo(() => recentWorkspaces(state.sessions), [state.sessions]);
   useEffect(() => {
-    if (!creating) return;
+    if (!creatingHere) return;
     let live = true;
-    setModelLoad("loading");
-    setModelOptions([]);
-    setModel(null);
-    setModelDefault("");
-    void appManager
-      .modelOptions()
-      .then((result) => {
-        if (!live || appManager.getEndpointEpoch() !== endpointEpoch) return;
-        setModelOptions(mobileModelChoices(result));
-        const info = result as { model?: unknown; provider?: unknown };
-        setModelDefault(
-          typeof info.model === "string"
-            ? `${info.model}${typeof info.provider === "string" ? ` · ${info.provider}` : ""}`
-            : "",
-        );
-        setModelLoad("ready");
-      })
-      .catch(() => {
-        if (live && appManager.getEndpointEpoch() === endpointEpoch) setModelLoad("error");
-      });
+    const refresh = () => {
+      const cached = appManager.getNewChatModelCatalogue();
+      setCatalogue(cached);
+      setModelLoad(cached ? "ready" : "loading");
+      void appManager
+        .loadNewChatModelCatalogue()
+        .then((result) => {
+          if (!live || appManager.getNewChatModelScope() !== modelScope) return;
+          setCatalogue(result);
+          setModelLoad("ready");
+        })
+        .catch(() => {
+          if (
+            live &&
+            !appManager.getNewChatModelCatalogue() &&
+            appManager.getNewChatModelScope() === modelScope
+          )
+            setModelLoad("error");
+        });
+    };
+    refresh();
+    const foreground = NativeAppState.addEventListener("change", (state) => {
+      if (state === "active") refresh();
+    });
     return () => {
       live = false;
+      foreground.remove();
     };
-  }, [creating, endpointEpoch, modelRetry]);
+  }, [creatingHere, modelScope, modelRetry, state.connection === "ready"]);
   function openCreate() {
     if (createFlight.current) return;
+    const cached = appManager.getNewChatModelCatalogue();
+    setCatalogue(cached);
+    setModelLoad(cached ? "ready" : "loading");
     createScope.current = appManager.getEndpointEpoch();
+    createModelScope.current = appManager.getNewChatModelScope();
     setCreatePanel("main");
     setWorkspace("");
     setWorkspaceSearch("");
     setModel(null);
-    setModelDefault("");
     setModelSearch("");
     setCreating(true);
   }
@@ -201,6 +176,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
       createFlight.current ||
       createUncertain.current ||
       createScope.current !== appManager.getEndpointEpoch() ||
+      createModelScope.current !== appManager.getNewChatModelScope() ||
       appManager.getNavigationRevision() !== navigationRevision ||
       appManager.getState().activeSessionId !== null
     )
@@ -298,11 +274,11 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
     }
   }
   useEffect(() => {
-    if (creating && createScope.current !== endpointEpoch) {
+    if (creating && !creatingHere) {
       createScope.current = null;
       setCreating(false);
     }
-  }, [creating, endpointEpoch]);
+  }, [creating, creatingHere]);
 
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef<string | null>(null);
@@ -313,10 +289,31 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
   const [renaming, setRenaming] = useState(false);
   const renameBusy = selected !== null && state.pendingSessionTitles[selected] !== undefined;
   const [renameError, setRenameError] = useState("");
+  const projectedSessions = useMemo(
+    () =>
+      projectLocalWork(
+        state.sessions,
+        state.drafts,
+        attentionKey,
+        state.outbox,
+        state.queuedEdits,
+        draftImageKey,
+        aliasKey,
+      ),
+    [
+      state.sessions,
+      state.drafts,
+      attentionKey,
+      state.outbox,
+      state.queuedEdits,
+      draftImageKey,
+      aliasKey,
+    ],
+  );
   const inventory = useMemo(
     () =>
       sessionFlags(
-        state.sessions,
+        projectedSessions,
         state.drafts,
         attentionKey,
         state.outbox,
@@ -325,7 +322,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
         draftImageKey,
       ),
     [
-      state.sessions,
+      projectedSessions,
       state.drafts,
       attentionKey,
       state.outbox,
@@ -337,7 +334,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
   const rows = useMemo(
     () =>
       filterSessions(
-        state.sessions.map((row) => {
+        projectedSessions.map((row) => {
           const title = state.pendingSessionTitles[row.id];
           return title === undefined ? row : { ...row, title };
         }),
@@ -345,7 +342,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
         filter,
         search,
       ),
-    [state.sessions, state.pendingSessionTitles, inventory.flags, filter, search],
+    [projectedSessions, state.pendingSessionTitles, inventory.flags, filter, search],
   );
   const selectedRow = state.sessions.find((s) => s.id === selected);
   const workingCount = state.sessions.filter(
@@ -379,7 +376,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
               width: 44,
               height: 44,
               borderRadius: 15,
-              backgroundColor: colors.accent,
+              backgroundColor: colors.peach,
               alignItems: "center",
               justifyContent: "center",
             }}
@@ -401,17 +398,21 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Settings"
-            onPress={() => setSettings(true)}
+            onPress={() => {
+              Keyboard.dismiss();
+              actionHaptic();
+              onSettings();
+            }}
             style={{
               width: 48,
               height: 48,
               borderRadius: 24,
-              backgroundColor: colors.surface,
+              backgroundColor: colors.lavenderSurface,
               alignItems: "center",
               justifyContent: "center",
             }}
           >
-            <Ionicons name="settings-outline" size={22} color={colors.muted} />
+            <Ionicons name="settings-outline" size={22} color={colors.lavender} />
           </Pressable>
         </View>
         {state.connection !== "ready" && !connectionGrace && (
@@ -575,16 +576,18 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
                 key={item.id}
                 onPress={() => {
                   if (foundEpoch.current !== appManager.getEndpointEpoch()) return;
+                  const foundAtEpoch = foundEpoch.current;
                   lookupGeneration.current++;
                   foundEpoch.current = null;
                   setFound(null);
-                  void appManager
-                    .openSession(item.id)
-                    .catch((e) => Alert.alert("Could not open session", String(e)));
+                  void appManager.openKnownSession(item.id, foundAtEpoch).catch(() => {});
                 }}
               >
                 <Text style={{ color: colors.accent, paddingVertical: 6 }}>
                   {state.pendingSessionTitles[item.id] ?? (item.title || item.id)}
+                  {(state.sessions.find((row) => row.id === item.id)?.pinned ?? item.pinned)
+                    ? " · Pinned"
+                    : ""}
                 </Text>
               </Pressable>
             ))}
@@ -631,13 +634,17 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
           return (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Open ${item.title || "Untitled session"}${flags?.attention ? ", needs you" : ""}${flags?.draft ? ", draft saved" : ""}${flags?.unread ? ", unread" : ""}`}
-              onPress={() =>
-                void appManager
-                  .openSession(item.id)
-                  .catch((e) => Alert.alert("Could not open session", String(e)))
-              }
+              accessibilityLabel={`Open ${item.title || "Untitled session"}${item.pinned ? ", pinned" : ""}${flags?.attention ? ", needs you" : ""}${flags?.draft ? ", draft saved" : ""}${flags?.unread ? ", unread" : ""}`}
+              onPress={() => {
+                if (item.local_recovery)
+                  void appManager.openLocalRecovery(item.id, endpointEpoch).catch((e) => {
+                    if (appManager.getEndpointEpoch() === endpointEpoch)
+                      Alert.alert("Could not open session", String(e));
+                  });
+                else void appManager.openSession(item.id).catch(() => {});
+              }}
               onLongPress={() => {
+                if (item.local_recovery) return;
                 actionHaptic();
                 selectionGeneration.current++;
                 setSelected(item.id);
@@ -651,7 +658,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
                   backgroundColor: flags?.attention
                     ? colors.warningSurface
                     : flags?.running
-                      ? "#20392E"
+                      ? colors.accentSurface
                       : colors.surface,
                   borderRadius: 22,
                   padding: 15,
@@ -665,7 +672,11 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
                       width: 40,
                       height: 40,
                       borderRadius: 14,
-                      backgroundColor: flags?.attention ? "#594A37" : colors.raised,
+                      backgroundColor: flags?.attention
+                        ? colors.peachSurface
+                        : flags?.running
+                          ? colors.accentSurface
+                          : colors.lavenderSurface,
                       alignItems: "center",
                       justifyContent: "center",
                     }}
@@ -679,7 +690,13 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
                             : "chatbubble-ellipses-outline"
                       }
                       size={20}
-                      color={flags?.attention ? colors.warning : colors.accent}
+                      color={
+                        flags?.attention
+                          ? colors.warning
+                          : flags?.running
+                            ? colors.accent
+                            : colors.lavender
+                      }
                     />
                   </View>
                   <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
@@ -728,24 +745,26 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
                             paddingHorizontal: 7,
                             paddingVertical: 2,
                             borderRadius: 8,
-                            backgroundColor: colors.raised,
+                            backgroundColor: colors.lavenderSurface,
                           }}
                         >
-                          <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
+                          <Text style={{ color: colors.lavender, fontSize: 12, fontWeight: "700" }}>
                             Draft
                           </Text>
                         </View>
                       )}
-                      {!!item.session_unavailable && (
+                      {!!(item.session_unavailable || item.local_recovery) && (
                         <Text style={{ color: colors.warning, fontSize: 12 }}>
                           Saved on this phone
                         </Text>
                       )}
                       {flags?.unread && (
-                        <Text style={{ color: colors.accent, fontSize: 12 }}>● Unread</Text>
+                        <Text style={{ color: colors.peach, fontSize: 12 }}>● Unread</Text>
                       )}
                       {!!item.pinned && (
-                        <Text style={{ color: colors.muted, fontSize: 12 }}>Pinned</Text>
+                        <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
+                          Pinned
+                        </Text>
                       )}
                       <Text numberOfLines={1} style={[ui.muted, { flexShrink: 1, fontSize: 12 }]}>
                         {[workspaceName(item.cwd || item.workspace), item.model]
@@ -782,159 +801,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
         <Text style={{ color: colors.ink, fontSize: 15, fontWeight: "700" }}>New chat</Text>
       </Pressable>
       <Sheet
-        visible={settings}
-        title={placeVisits ? "Place visits" : "Settings"}
-        onClose={() => {
-          if (placeVisits) setPlaceVisits(false);
-          else setSettings(false);
-        }}
-        closeLabel={placeVisits ? "Back to settings" : "Close"}
-      >
-        <ScrollView
-          key={placeVisits ? "place-visits" : "settings"}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ padding: 24, gap: 14 }}
-        >
-          {placeVisits ? (
-            <PlaceVisitsSettings />
-          ) : (
-            <>
-              <View style={[ui.row, { justifyContent: "space-between" }]}>
-                <Text style={[ui.text, { flex: 1 }]}>Show reasoning and tool activity</Text>
-                <Switch
-                  accessibilityLabel="Show reasoning and tool activity"
-                  value={showActivity}
-                  onValueChange={(value) => {
-                    try {
-                      setShowActivity(value);
-                    } catch (e) {
-                      Alert.alert("Could not save setting", String(e));
-                    }
-                  }}
-                />
-              </View>
-              <View style={[ui.row, { justifyContent: "space-between" }]}>
-                <Text style={[ui.text, { flex: 1 }]}>Read typed replies aloud</Text>
-                <Switch
-                  accessibilityLabel="Read typed replies aloud"
-                  value={speakReplies === true}
-                  onValueChange={(value) => {
-                    try {
-                      setSpeakReplies(value);
-                    } catch (e) {
-                      Alert.alert("Could not save setting", String(e));
-                    }
-                  }}
-                />
-              </View>
-              <Text style={ui.muted}>
-                Voice conversations speak replies independently of this setting.
-              </Text>
-              <View style={[ui.row, { justifyContent: "space-between" }]}>
-                <Text style={[ui.text, { flex: 1 }]}>Collect response timings</Text>
-                <Switch
-                  accessibilityLabel="Collect response timings"
-                  value={timingEnabled}
-                  onValueChange={(value) => {
-                    // Apply first: turning off must clear collected timings even if saving fails.
-                    conversationDiagnostics.setEnabled(value);
-                    setTimingEnabled(value);
-                    try {
-                      setCollectTimings(value);
-                    } catch {
-                      Alert.alert("Could not save setting", "It applies until the app restarts.");
-                    }
-                  }}
-                />
-              </View>
-              <Text style={ui.muted}>
-                The switch is remembered after a restart. Timings stay in memory only and contain
-                elapsed stages, durations, save sizes and render counts, not conversation text.
-                Turning this off clears them.
-              </Text>
-              {timingEnabled && (
-                <Button
-                  secondary
-                  label="Copy response timings"
-                  onPress={() => {
-                    void Clipboard.setStringAsync(
-                      JSON.stringify(conversationDiagnostics.report()),
-                    ).catch(() => Alert.alert("Could not copy timings"));
-                  }}
-                />
-              )}
-              <Text style={ui.text}>
-                Background connection monitor:{" "}
-                {monitorMode === "whileturnruns" ? "while a turn runs" : monitorMode}
-              </Text>
-              <Text accessibilityLiveRegion="polite" style={ui.muted}>
-                {monitorStatusText[monitorState]}
-                {monitorState === "running" || monitorState === "finishing"
-                  ? ` · ${state.connection === "ready" ? "Connected" : connectionMessage(state.connection, state.gatewayUsesTailscale, state.vpnActive)}`
-                  : ""}
-              </Text>
-              <View style={[ui.row, { flexWrap: "wrap" }]}>
-                {(["off", "whileturnruns", "always"] as const).map((mode) => (
-                  <Button
-                    key={mode}
-                    label={
-                      mode === "whileturnruns" ? "While running" : mode === "off" ? "Off" : "Always"
-                    }
-                    secondary={monitorMode !== mode}
-                    onPress={() => {
-                      try {
-                        setMonitorMode(mode);
-                      } catch {
-                        Alert.alert("Could not save setting");
-                      }
-                    }}
-                  />
-                ))}
-              </View>
-              <Text style={ui.text}>
-                {permission === "enabled"
-                  ? "Notifications enabled"
-                  : permission === "blocked"
-                    ? "Notifications blocked"
-                    : permission === "request"
-                      ? "Notifications not enabled"
-                      : "Checking notification status…"}
-              </Text>
-              {permission && (
-                <Button
-                  label={permission === "request" ? "Enable notifications" : "Manage notifications"}
-                  secondary
-                  onPress={() => {
-                    actionHaptic();
-                    void (
-                      permission === "request"
-                        ? requestNotificationPermission().then((result) =>
-                            setPermission(notificationPermissionState(result.authorizationStatus)),
-                          )
-                        : openNotificationSettings()
-                    ).catch(() => Alert.alert("Could not open notification settings"));
-                  }}
-                />
-              )}
-              <Text style={ui.muted}>
-                Installed version {Application.nativeApplicationVersion ?? "unknown"}
-                {Application.nativeBuildVersion ? ` (${Application.nativeBuildVersion})` : ""}
-              </Text>
-              <Button label="Place visits" secondary onPress={() => setPlaceVisits(true)} />
-              <Button
-                label="Connection setup"
-                secondary
-                onPress={() => {
-                  setSettings(false);
-                  onSetup();
-                }}
-              />
-            </>
-          )}
-        </ScrollView>
-      </Sheet>
-      <Sheet
-        visible={creating}
+        visible={creatingHere}
         title={
           createPanel === "workspace"
             ? "Choose workspace"
@@ -1200,7 +1067,21 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
                 label={selectedRow?.pinned ? "Unpin" : "Pin"}
                 icon="pin"
                 tone="#B5E6CB"
-                onPress={() => void action("sidebar", { pinned: !selectedRow?.pinned })}
+                onPress={() => {
+                  if (!selected) return;
+                  const epoch = endpointEpoch;
+                  const work = appManager.mutate(selected, "sidebar", {
+                    pinned: !selectedRow?.pinned,
+                  });
+                  setSelected(null);
+                  void work.catch((error) => {
+                    if (appManager.getEndpointEpoch() === epoch)
+                      Alert.alert(
+                        "Could not update session",
+                        error instanceof Error ? error.message : "Please try again.",
+                      );
+                  });
+                }}
               />
               <Action
                 label="Archive"

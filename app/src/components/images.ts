@@ -46,3 +46,49 @@ export function extractImages(value: unknown): {
   visit(value);
   return { text: parts.join("\n").trim(), images };
 }
+
+const nativeInputImage =
+  /^(?:[a-z]:\/|\/)(?:[^/\u0000-\u001f]+\/)*cache\/documents\/native-inputs\/[a-f0-9]{64}\/[^/\u0000-\u001f]+\.(?:png|jpe?g|gif|webp)$/i;
+const legacyImageSuffix =
+  /(?:^|\n\n)(\[Image attached at: [^\n]+\](?:\n\[Image attached at: [^\n]+\])*)((?:\n\[screenshot\])*)$/;
+const maxImageDataLength = Math.ceil((16 * 1024 * 1024) / 3) * 4 + "data:image/jpeg;base64,".length;
+
+export function extractUserImages(value: unknown): { text: string; images: (string | null)[] } {
+  const extracted = extractImages(value);
+  const text = extracted.text.replace(/\r\n/g, "\n");
+  const suffix = legacyImageSuffix.exec(text);
+  const paths = suffix
+    ? Array.from(suffix[1].matchAll(/^\[Image attached at: (.+)\]$/gm), (match) =>
+        match[1].replaceAll("\\", "/"),
+      )
+    : [];
+  const legacy =
+    suffix &&
+    paths.length ===
+      (suffix[2]
+        ? suffix[2].split("\n").length - 1
+        : extracted.images.filter((image) => /^data:image\//i.test(image)).length) &&
+    paths.every(
+      (path) =>
+        nativeInputImage.test(path) && !path.split("/").some((part) => /^\.{1,2}$/.test(part)),
+    );
+
+  let sources: (string | null)[] = extracted.images;
+  if (legacy) {
+    const withoutRepeatedRefs = extracted.images.filter(
+      (image) => /^data:image\//i.test(image) || !paths.includes(image.replaceAll("\\", "/")),
+    );
+    // A complete sequence can preserve the order of both available and unavailable images.
+    // Without a complete sequence the transcript cannot say which slots hold the inline bytes.
+    if (withoutRepeatedRefs.length === paths.length) sources = withoutRepeatedRefs;
+    else if (sources.length !== paths.length) sources = paths.map(() => null);
+  }
+
+  return {
+    text: legacy ? text.slice(0, suffix.index).trimEnd() : extracted.text,
+    // Transcript paths (including @image refs) don't establish which session owns the file.
+    images: sources.map((image) =>
+      image && /^data:image\//i.test(image) && image.length <= maxImageDataLength ? image : null,
+    ),
+  };
+}

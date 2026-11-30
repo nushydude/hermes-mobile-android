@@ -11,7 +11,15 @@ import {
   type PendingSubmission,
 } from "@hermes-mobile/protocol";
 import type { AppState, ChatState, QueuedEdit, SessionRow } from "../types";
-import { compactActivity, emptyChat, mergeSessions, reduceEvent, snapshotChat } from "./reducer";
+import {
+  compactActivity,
+  emptyChat,
+  mergeSessions,
+  reduceEvent,
+  snapshotChat,
+  sortSessionRows,
+  userSubmissionId,
+} from "./reducer";
 import { ImageReads } from "./imageReads";
 import { notifyEvent, reconcileSnapshot } from "../notifications";
 import { limitedText } from "./voiceHttp";
@@ -79,6 +87,12 @@ export class AppManager {
   private endpointEpoch = 0;
   private navigationRevision = 0;
   private inventoryRevision = 0;
+  private pinStates = new Map<
+    string,
+    { confirmed: boolean; desired: boolean; version: number; pending: number; tail: Promise<void> }
+  >();
+  private modelCatalogue: { scope: string; value: unknown; fetchedAt: number } | null = null;
+  private modelCatalogueFlight: { scope: string; promise: Promise<unknown> } | null = null;
   private configuring = false;
   private commitSource: string | null = null;
   private commitTarget: string | null = null;
@@ -194,7 +208,14 @@ export class AppManager {
     const timer = conversationDiagnostics.startTimer();
     const key = this.baseUrl ? cacheKey(this.baseUrl) : "state";
     const payload = {
-      sessions: this.state.sessions,
+      sessions: this.pinStates.size
+        ? sortSessionRows(
+            this.state.sessions.map((row) => {
+              const pin = this.pinStates.get(row.id);
+              return pin ? { ...row, pinned: pin.confirmed } : row;
+            }),
+          )
+        : this.state.sessions,
       chats: this.state.chats,
       drafts: this.state.drafts,
       draftRevision: ++this.draftRevision,
@@ -499,7 +520,8 @@ export class AppManager {
         chat.running ||
         chat.prompts.length ||
         chat.pending.length ||
-        chat.sessionUnavailable
+        chat.sessionUnavailable ||
+        chat.localRecovery
       )
         continue;
       const local =
@@ -648,6 +670,7 @@ export class AppManager {
       if (target && !sameHistory(source, {}) && !sameHistory(source, target)) conflict();
       chats[id] = {
         ...(target ?? source),
+        localRecovery: !!(target?.localRecovery || source.localRecovery),
         localMessages: [
           ...(target?.localMessages ?? []),
           ...(source.localMessages ?? [])
@@ -818,6 +841,9 @@ export class AppManager {
         }
         const previous = this.client;
         this.endpointEpoch++;
+        this.pinStates.clear();
+        this.modelCatalogue = null;
+        this.modelCatalogueFlight = null;
         conversationDiagnostics.setEnabled(false);
         this.diagnosticSubmissions.clear();
         this.imageReads.clear();
@@ -841,6 +867,7 @@ export class AppManager {
           gatewayUsesTailscale: usesTailscale(origin),
           pendingSessionTitles: {},
           connection: staged.client.connectionState,
+          historyOpenError: false,
           error: null,
           secureRequest: null,
         });
@@ -926,6 +953,8 @@ export class AppManager {
           sessionId,
           snapshotChat(snapshot, this.state.chats[sessionId], reason === "rebuild"),
         );
+        if (this.state.activeSessionId === sessionId && this.state.historyOpenError)
+          this.update({ historyOpenError: false });
         void reconcileSnapshot(credentials.origin, sessionId, snapshot).catch(() => {});
       },
       onEvent: (event) => {
@@ -1143,8 +1172,17 @@ export class AppManager {
     this.update({ chats, sessions: this.syncRows(chats, affected, unread) });
     this.scheduleCache();
   }
-  private resolveSessionAlias(alias: string, canonicalId: string, client: CanonicalClient) {
-    if (alias === canonicalId) return Promise.resolve();
+  private resolveSessionAlias(
+    alias: string,
+    canonicalId: string,
+    client: CanonicalClient,
+    openingHistory = false,
+  ) {
+    if (alias === canonicalId) {
+      const chat = this.state.chats[alias];
+      if (chat?.localRecovery) this.setChat(alias, { ...chat, localRecovery: false });
+      return Promise.resolve();
+    }
     const epoch = this.endpointEpoch;
     return this.queueMutation(async () => {
       this.assertEndpointEpoch(epoch);
@@ -1171,7 +1209,7 @@ export class AppManager {
         (local) =>
           !authoritative.some(
             (row) =>
-              row.submission_id === local.submission_id ||
+              userSubmissionId(row) === local.submission_id ||
               (row.row_id != null && local.row_ids?.includes(row.row_id)),
           ),
       );
@@ -1179,6 +1217,7 @@ export class AppManager {
         ...this.state.chats,
         [canonicalId]: {
           ...target,
+          localRecovery: false,
           localMessages: unmatched,
           draftAlternatives: [...alternatives],
           draftAttachments: mergeDraftImages(source?.draftAttachments, target.draftAttachments),
@@ -1198,22 +1237,54 @@ export class AppManager {
         queuedEdits: this.state.queuedEdits.map((x) =>
           x.session_id === alias ? { ...x, session_id: canonicalId } : x,
         ),
-        ...(this.state.activeSessionId === alias ? { activeSessionId: canonicalId } : {}),
+        ...(this.state.activeSessionId === alias
+          ? { activeSessionId: canonicalId, historyOpenError: false }
+          : {}),
       });
-      await this.persist();
+      if (openingHistory) await this.persistOpenedHistory();
+      else await this.persist();
     });
+  }
+  private async persistOpenedHistory() {
+    try {
+      await this.checkpointWarning(
+        "history",
+        this.persist(),
+        "Could not cache this chat on the phone.",
+      );
+    } catch {
+      // The gateway transcript is already available in memory.
+    }
+  }
+  private reportHistoryOpenFailure(client: CanonicalClient, sessionId: string, revision: number) {
+    if (
+      this.client === client &&
+      this.navigationRevision === revision &&
+      this.state.activeSessionId === sessionId
+    )
+      this.update({ historyOpenError: true });
+  }
+  private openHistory(client: CanonicalClient, sessionId: string) {
+    const attached = client.getSession(sessionId);
+    // An existing subscription can outlive the chat state that receives its snapshot.
+    if (attached?.session_id && !this.state.chats[attached.session_id]?.snapshot)
+      return client.refreshSession(sessionId);
+    return client.openSession(sessionId);
   }
   private async reopen() {
     const client = this.client;
     if (!client) return;
     for (const sessionId of this.recent) {
+      if (this.state.chats[sessionId]?.localRecovery) continue;
+      const revision = this.navigationRevision;
       try {
-        const snapshot = await client.openSession(sessionId);
+        const snapshot = await this.openHistory(client, sessionId);
         if (this.client !== client) return;
         await this.resolveSessionAlias(sessionId, snapshot.session_id, client);
         if (this.client !== client) return;
         void this.recoverReceipts(snapshot.session_id, client);
       } catch {
+        this.reportHistoryOpenFailure(client, sessionId, revision);
         break;
       }
     }
@@ -1391,7 +1462,7 @@ export class AppManager {
       localMessages: (chat.localMessages ?? []).filter(
         (local) =>
           !local.row_ids?.some((rowId) => incoming.has(rowId)) &&
-          !result.rows.some((row) => asObject(row).submission_id === local.submission_id),
+          !result.rows.some((row) => userSubmissionId(row) === local.submission_id),
       ),
       liveText: chat.running ? chat.liveText : "",
     });
@@ -1422,7 +1493,7 @@ export class AppManager {
   }
   goHome = () => {
     this.navigationRevision++;
-    this.update({ activeSessionId: null });
+    this.update({ activeSessionId: null, historyOpenError: false });
   };
   private loadSessions = async (client: CanonicalClient, epoch: number) => {
     const revision = this.inventoryRevision;
@@ -1440,10 +1511,21 @@ export class AppManager {
     ]);
     this.assertEndpointEpoch(epoch);
     if (this.inventoryRevision !== revision) return;
+    const listed = mergeSessions(live.sessions, stored.sessions).map((row) => {
+      const pin = this.pinStates.get(row.id);
+      if (pin) return { ...row, pinned: pin.desired };
+      const old = this.state.sessions.find((item) => item.id === row.id);
+      return row.pinned == null && old?.pinned != null ? { ...row, pinned: old.pinned } : row;
+    });
+    const chats = { ...this.state.chats };
+    for (const row of listed) {
+      if (chats[row.id]?.localRecovery) chats[row.id] = { ...chats[row.id], localRecovery: false };
+    }
     this.update({
+      chats,
       historyTruncated: stored.sessions.length >= 200,
-      sessions: [
-        ...mergeSessions(live.sessions, stored.sessions).map((row) => ({
+      sessions: sortSessionRows([
+        ...listed.map((row) => ({
           ...row,
           unread: !!this.state.sessions.find((old) => old.id === row.id)?.unread,
           needs_attention: !!this.state.chats[row.id]?.prompts.length,
@@ -1454,7 +1536,7 @@ export class AppManager {
             !live.sessions.some((x) => (x.id || x.session_id || x.resolved_id) === row.id) &&
             !stored.sessions.some((x) => (x.id || x.session_id || x.resolved_id) === row.id),
         ),
-      ],
+      ]),
     });
     await this.persist();
   };
@@ -1479,8 +1561,44 @@ export class AppManager {
     return flight.promise;
   };
   findByTitle = async (title: string) => {
+    const revision = this.inventoryRevision;
     const result = await this.request<{ sessions: SessionRow[] }>("session.list", { title });
-    return mergeSessions([], result.sessions);
+    return sortSessionRows(
+      mergeSessions([], result.sessions).map((row) => {
+        const known = this.state.sessions.find((item) => item.id === row.id);
+        const pinned =
+          this.pinStates.get(row.id)?.desired ??
+          (revision !== this.inventoryRevision
+            ? (known?.pinned ?? row.pinned)
+            : (row.pinned ?? known?.pinned));
+        return pinned == null ? row : { ...row, pinned };
+      }),
+    );
+  };
+  openLocalRecovery = async (sessionId: string, expectedEpoch: number) => {
+    this.assertEndpointEpoch(expectedEpoch);
+    if (this.state.sessions.some((row) => row.id === sessionId)) return this.openSession(sessionId);
+    if (Object.values(this.state.chats).some((chat) => chat.draftAlternatives?.includes(sessionId)))
+      throw new Error("This draft moved to another session.");
+    const chat = this.state.chats[sessionId] ?? emptyChat();
+    if (
+      !(this.state.drafts[sessionId] ?? "").trim() &&
+      !chat.draftAttachments?.length &&
+      !chat.prompts.length &&
+      !chat.pending.some((item) => asObject(item).status === "unknown") &&
+      !chat.localMessages.some((item) => item.status === "failed") &&
+      !this.state.outbox.some((item) => item.session_id === sessionId) &&
+      !this.state.queuedEdits.some((item) => item.session_id === sessionId)
+    )
+      throw new Error("This local work is no longer available.");
+    this.setChat(sessionId, { ...chat, localRecovery: true });
+    return this.openSession(sessionId);
+  };
+  openKnownSession = async (sessionId: string, expectedEpoch: number) => {
+    this.assertEndpointEpoch(expectedEpoch);
+    const chat = this.state.chats[sessionId];
+    if (chat?.localRecovery) this.setChat(sessionId, { ...chat, localRecovery: false });
+    return this.openSession(sessionId);
   };
   openSession = async (
     sessionId: string,
@@ -1494,6 +1612,7 @@ export class AppManager {
     control?.onActivated?.(revision);
     this.update({
       activeSessionId: sessionId,
+      historyOpenError: false,
       sessions: this.state.sessions.map((row) =>
         row.id === sessionId ? { ...row, unread: false } : row,
       ),
@@ -1512,18 +1631,30 @@ export class AppManager {
       void this.client?.detachSession(old).catch(() => {});
     }
     this.trimIdleChats();
-    if (this.state.connection !== "ready" || this.state.chats[sessionId]?.sessionUnavailable) {
-      await this.persist();
+    if (
+      this.state.connection !== "ready" ||
+      this.state.chats[sessionId]?.sessionUnavailable ||
+      this.state.chats[sessionId]?.localRecovery
+    ) {
+      await this.persistOpenedHistory();
       this.assertEndpointEpoch(epoch);
       return sessionId;
     }
     const client = this.requireClient();
-    const [snapshot] = await Promise.all([client.openSession(sessionId), this.persist()]);
-    if (this.client !== client) return;
-    await this.resolveSessionAlias(sessionId, snapshot.session_id, client);
-    void this.recoverReceipts(snapshot.session_id, client);
-    conversationDiagnostics.sample("session_open_ms", openTimer);
-    return snapshot.session_id;
+    try {
+      const snapshot = await this.openHistory(client, sessionId);
+      if (this.client !== client) return;
+      await this.resolveSessionAlias(sessionId, snapshot.session_id, client, true);
+      if (this.client !== client) return;
+      void this.recoverReceipts(snapshot.session_id, client);
+      conversationDiagnostics.sample("session_open_ms", openTimer);
+      if (sessionId === snapshot.session_id) await this.persistOpenedHistory();
+      if (this.client !== client) return;
+      return snapshot.session_id;
+    } catch (error) {
+      this.reportHistoryOpenFailure(client, sessionId, revision);
+      throw error;
+    }
   };
   createSession = async (
     options: Record<string, unknown> = {},
@@ -1595,7 +1726,8 @@ export class AppManager {
         return;
       }
       const chat = this.state.chats[sessionId] ?? emptyChat();
-      if (chat.sessionUnavailable) throw new Error("This session is unavailable.");
+      if (chat.sessionUnavailable || chat.localRecovery)
+        throw new Error("This session is unavailable.");
       const attachments = [...(chat.draftAttachments ?? []), ...images];
       if (attachments.length > 10)
         throw new Error("This draft already has images. A prompt can include up to 10.");
@@ -1681,7 +1813,10 @@ export class AppManager {
     consumeAttachments = false,
     diagnosticTrace: number | null = null,
   ) => {
-    if (this.state.chats[sessionId]?.sessionUnavailable)
+    if (
+      this.state.chats[sessionId]?.sessionUnavailable ||
+      this.state.chats[sessionId]?.localRecovery
+    )
       throw new Error("This session is unavailable.");
     if (!text.trim() && !attachments?.length) return;
     if (attachments && attachments.length > 10)
@@ -1854,7 +1989,11 @@ export class AppManager {
     payload: Record<string, unknown>,
     options?: { discardDraft?: boolean },
   ) => {
+    if (this.state.chats[sessionId]?.localRecovery)
+      throw new Error("This local work is not in the loaded gateway sessions.");
     if (operation === "rename") return this.renameSession(sessionId, payload.title);
+    if (operation === "sidebar" && typeof payload.pinned === "boolean")
+      return this.setPinned(sessionId, payload.pinned);
     const deleting = operation === "delete";
     const hasQueuedWork = (id: string) =>
       this.state.outbox.some((x) => x.session_id === id) ||
@@ -1900,6 +2039,72 @@ export class AppManager {
     await this.refreshSessions();
     return result;
   };
+  private setPinned(sessionId: string, desired: boolean): Promise<any> {
+    const client = this.requireClient();
+    const epoch = this.endpointEpoch;
+    let pin = this.pinStates.get(sessionId);
+    if (!pin) {
+      const current = !!this.state.sessions.find((row) => row.id === sessionId)?.pinned;
+      pin = {
+        confirmed: current,
+        desired: current,
+        version: 0,
+        pending: 0,
+        tail: Promise.resolve(),
+      };
+      this.pinStates.set(sessionId, pin);
+    }
+    const entry = pin;
+    const version = ++entry.version;
+    entry.desired = desired;
+    entry.pending++;
+    this.inventoryRevision++;
+    this.update({
+      sessions: sortSessionRows(
+        this.state.sessions.map((row) =>
+          row.id === sessionId ? { ...row, pinned: desired } : row,
+        ),
+      ),
+    });
+    const work = entry.tail
+      .catch(() => {})
+      .then(async () => {
+        this.assertEndpointEpoch(epoch);
+        await client.openSession(sessionId);
+        this.assertEndpointEpoch(epoch);
+        const result = await client.mutate(sessionId, "sidebar", { pinned: desired });
+        this.assertEndpointEpoch(epoch);
+        entry.confirmed = desired;
+        this.inventoryRevision++;
+        return result;
+      })
+      .catch((error) => {
+        if (this.endpointEpoch === epoch && entry.version === version) {
+          entry.desired = entry.confirmed;
+          this.inventoryRevision++;
+          this.update({
+            sessions: sortSessionRows(
+              this.state.sessions.map((row) =>
+                row.id === sessionId ? { ...row, pinned: entry.confirmed } : row,
+              ),
+            ),
+          });
+        }
+        throw error;
+      })
+      .finally(() => {
+        entry.pending--;
+        if (this.endpointEpoch === epoch && entry.pending === 0) {
+          this.pinStates.delete(sessionId);
+          void this.persist().catch(() => {});
+        }
+      });
+    entry.tail = work.then(
+      () => {},
+      () => {},
+    );
+    return work;
+  }
   private async renameSession(sessionId: string, value: unknown) {
     const title = typeof value === "string" ? value.trim() : "";
     if (!title) throw new Error("Enter a session title.");
@@ -1946,6 +2151,8 @@ export class AppManager {
       return result;
     });
   request = async <T = any>(method: string, params: Record<string, unknown> = {}) => {
+    if (typeof params.session_id === "string" && this.state.chats[params.session_id]?.localRecovery)
+      throw new Error("This local work is not in the loaded gateway sessions.");
     const client = this.requireClient();
     const epoch = this.endpointEpoch;
     const result = await client.request<T>(method, params);
@@ -2095,7 +2302,10 @@ export class AppManager {
   retryQueuedEdit = (submissionId: string) =>
     this.queueForEndpoint(() => this.retryQueuedEditWork(submissionId));
   private replaceQueuedWork = async (sessionId: string, admissionId: string, text: string) => {
-    if (this.state.chats[sessionId]?.sessionUnavailable)
+    if (
+      this.state.chats[sessionId]?.sessionUnavailable ||
+      this.state.chats[sessionId]?.localRecovery
+    )
       throw new Error("This session is unavailable.");
     const edit: QueuedEdit = {
       session_id: sessionId,
@@ -2174,7 +2384,10 @@ export class AppManager {
       version = this.version(key);
     const old = this.state.outbox.find((x) => x.submission_id === submissionId);
     if (!old) return;
-    if (this.state.chats[old.session_id]?.sessionUnavailable)
+    if (
+      this.state.chats[old.session_id]?.sessionUnavailable ||
+      this.state.chats[old.session_id]?.localRecovery
+    )
       throw new Error("This session is unavailable.");
     const { error: _error, ...pending } = old;
     this.update({
@@ -2221,7 +2434,10 @@ export class AppManager {
       version = this.version(key);
     const old = this.state.queuedEdits.find((x) => x.submission_id === submissionId);
     if (!old) return;
-    if (this.state.chats[old.session_id]?.sessionUnavailable)
+    if (
+      this.state.chats[old.session_id]?.sessionUnavailable ||
+      this.state.chats[old.session_id]?.localRecovery
+    )
       throw new Error("This session is unavailable.");
     const { error: _error, ...pending } = old;
     this.update({
@@ -2243,13 +2459,42 @@ export class AppManager {
     void this.drain();
   };
   modelOptions = (sessionId?: string) =>
-    this.request("model.options", {
+    this.request<unknown>("model.options", {
       ...(sessionId ? { session_id: sessionId } : {}),
       explicit_only: true,
     });
+  // New Chat uses the connected profile's explicit-only catalogue for 15 minutes.
+  getNewChatModelScope = () =>
+    JSON.stringify([this.endpointEpoch, this.client?.runtime?.profile_id]);
+  getNewChatModelCatalogue = () => {
+    const cached = this.modelCatalogue;
+    return cached?.scope === this.getNewChatModelScope() ? cached.value : null;
+  };
+  loadNewChatModelCatalogue = (): Promise<unknown> => {
+    const epoch = this.endpointEpoch;
+    const scope = this.getNewChatModelScope();
+    const cached = this.modelCatalogue;
+    if (cached?.scope === scope && Date.now() - cached.fetchedAt < 15 * 60 * 1000)
+      return Promise.resolve(cached.value);
+    if (this.modelCatalogueFlight?.scope === scope) return this.modelCatalogueFlight.promise;
+    const promise = this.modelOptions()
+      .then((value) => {
+        this.assertEndpointEpoch(epoch);
+        if (this.getNewChatModelScope() !== scope) throw new Error("Gateway profile changed");
+        this.modelCatalogue = { scope, value, fetchedAt: Date.now() };
+        return value;
+      })
+      .finally(() => {
+        if (this.modelCatalogueFlight?.promise === promise) this.modelCatalogueFlight = null;
+      });
+    this.modelCatalogueFlight = { scope, promise };
+    return promise;
+  };
   command = (sessionId: string, name: string, arg = "") =>
     this.request("command.dispatch", { session_id: sessionId, name, arg });
   loadEarlier = async (sessionId: string) => {
+    if (this.state.chats[sessionId]?.localRecovery)
+      throw new Error("This local work is not in the loaded gateway sessions.");
     const client = this.requireClient(),
       epoch = this.endpointEpoch;
     const version = this.transcriptVersions.get(sessionId) ?? 0;
@@ -2285,6 +2530,8 @@ export class AppManager {
     });
   };
   readImage = async (sessionId: string, path: string, signal?: AbortSignal) => {
+    if (this.state.chats[sessionId]?.localRecovery)
+      throw new Error("This local work is not in the loaded gateway sessions.");
     const credentials = this.credentials;
     if (!credentials) throw new Error("Configure the gateway first");
     const epoch = this.endpointEpoch;

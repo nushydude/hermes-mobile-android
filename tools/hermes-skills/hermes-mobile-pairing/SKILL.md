@@ -16,7 +16,7 @@ $pairingRepo = Join-Path $env:USERPROFILE 'Projects\hermes-mobile'
 & (Join-Path $pairingRepo 'tools\show-setup-qr.ps1')
 ```
 
-The launcher uses an explicit `HERMES_MOBILE_GATEWAY_URL` when set, otherwise the existing Hermes `webapp.public_url`. It reads the existing deployment token privately and opens an owner-visible window. Tell the owner to choose **Scan setup QR code** in Hermes Mobile. The window clears on Enter or after two minutes; rerun the launcher if it expires.
+The launcher uses an explicit `HERMES_MOBILE_GATEWAY_URL` when set, otherwise the existing Hermes `webapp.public_url`. It reads the existing deployment token privately and opens an owner-visible window. Tell the owner to choose **Scan setup QR code** in Hermes Mobile. The window clears on Enter or after two minutes. Rerun the launcher to show the code again. A copy remains usable until the token is rotated or revoked.
 
 The QR contains a credential. Do not run `show-setup-qr.mjs` directly in a captured terminal, screenshot the QR, paste it or the token into chat, or save/send its payload. Report only launcher success or its sanitized error. This action does not rotate credentials, restart Hermes, change profiles/MCP/Tailscale, clear app data or start inference.
 

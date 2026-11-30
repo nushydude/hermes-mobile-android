@@ -42,7 +42,9 @@ fresh short-lived, single-use WebSocket ticket and offers the canonical subproto
 requires `gateway.ready.session_authority` and uses runtime-described capabilities/create parameters.
 
 TLS validation remains enabled. The deployment token is never a log field, bundled constant or
-committed artifact. Provisioning is a private, expiring local QR. Unsupported Desktop bridge
+committed artifact. The local setup QR contains the reusable deployment token. The launcher clears
+the display after two minutes. A copy remains usable until the token is rotated or revoked. Home
+Dashboard pairing uses a separate expiring enrollment code. Unsupported Desktop bridge
 requests receive 4404; unknown methods receive -32601. Required sudo/secret input has explicit
 secure UI and cancellation. These rules are unrelated to new external account sign-in.
 

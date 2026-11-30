@@ -37,6 +37,7 @@ import {
   FlatList,
   Image,
   KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   Switch,
@@ -52,7 +53,7 @@ import { appManager, useAppStore } from "../state";
 import { colors } from "../theme";
 import { Button, Card, ui } from "../components/UI";
 import { parseSlash, modelPayload } from "../components/slash";
-import { extractImages } from "../components/images";
+import { extractImages, extractUserImages } from "../components/images";
 import {
   setShowActivity,
   useShowActivity,
@@ -137,6 +138,26 @@ function Code({ value, light = false }: { value: string; light?: boolean }) {
     </View>
   );
 }
+function historyImages(message: Obj, showActivity: boolean) {
+  const content = historyMessageContent(message, showActivity);
+  return message.role === "user" ? extractUserImages(content) : extractImages(content);
+}
+
+function SentImage({ uri }: { uri: string | null }) {
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+  if (!uri || uri === failedUri)
+    return <Text style={{ color: colors.ink, fontSize: 13 }}>Image unavailable</Text>;
+  return (
+    <Image
+      source={{ uri }}
+      accessibilityLabel="Attached image"
+      resizeMode="contain"
+      style={{ width: 220, height: 220 }}
+      onError={() => setFailedUri(uri)}
+    />
+  );
+}
+
 const Message = memo(function Message({
   value,
   sessionId,
@@ -156,7 +177,7 @@ const Message = memo(function Message({
 }) {
   const [showReasoning, setShowReasoning] = useState(false);
   const m = obj(value),
-    extracted = extractImages(historyMessageContent(m, showActivity)),
+    extracted = historyImages(m, showActivity),
     content = extracted.text,
     user = m.role === "user";
   if (!content && !extracted.images.length && !m.reasoning) return null;
@@ -209,7 +230,9 @@ const Message = memo(function Message({
           </View>
         )}
         {extracted.images.map((image, i) =>
-          image.startsWith("data:image/") ? (
+          user ? (
+            <SentImage key={i} uri={image} />
+          ) : image?.startsWith("data:image/") ? (
             <Image
               key={i}
               source={{ uri: image }}
@@ -217,9 +240,9 @@ const Message = memo(function Message({
               resizeMode="contain"
               style={{ width: 220, height: 220 }}
             />
-          ) : (
-            <ToolImage key={i} sessionId={sessionId} path={image} light={user} />
-          ),
+          ) : image ? (
+            <ToolImage key={i} sessionId={sessionId} path={image} />
+          ) : null,
         )}
         {!!content && (
           <Markdown
@@ -331,7 +354,7 @@ const ToolImage = memo(function ToolImage({
   return uri ? (
     <Image
       source={{ uri }}
-      accessibilityLabel="Tool image"
+      accessibilityLabel={light ? "Attached image" : "Tool image"}
       resizeMode="contain"
       style={{ width: "100%", height: 220 }}
     />
@@ -541,6 +564,7 @@ type Attachment = { uri: string; path: string; mime: string };
 export function ChatScreen() {
   useRenderCounter("chat_screen");
   useEffect(() => {
+    if (Platform.OS === "web") return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       if (appManager.getState().activeSessionId === null) return false;
       appManager.goHome();
@@ -565,6 +589,7 @@ export function ChatScreen() {
       gatewayUsesTailscale: s.gatewayUsesTailscale,
       vpnActive: s.vpnActive,
       error: s.error,
+      historyOpenError: s.historyOpenError,
     })),
     id = state.activeSessionId!,
     chat = state.chat,
@@ -850,8 +875,10 @@ export function ChatScreen() {
   const list = useRef<FlatList>(null);
   const follow = useMemo(
     () =>
-      new FollowLatest(requestAnimationFrame, cancelAnimationFrame, () =>
-        list.current?.scrollToEnd({ animated: false }),
+      new FollowLatest(
+        (callback) => requestAnimationFrame(callback),
+        (handle) => cancelAnimationFrame(handle),
+        () => list.current?.scrollToEnd({ animated: false }),
       ),
     [id, endpointEpoch],
   );
@@ -1064,7 +1091,7 @@ export function ChatScreen() {
     connectionGrace,
     submitting,
     uploading,
-    unavailable: !!chat?.sessionUnavailable,
+    unavailable: !!(chat?.sessionUnavailable || chat?.localRecovery),
     running: !!chat?.running,
     streaming: !!chat?.liveText,
     promptCount: chat?.prompts.length ?? 0,
@@ -1081,6 +1108,7 @@ export function ChatScreen() {
       submitFlight.current ||
       uploading ||
       chat?.sessionUnavailable ||
+      chat?.localRecovery ||
       (!draft.trim() && !attachments.length)
     )
       return;
@@ -1182,11 +1210,7 @@ export function ChatScreen() {
       new Map(
         shouldIndexMessages
           ? historyItems.map(
-              (item) =>
-                [
-                  item.key,
-                  extractImages(historyMessageContent(obj(item.value), showActivity)).text,
-                ] as const,
+              (item) => [item.key, historyImages(obj(item.value), showActivity).text] as const,
             )
           : [],
       ),
@@ -1206,7 +1230,7 @@ export function ChatScreen() {
                 index,
                 text:
                   historySearchText.get(item.key) ??
-                  extractImages(historyMessageContent(obj(item.value), showActivity)).text,
+                  historyImages(obj(item.value), showActivity).text,
               },
             ];
           }),
@@ -1374,7 +1398,9 @@ export function ChatScreen() {
           <Button
             label="Load earlier"
             secondary
-            disabled={!!chat?.sessionUnavailable || state.connection !== "ready"}
+            disabled={
+              !!(chat?.sessionUnavailable || chat?.localRecovery) || state.connection !== "ready"
+            }
             onPress={() => {
               try {
                 assertEndpoint();
@@ -1399,7 +1425,7 @@ export function ChatScreen() {
     [
       id,
       chat?.messages.length,
-      chat?.sessionUnavailable,
+      chat?.sessionUnavailable || chat?.localRecovery,
       chat?.partialUnavailable,
       state.connection,
       endpointEpoch,
@@ -1408,7 +1434,7 @@ export function ChatScreen() {
   );
   async function submit() {
     assertEndpoint();
-    if (chat?.sessionUnavailable)
+    if (chat?.sessionUnavailable || chat?.localRecovery)
       throw new Error("Copy your saved text into an available session to send it.");
     if (!draft.trim() && !attachments.length) return;
     const parsed = !attachments.length ? parseSlash(draft) : null;
@@ -1798,11 +1824,25 @@ export function ChatScreen() {
           <Text style={{ color: colors.warning }}>{state.error}</Text>
         </Card>
       )}
-      {chat?.sessionUnavailable && (
+      {state.historyOpenError && !(chat?.sessionUnavailable || chat?.localRecovery) && (
+        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+          <Text accessibilityRole="alert" style={{ color: colors.warning }}>
+            Could not load this chat’s history.
+          </Text>
+          <Button
+            label="Retry loading history"
+            secondary
+            disabled={state.connection !== "ready"}
+            onPress={() => void appManager.openSession(id).catch(() => {})}
+          />
+        </Card>
+      )}
+      {(chat?.sessionUnavailable || chat?.localRecovery) && (
         <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
           <Text style={{ color: colors.warning }}>
-            This session is no longer available on the gateway. Your saved text is kept on this
-            phone.
+            {chat?.localRecovery
+              ? "This work is saved on this phone; its session is not in the loaded gateway list."
+              : "This session is no longer available on the gateway. Your saved text is kept on this phone."}
           </Text>
           <Button
             label="Copy draft"
@@ -1811,7 +1851,7 @@ export function ChatScreen() {
           />
         </Card>
       )}
-      {!chat?.sessionUnavailable &&
+      {!(chat?.sessionUnavailable || chat?.localRecovery) &&
         !chat?.snapshot &&
         !chat?.messages.length &&
         state.connection !== "ready" &&
@@ -1855,7 +1895,7 @@ export function ChatScreen() {
           ListHeaderComponent={historyHeader}
           renderItem={renderTimelineItem}
         />
-        {!items.length && !!chat?.snapshot && (
+        {!items.length && !!chat?.snapshot && !state.historyOpenError && (
           <View
             pointerEvents="none"
             style={{
@@ -2002,7 +2042,7 @@ export function ChatScreen() {
                 <Button
                   label="Retry"
                   secondary
-                  disabled={!!chat?.sessionUnavailable}
+                  disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
                   onPress={() =>
                     void appManager
                       .retryOutbox(item.submission_id)
@@ -2038,7 +2078,7 @@ export function ChatScreen() {
                 <Button
                   label="Retry"
                   secondary
-                  disabled={!!chat?.sessionUnavailable}
+                  disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
                   onPress={() =>
                     void appManager
                       .retryQueuedEdit(edit.submission_id)
@@ -2189,7 +2229,7 @@ export function ChatScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Add image"
-            disabled={uploading || !!chat?.sessionUnavailable}
+            disabled={uploading || !!(chat?.sessionUnavailable || chat?.localRecovery)}
             onPress={() =>
               Alert.alert("Add image", "Choose a source", [
                 { text: "Cancel", style: "cancel" },
@@ -2214,7 +2254,7 @@ export function ChatScreen() {
               height: 48,
               alignItems: "center",
               justifyContent: "center",
-              opacity: uploading || chat?.sessionUnavailable ? 0.4 : 1,
+              opacity: uploading || chat?.sessionUnavailable || chat?.localRecovery ? 0.4 : 1,
             }}
           >
             <Ionicons name="add" size={26} color={colors.accent} />
@@ -2228,14 +2268,14 @@ export function ChatScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Talk in this chat"
-              disabled={!!chat?.sessionUnavailable}
+              disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
               onPress={() => openVoice()}
               style={{
                 width: 48,
                 height: 48,
                 alignItems: "center",
                 justifyContent: "center",
-                opacity: chat?.sessionUnavailable ? 0.4 : 1,
+                opacity: chat?.sessionUnavailable || chat?.localRecovery ? 0.4 : 1,
               }}
             >
               <Ionicons name="pulse-outline" size={22} color={colors.accent} />
@@ -2248,7 +2288,7 @@ export function ChatScreen() {
               disabled={
                 uploading ||
                 submitting ||
-                !!chat?.sessionUnavailable ||
+                !!(chat?.sessionUnavailable || chat?.localRecovery) ||
                 (!draft.trim() && !attachments.length)
               }
               onPress={startSubmit}
@@ -2263,6 +2303,7 @@ export function ChatScreen() {
                   uploading ||
                   submitting ||
                   chat?.sessionUnavailable ||
+                  chat?.localRecovery ||
                   (!draft.trim() && !attachments.length)
                     ? 0.4
                     : 1,

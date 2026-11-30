@@ -52,6 +52,14 @@ export const emptyChat = (): ChatState => ({
   partialUnavailable: false,
   cursor: null,
 });
+
+export function userSubmissionId(value: unknown): unknown {
+  const row = obj(value);
+  return (
+    row.submission_id ?? (row.role === "user" ? obj(row.display_metadata).submission_id : undefined)
+  );
+}
+
 export function snapshotChat(
   snapshot: Snapshot,
   previous = emptyChat(),
@@ -73,7 +81,7 @@ export function snapshotChat(
       !rows.some((row: unknown) => {
         const r = obj(row);
         return (
-          r.submission_id === local.submission_id ||
+          userSubmissionId(r) === local.submission_id ||
           (r.row_id != null && local.row_ids?.includes(r.row_id))
         );
       }),
@@ -84,11 +92,7 @@ export function snapshotChat(
     cursor: null,
     localMessages,
     snapshot,
-    messages: Array.isArray(s.display_messages)
-      ? s.display_messages
-      : Array.isArray(s.messages)
-        ? s.messages
-        : [],
+    messages: rows,
     pending: Array.isArray(s.pending) ? s.pending : [],
     prompts: Array.isArray(s.prompts) ? s.prompts : [],
     running: !!s.running,
@@ -169,9 +173,21 @@ export function mergeSessions(live: SessionRow[], stored: SessionRow[]): Session
   ] as const)
     for (const row of entries) {
       const id = String(row.resolved_id || row.session_id || row.id || "");
-      if (id) rows.set(id, { ...rows.get(id), ...row, id, is_live: source === "live" });
+      if (id) {
+        const previous = rows.get(id);
+        rows.set(id, {
+          ...previous,
+          ...row,
+          ...(row.pinned == null && previous?.pinned != null ? { pinned: previous.pinned } : {}),
+          id,
+          is_live: source === "live",
+        });
+      }
     }
-  return [...rows.values()].sort(
+  return sortSessionRows([...rows.values()]);
+}
+export function sortSessionRows(rows: SessionRow[]): SessionRow[] {
+  return [...rows].sort(
     (a, b) =>
       Number(!!b.is_live) - Number(!!a.is_live) ||
       Number(!!b.pinned) - Number(!!a.pinned) ||

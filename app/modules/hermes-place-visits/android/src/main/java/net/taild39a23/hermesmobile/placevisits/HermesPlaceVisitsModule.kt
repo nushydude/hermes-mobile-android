@@ -44,7 +44,10 @@ class HermesPlaceVisitsModule : Module() {
         status["enabled"] == true -> status["reason"] ?: PlaceVisitCapture.reason(context)
         else -> status["reason"]
       }
-      status + mapOf("reason" to reason)
+      val generation = AutomaticReadingStore(context).generation()
+      val captureReason = if (status["enabled"] == true && !AutomaticReadingCapture.confirmed(generation))
+        "automatic_capture_unavailable" else status["captureReason"]
+      status + mapOf("reason" to reason, "captureReason" to captureReason)
     }
     AsyncFunction("setAutomaticRecording") Coroutine { enabled: Boolean ->
       automaticOperation.withLock {
@@ -60,24 +63,33 @@ class HermesPlaceVisitsModule : Module() {
             val current = CredentialStore.load(context) ?: throw IllegalStateException("not_paired")
             val reason = PlaceVisitCapture.reason(context)
             check(reason == null) { reason ?: "geofence_unavailable" }
-            current
+            current to PlaceVisitSync.enrollmentTicket()
           }
-          withContext(Dispatchers.IO) { AutomaticReadingCapture.capability(credential) }
+          withContext(Dispatchers.IO) { AutomaticReadingCapture.capability(context, credential.first, credential.second) }
           val generation = synchronized(PlaceVisitLock.lock) {
-              check(CredentialStore.load(context) == credential) { "automatic_pair_again" }
+              check(CredentialStore.load(context) == credential.first && PlaceVisitSync.enrollmentTicket() == credential.second) { "automatic_pair_again" }
               val reason = PlaceVisitCapture.reason(context)
               check(reason == null) { reason ?: "geofence_unavailable" }
-              store.enable(credential)
+              store.enable(credential.first)
           }
           try {
-            AutomaticReadingCapture.start(context, generation)
             AutomaticReadingSync.schedule(context)
+            AutomaticReadingCapture.start(context, generation)
           } catch (_: Exception) {
-            if (store.generation() == generation) store.pause()
             AutomaticReadingCapture.stop(context, generation)
-            throw IllegalStateException("geofence_unavailable")
+            throw IllegalStateException("automatic_capture_unavailable")
           }
         }
+      }
+    }
+    AsyncFunction("retryAutomaticCapture") Coroutine { ->
+      automaticOperation.withLock {
+        val context = context()
+        val generation = AutomaticReadingStore(context).generation() ?: throw IllegalStateException("not_paired")
+        val reason = PlaceVisitCapture.reason(context)
+        check(reason == null) { reason ?: "geofence_unavailable" }
+        try { withContext(Dispatchers.IO) { AutomaticReadingCapture.start(context, generation) } }
+        catch (_: Exception) { throw IllegalStateException("automatic_capture_unavailable") }
       }
     }
     AsyncFunction("retryAutomaticUpload") Coroutine { ->

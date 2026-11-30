@@ -21,7 +21,7 @@ $env:HERMES_HOME = 'C:\path\to\hermes-home'
 npm run setup:qr
 ```
 
-The setup tools use the dashboard session token from the configured Hermes home. Display the private QR only to the intended phone; do not capture, redirect, log or commit it. On the phone choose **Scan setup QR code**. The credential is stored in Android SecureStore; ordinary SQLite history, drafts and outbox are not app-level encrypted. See the tool help/source before provisioning or verifying a gateway.
+The setup QR contains the reusable gateway deployment token from the configured Hermes home. A copy remains usable until the token is rotated or revoked. Display the QR only to the intended phone and keep it out of screenshots, logs and commits. On the phone choose **Scan setup QR code**. Android SecureStore holds the credential. Ordinary SQLite history, drafts and outbox use app-private storage without app-level encryption. See the tool help or source before provisioning or verifying a gateway.
 
 ## Rotate and maintain
 

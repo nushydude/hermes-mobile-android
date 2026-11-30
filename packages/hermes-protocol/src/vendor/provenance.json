@@ -1,7 +1,7 @@
 {
   "source": "Hermes Agent apps/shared/src",
   "sha256": {
-    "gateway-contract.generated.ts": "a9ee23040e2c441b649e9fe985a285a570f2a6567f171198687a92e0af229e61",
+    "gateway-contract.generated.ts": "29140cdca2da433c7d3792cb8dd64daa6d92a9e8bbba771e10ac604f704c0523",
     "gateway-events.ts": "0c44bbb5b2c76a5b355654438d0cb7a77bfe85b592b7fb89d17b3f25d271ed00",
     "gateway-canonical.ts": "9183d7396514a58367684decb2ff357189deff082f2cc8c038ed6e7c8a8b480f",
     "gateway-text.ts": "6e4b223e0e5168bdfcb6035c4600f4afab0ffa8c6508e2c0de1292c246911239",

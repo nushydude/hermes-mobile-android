@@ -1,7 +1,82 @@
 import { describe, expect, it } from "vitest";
-import { chatAttentionKey, chatDraftKey, filterSessions, sessionFlags } from "./sessionFilters";
+import {
+  chatAttentionKey,
+  chatDraftKey,
+  chatDraftAliases,
+  filterSessions,
+  projectLocalWork,
+  sessionFlags,
+} from "./sessionFilters";
 
 describe("session filters", () => {
+  it("projects orphaned local work beside a capped inventory without duplicating aliases", () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({ id: `server-${i}`, title: `Chat ${i}` }));
+    const chats: Record<
+      string,
+      {
+        draftAttachments?: object[];
+        localMessages?: { status: string }[];
+        draftAlternatives?: string[];
+      }
+    > = {
+      image: { draftAttachments: [{}] },
+      failed: { localMessages: [{ status: "failed" }] },
+      canonical: { draftAlternatives: ["alias"] },
+    };
+    const drafts = { caption: "Saved text", alias: "Preserved alternate", empty: "   " };
+    const attention = chatAttentionKey(chats),
+      images = chatDraftKey(chats);
+    const projected = projectLocalWork(
+      rows,
+      drafts,
+      attention,
+      [{ session_id: "outbox", error: "failed" }],
+      [{ session_id: "edit", error: "failed" }],
+      images,
+      chatDraftAliases(chats),
+    );
+    const flags = sessionFlags(
+      projected,
+      drafts,
+      attention,
+      [{ session_id: "outbox", error: "failed" }],
+      [{ session_id: "edit", error: "failed" }],
+      false,
+      images,
+    );
+    expect(projected.slice(200).map((row) => row.id)).toEqual([
+      "caption",
+      "edit",
+      "failed",
+      "image",
+      "outbox",
+    ]);
+    expect(flags.counts.drafts).toBe(2);
+    expect(flags.counts.attention).toBe(3);
+    expect(filterSessions(projected, flags.flags, "drafts", "").map((row) => row.id)).toEqual([
+      "caption",
+      "image",
+    ]);
+    expect(
+      projected
+        .slice(200)
+        .every(
+          (row) =>
+            "local_recovery" in row && row.local_recovery === true && row.title === "Local work",
+        ),
+    ).toBe(true);
+    expect(
+      projectLocalWork(
+        [...rows, { id: "caption", title: "Returned" }],
+        drafts,
+        attention,
+        [],
+        [],
+        images,
+        chatDraftAliases(chats),
+      ).filter((row) => row.id === "caption"),
+    ).toHaveLength(1);
+  });
   it("includes image-only drafts and updates a stable draft subscription when removed", () => {
     const rows = [
       { id: "photo", title: "Photo" },

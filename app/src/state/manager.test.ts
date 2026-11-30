@@ -1112,6 +1112,121 @@ it("late alias resolution preserves the newer selection and moves an unconflicte
   expect(manager.getState().drafts.owner).toBe("unfinished");
   manager.dispose();
 });
+
+it("opens saved Desktop turns under the resolved owner even when the local cache write fails", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  mocks.storedRows = [{ id: "desktop-root", session_id: "desktop-tip", source: "desktop" }];
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const desktop = manager.getState().sessions[0];
+  const client = mocks.clients[0];
+  const saved = [
+    { role: "user", text: "Saved question", row_id: 1 },
+    { role: "assistant", text: "Saved answer", row_id: 2 },
+  ];
+  client.openSession = vi.fn(async (requested: string) => {
+    const session_id = requested === "desktop-tip" ? "desktop-owner" : requested;
+    const snapshot = {
+      session_id,
+      replay_epoch: "fixture",
+      last_sequence: 2,
+      execution_generation: 1,
+      display_messages: requested === "desktop-tip" ? saved : [],
+      messages: [],
+    };
+    client.opts.onSnapshot(session_id, snapshot, "resume");
+    return snapshot;
+  });
+  mocks.fail = true;
+  await expect(manager.openSession(desktop.id)).resolves.toBe("desktop-owner");
+  const state = manager.getState();
+  expect(state.activeSessionId).toBe("desktop-owner");
+  expect(state.chats[state.activeSessionId!].messages).toEqual(saved);
+  expect(state.historyOpenError).toBe(false);
+  expect(state.error).toBe("Could not cache this chat on the phone.");
+  expect(mocks.wire).toEqual([]);
+
+  mocks.fail = false;
+  await manager.openSession("empty");
+  expect(manager.getState().chats.empty.messages).toEqual([]);
+  expect(manager.getState().historyOpenError).toBe(false);
+  manager.dispose();
+});
+
+it("marks a failed resume separately from an empty chat and ignores a stale failure", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  let rejectOld!: (error: Error) => void;
+  client.openSession = vi.fn(async (session_id: string) => {
+    if (session_id === "old") return new Promise((_, reject) => (rejectOld = reject));
+    if (session_id === "failed") throw new Error("resume failed");
+    const snapshot = { session_id, replay_epoch: "fixture", last_sequence: 0, messages: [] };
+    client.opts.onSnapshot(session_id, snapshot, "resume");
+    return snapshot;
+  });
+
+  await expect(manager.openSession("failed")).rejects.toThrow("resume failed");
+  expect(manager.getState().historyOpenError).toBe(true);
+  const old = manager.openSession("old");
+  await manager.openSession("empty");
+  rejectOld(new Error("stale failure"));
+  await expect(old).rejects.toThrow("stale failure");
+  expect(manager.getState().activeSessionId).toBe("empty");
+  expect(manager.getState().chats.empty.messages).toEqual([]);
+  expect(manager.getState().historyOpenError).toBe(false);
+  manager.dispose();
+});
+
+it("rehydrates Desktop turns when the app has evicted a still-attached chat", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  mocks.storedRows = [{ id: "desktop", source: "desktop" }];
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  const attached = new Map();
+  const saved = [
+    { role: "user", text: "Saved question" },
+    { role: "assistant", text: "Saved answer" },
+  ];
+  const resume = async (session_id: string) => {
+    const snapshot = {
+      session_id,
+      replay_epoch: "fixture",
+      last_sequence: 2,
+      execution_generation: 1,
+      display_messages: session_id === "desktop" ? saved : [],
+    };
+    attached.set(session_id, snapshot);
+    client.opts.onSnapshot(session_id, snapshot, "resume");
+    return snapshot;
+  };
+  client.openSession = async (id: string) => attached.get(id) ?? resume(id);
+  client.getSession = (id: string) => attached.get(id);
+  client.detachSession = async (id: string) => attached.delete(id);
+  client.refreshSession = vi.fn(resume);
+  client.mutate = async () => ({});
+
+  for (let index = 0; index < 8; index++) await manager.openSession(`recent-${index}`);
+  await manager.mutate("desktop", "sidebar", { pinned: true });
+  await manager.openSession("recent-7");
+  expect(manager.getState().chats.desktop).toBeUndefined();
+  expect(client.getSession("desktop")).toBeDefined();
+
+  await manager.openSession("desktop");
+  expect(manager.getState().activeSessionId).toBe("desktop");
+  expect(manager.getState().chats.desktop?.messages).toEqual(saved);
+  expect(client.refreshSession).toHaveBeenCalledWith("desktop");
+  expect(mocks.wire).toEqual([]);
+  manager.dispose();
+});
 it("snapshot invalidates a history cursor whose rows were replaced", async () => {
   const { emptyChat, snapshotChat } = await import("./reducer");
   const chat = { ...emptyChat(), cursor: "old-cursor", messages: [{ row_id: 1 }, { row_id: 2 }] };
@@ -1878,6 +1993,71 @@ it("coalesces inventory bursts and performs a trailing refresh for changes recei
   expect(manager.getState().sessions.some((row) => row.id === "latest")).toBe(true);
   manager.dispose();
 });
+it("opens unlisted local work without gateway actions and accepts later exact lookup evidence", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  mocks.storedRows = Array.from({ length: 200 }, (_, id) => ({ id: `server-${id}` }));
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  const open = vi.spyOn(client, "openSession");
+  manager.setDraft("orphan", "Saved draft");
+  const epoch = manager.getEndpointEpoch();
+  await manager.openLocalRecovery("orphan", epoch);
+  expect(open).not.toHaveBeenCalled();
+  expect(manager.getState().chats.orphan.localRecovery).toBe(true);
+  expect(manager.getState().chats.orphan.sessionUnavailable).not.toBe(true);
+  await expect(manager.mutate("orphan", "rename", { title: "New" })).rejects.toThrow("local work");
+  await expect(manager.send("orphan", "Saved draft")).rejects.toThrow("unavailable");
+  await expect(manager.request("session.interrupt", { session_id: "orphan" })).rejects.toThrow(
+    "local work",
+  );
+  expect(open).not.toHaveBeenCalled();
+  expect(manager.getState().drafts.orphan).toBe("Saved draft");
+  await expect(manager.openKnownSession("orphan", epoch + 1)).rejects.toThrow("Gateway changed");
+  expect(manager.getState().chats.orphan.localRecovery).toBe(true);
+  mocks.listHook = async () => ({ sessions: [{ id: "orphan", title: "Found" }] });
+  expect((await manager.findByTitle("Found"))[0].id).toBe("orphan");
+  mocks.listHook = null;
+  await manager.openKnownSession("orphan", epoch);
+  expect(open).toHaveBeenCalledWith("orphan");
+  expect(manager.getState().chats.orphan.localRecovery).toBe(false);
+  manager.dispose();
+});
+it("fences stale recovery selection and moves local work on authoritative alias resolution", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const epoch = manager.getEndpointEpoch();
+  manager.setDraft("alias", "Local draft");
+  await expect(manager.openLocalRecovery("alias", epoch + 1)).rejects.toThrow("Gateway changed");
+  expect(manager.getState().activeSessionId).toBeNull();
+  await manager.openLocalRecovery("alias", epoch);
+  await (manager as any).resolveSessionAlias("alias", "canonical", mocks.clients[0]);
+  expect(manager.getState().drafts.canonical).toBe("Local draft");
+  expect(manager.getState().drafts.alias).toBeUndefined();
+  expect(manager.getState().chats.canonical.localRecovery).toBe(false);
+  await expect(manager.openLocalRecovery("alias", epoch)).rejects.toThrow("no longer available");
+  expect(manager.getState().activeSessionId).toBe("canonical");
+  manager.dispose();
+});
+it("restores orphaned local draft data after restart without inventing an inventory row", async () => {
+  mocks.rows = new Map();
+  const first = new AppManager();
+  await first.initialize();
+  first.setDraft("orphan", "Keep on this phone");
+  await first.openLocalRecovery("orphan", first.getEndpointEpoch());
+  first.dispose();
+  const second = new AppManager();
+  await second.initialize();
+  expect(second.getState().drafts.orphan).toBe("Keep on this phone");
+  expect(second.getState().sessions.some((row) => row.id === "orphan")).toBe(false);
+  expect(second.getState().chats.orphan.localRecovery).toBe(true);
+  second.dispose();
+});
 it("background deltas preserve active-chat and inventory identities; prompts still update attention", async () => {
   const manager = new AppManager();
   await manager.initialize();
@@ -2092,6 +2272,189 @@ describe("notification approval actions", () => {
     ]);
     manager.dispose();
   });
+});
+
+it("updates pins immediately, serializes rapid changes and rejects stale inventory", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  mocks.storedRows = [
+    { id: "a", pinned: false, last_active_at: 1 },
+    { id: "b", pinned: false, last_active_at: 2 },
+  ];
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  let releaseList!: () => void;
+  const listWait = new Promise<void>((resolve) => {
+    releaseList = resolve;
+  });
+  mocks.listHook = async (params) => {
+    await listWait;
+    return { sessions: params.scope === "stored" ? mocks.storedRows : [] };
+  };
+  const staleRefresh = manager.refreshSessions();
+  let releasePin!: () => void;
+  const pinWait = new Promise<void>((resolve) => {
+    releasePin = resolve;
+  });
+  const mutations: boolean[] = [];
+  mocks.clients[0].mutate = async (
+    _id: string,
+    _operation: string,
+    payload: { pinned: boolean },
+  ) => {
+    mutations.push(payload.pinned);
+    if (mutations.length === 1) await pinWait;
+    return {};
+  };
+  const pin = manager.mutate("a", "sidebar", { pinned: true });
+  expect(manager.getState().sessions.map((row) => [row.id, row.pinned])).toEqual([
+    ["a", true],
+    ["b", false],
+  ]);
+  const unpin = manager.mutate("a", "sidebar", { pinned: false });
+  expect(manager.getState().sessions.find((row) => row.id === "a")?.pinned).toBe(false);
+  releaseList();
+  await staleRefresh;
+  expect(manager.getState().sessions.find((row) => row.id === "a")?.pinned).toBe(false);
+  releasePin();
+  await Promise.all([pin, unpin]);
+  expect(mutations).toEqual([true, false]);
+  expect(manager.getState().sessions.find((row) => row.id === "a")?.pinned).toBe(false);
+  manager.dispose();
+});
+
+it("rolls back a rejected pin and protects acknowledged pins from stale reads", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  mocks.storedRows = [{ id: "a", pinned: false }];
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  mocks.clients[0].mutate = async () => {
+    throw Error("rejected");
+  };
+  const rejected = manager.mutate("a", "sidebar", { pinned: true });
+  expect(manager.getState().sessions[0].pinned).toBe(true);
+  await expect(rejected).rejects.toThrow("rejected");
+  expect(manager.getState().sessions[0].pinned).toBe(false);
+  let acknowledge!: () => void;
+  const pending = new Promise<void>((resolve) => (acknowledge = resolve));
+  mocks.clients[0].mutate = async () => {
+    await pending;
+    return {};
+  };
+  const pin = manager.mutate("a", "sidebar", { pinned: true });
+  let releaseStale!: (value: unknown) => void;
+  mocks.listHook = async (params) =>
+    params.scope === "stored"
+      ? new Promise((resolve) => (releaseStale = resolve))
+      : { sessions: [] };
+  const stale = manager.refreshSessions();
+  acknowledge();
+  await pin;
+  releaseStale({ sessions: [{ id: "a", pinned: false }] });
+  await stale;
+  expect(manager.getState().sessions[0].pinned).toBe(true);
+
+  mocks.listHook = null;
+  mocks.storedRows = [{ id: "a", pinned: true }];
+  await manager.refreshSessions();
+  expect(manager.getState().sessions[0].pinned).toBe(true);
+  mocks.storedRows = [{ id: "a" }];
+  await manager.refreshSessions();
+  expect(manager.getState().sessions[0].pinned).toBe(true);
+  mocks.listHook = async () => ({ sessions: [{ id: "a" }] });
+  expect((await manager.findByTitle("a"))[0]?.pinned).toBe(true);
+  mocks.listHook = null;
+  mocks.storedRows = [{ id: "a", pinned: false }];
+  await manager.refreshSessions();
+  expect(manager.getState().sessions[0].pinned).toBe(false);
+  manager.dispose();
+});
+
+it("caches New Chat models for fifteen minutes and preserves stale data on failure", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const now = vi.spyOn(Date, "now").mockReturnValue(1000000);
+  let release!: (value: any) => void;
+  let calls = 0;
+  mocks.clients[0].request = async () => {
+    calls++;
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  const first = manager.loadNewChatModelCatalogue();
+  const duplicate = manager.loadNewChatModelCatalogue();
+  expect(calls).toBe(1);
+  release({ providers: [{ name: "first" }] });
+  await Promise.all([first, duplicate]);
+  await manager.loadNewChatModelCatalogue();
+  expect(calls).toBe(1);
+  now.mockReturnValue(1000000 + 15 * 60 * 1000);
+  mocks.clients[0].request = async () => {
+    calls++;
+    throw Error("offline");
+  };
+  await expect(manager.loadNewChatModelCatalogue()).rejects.toThrow("offline");
+  expect(manager.getNewChatModelCatalogue()).toEqual({ providers: [{ name: "first" }] });
+  expect(calls).toBe(2);
+  now.mockRestore();
+  manager.dispose();
+});
+
+it("discards an old gateway's in-flight model catalogue after switching", async () => {
+  mocks.rows = new Map();
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  let release!: (value: any) => void;
+  mocks.clients[0].request = async () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
+  const oldRequest = manager.loadNewChatModelCatalogue();
+  vi.stubGlobal("fetch", async () => ({ ok: true }));
+  await manager.configure({ baseUrl: "https://other.test", token: "secret" });
+  expect(manager.getNewChatModelCatalogue()).toBeNull();
+  release({ providers: [{ name: "old" }] });
+  await expect(oldRequest).rejects.toThrow("Gateway changed");
+  expect(manager.getNewChatModelCatalogue()).toBeNull();
+  manager.dispose();
+  vi.unstubAllGlobals();
+});
+
+it("clears the visible catalogue and ignores in-flight results when the connected profile changes", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  client.runtime = { profile_id: "first" };
+  client.request = async () => ({ model: "first model" });
+  await manager.loadNewChatModelCatalogue();
+  expect(manager.getNewChatModelCatalogue()).toEqual({ model: "first model" });
+
+  client.runtime = { profile_id: "second" };
+  let release!: (result: unknown) => void;
+  client.request = async () => new Promise((resolve) => (release = resolve));
+  expect(manager.getNewChatModelCatalogue()).toBeNull();
+  const stale = manager.loadNewChatModelCatalogue();
+
+  client.runtime = { profile_id: "third" };
+  client.request = async () => ({ model: "third model" });
+  await manager.loadNewChatModelCatalogue();
+  release({ model: "second model" });
+  await expect(stale).rejects.toThrow("Gateway profile changed");
+  expect(manager.getNewChatModelCatalogue()).toEqual({ model: "third model" });
+  manager.dispose();
 });
 
 it("requests only explicitly configured models globally and for the selected session", async () => {

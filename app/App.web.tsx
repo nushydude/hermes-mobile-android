@@ -1,0 +1,37 @@
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { HomeScreen } from "./src/screens/HomeScreen";
+import { ChatScreen } from "./src/screens/ChatScreen";
+import { useAppStore } from "./src/state";
+import { colors } from "./src/theme";
+import { SettingsScreen } from "./src/screens/SettingsScreen";
+import { useState } from "react";
+import { Text } from "react-native";
+
+export default function App() {
+  const active = useAppStore((state) => state.activeSessionId);
+  const [places, setPlaces] = useState(
+    () => new URLSearchParams(globalThis.location?.search ?? "").get("scenario") === "places",
+  );
+  const explainSetup = () =>
+    globalThis.alert("Connection setup is unavailable in this synthetic browser preview.");
+  return (
+    <SafeAreaProvider>
+      <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
+        <Text style={{ color: colors.text, textAlign: "center", fontSize: 11, padding: 4 }}>
+          Browser preview · synthetic data
+        </Text>
+        {places ? (
+          <SettingsScreen
+            initialTab="places"
+            onBack={() => setPlaces(false)}
+            onSetup={explainSetup}
+          />
+        ) : active ? (
+          <ChatScreen />
+        ) : (
+          <HomeScreen onSetup={explainSetup} />
+        )}
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}

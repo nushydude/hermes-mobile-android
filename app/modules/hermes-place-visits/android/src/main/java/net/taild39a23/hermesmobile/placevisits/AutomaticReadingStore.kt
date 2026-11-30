@@ -43,6 +43,7 @@ internal class AutomaticReadingStore(context: Context, private val clock: () -> 
     put("generation", get("generation", "0").toLong() + 1)
     put("enabled", "false")
     put("credential", "")
+    put("captureReason", "")
     db.execSQL("DELETE FROM readings")
   }
   private fun validateCredential() {
@@ -61,6 +62,7 @@ internal class AutomaticReadingStore(context: Context, private val clock: () -> 
     put("credential", fingerprint(credential))
     put("enabled", "true")
     put("reason", "")
+    put("captureReason", "automatic_capture_unavailable")
     put("expired", 0)
     put("started", clock())
     put("lastCapture", "")
@@ -77,7 +79,7 @@ internal class AutomaticReadingStore(context: Context, private val clock: () -> 
     validateCredential()
     prune(clock())
     val count = db.rawQuery("SELECT count(*) FROM readings", null).use { it.moveToFirst(); it.getInt(0) }
-    mapOf("enabled" to (get("enabled") == "true"), "reason" to get("reason").ifEmpty { null },
+    mapOf("enabled" to (get("enabled") == "true"), "captureReason" to get("captureReason").ifEmpty { null }, "reason" to get("reason").ifEmpty { null },
       "pendingCount" to count, "lastCaptureAt" to get("lastCapture").toLongOrNull(),
       "lastUploadAt" to get("lastUpload").toLongOrNull(), "expiredCount" to get("expired", "0").toLong())
   }
@@ -138,6 +140,20 @@ internal class AutomaticReadingStore(context: Context, private val clock: () -> 
     disable()
     put("reason", reason)
     true
+  }
+  // A timed-out registration may complete late. Rotate the fence without
+  // discarding consent or queued readings, so its callbacks cannot be accepted.
+  fun captureFailed(expected: Long): Boolean = transaction {
+    validateCredential()
+    if (!AutomaticSyncPolicy.currentGeneration(get("enabled") == "true", expected, get("generation").toLongOrNull())) return@transaction false
+    put("generation", expected + 1)
+    put("captureReason", "automatic_capture_unavailable")
+    true
+  }
+  fun captureResult(expected: Long, success: Boolean) = transaction {
+    validateCredential()
+    if (AutomaticSyncPolicy.currentGeneration(get("enabled") == "true", expected, get("generation").toLongOrNull()))
+      put("captureReason", if (success) "" else "automatic_capture_unavailable")
   }
   fun retry(): Long? = transaction {
     validateCredential()

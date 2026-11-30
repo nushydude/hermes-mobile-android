@@ -1,6 +1,7 @@
 export type SessionFilter = "all" | "running" | "attention" | "unread" | "drafts";
 export type SessionFlags = { running: boolean; attention: boolean; unread: boolean; draft: string };
 type FilterRow = {
+  [key: string]: unknown;
   id: string;
   title?: string | null;
   preview?: string | null;
@@ -16,6 +17,43 @@ type FilterChat = {
   localMessages?: readonly { status?: string }[];
 };
 type RecoveryItem = { session_id: string; error?: unknown };
+
+/** Alias drafts remain reachable from their canonical chat, not as fabricated sessions. */
+export function chatDraftAliases(
+  chats: Readonly<Record<string, { draftAlternatives?: readonly string[] } | undefined>>,
+) {
+  return JSON.stringify(
+    [...new Set(Object.values(chats).flatMap((chat) => chat?.draftAlternatives ?? []))].sort(),
+  );
+}
+
+/** Include only local work missing from the bounded inventory. Absence is not deletion. */
+export function projectLocalWork<T extends FilterRow>(
+  rows: readonly T[],
+  drafts: Readonly<Record<string, string>>,
+  attentionKey: string,
+  outbox: readonly RecoveryItem[],
+  edits: readonly RecoveryItem[],
+  imageDraftKey: string,
+  aliasKey: string,
+): Array<T | (FilterRow & { local_recovery: true })> {
+  const present = new Set(rows.map((row) => row.id));
+  const aliases = new Set<string>(JSON.parse(aliasKey));
+  const ids = new Set<string>([
+    ...Object.keys(drafts).filter((id) => !!drafts[id]?.trim()),
+    ...(JSON.parse(attentionKey) as string[]),
+    ...(JSON.parse(imageDraftKey) as [string, number][]).map(([id]) => id),
+    ...outbox.map((item) => item.session_id),
+    ...edits.map((item) => item.session_id),
+  ]);
+  return [
+    ...rows,
+    ...[...ids]
+      .filter((id) => !present.has(id) && !aliases.has(id))
+      .sort()
+      .map((id) => ({ id, title: "Local work", local_recovery: true as const })),
+  ];
+}
 
 /** A primitive snapshot avoids rerendering the session list for every streamed token. */
 export function chatAttentionKey(chats: Readonly<Record<string, FilterChat | undefined>>): string {

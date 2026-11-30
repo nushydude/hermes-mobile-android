@@ -22,6 +22,7 @@ internal object PlaceVisitSync {
   internal fun validToken(token: String) = tokenPattern.matches(token)
 
   private var pairAttempt = 0L
+  fun enrollmentTicket(): Long = synchronized(PlaceVisitLock.lock) { pairAttempt }
 
   // Public errors are deliberately stable and never contain a response, URL, or credential.
   fun pair(context: Context, origin: String, code: String): Long {
@@ -49,6 +50,28 @@ internal object PlaceVisitSync {
     } catch (_: Exception) { throw IllegalStateException("pairing_failed") }
     schedule(context)
     return generation
+  }
+
+  // A 401 is scoped to the credential that produced it, never a replacement enrollment.
+  fun revokeCredential(context: Context, credential: CredentialStore.Credential, automaticGeneration: Long? = null, enrollmentTicket: Long? = null, visitBatchGeneration: Long? = null): Boolean {
+    val generations = synchronized(PlaceVisitLock.lock) {
+      if (!AutomaticSyncPolicy.current(credential, CredentialStore.load(context), enrollmentTicket, pairAttempt)) return false
+      if (visitBatchGeneration != null && PlaceVisitStore(context).pendingBatch()?.generation != visitBatchGeneration) return false
+      val automatic = AutomaticReadingStore(context)
+      val currentAutomatic = runCatching { automatic.generation() }.getOrNull()
+      if (automaticGeneration != null && currentAutomatic != automaticGeneration) return false
+      val stoppedVisitGeneration = PlaceVisitStore(context).revoked()
+      CredentialStore.clear(context)
+      // Reconcile the automatic store while holding the same enrollment lock.
+      runCatching { automatic.status() }
+      stoppedVisitGeneration to currentAutomatic
+    }
+    generations.second?.let {
+      runCatching { AutomaticReadingSync.cancel(context, it) }
+      runCatching { kotlinx.coroutines.runBlocking { AutomaticReadingCapture.stop(context, it) } }
+    }
+    runCatching { kotlinx.coroutines.runBlocking { PlaceVisitCapture.removeIfGeneration(context, generations.first) } }
+    return true
   }
 
   private val schedulerLock = Any()
@@ -174,13 +197,14 @@ class PlaceVisitSyncWorker(context: Context, params: WorkerParameters) : Worker(
       }
       val response = try {
         PlaceVisitSync.post(credential.origin, "/api/place-visits/v1/sync", body, credential.token)
-      } catch (_: javax.net.ssl.SSLHandshakeException) {
-        synchronized(PlaceVisitLock.lock) {
-          if (!current()) return Result.success()
-          store.syncFailure(batch, "sync_rejected")
+      } catch (error: java.io.IOException) {
+        if (AutomaticSyncPolicy.transportFailure(error) == AutomaticSyncPolicy.Failure.TLS) {
+          synchronized(PlaceVisitLock.lock) {
+            if (!current()) return Result.success()
+            store.syncFailure(batch, "sync_rejected")
+          }
+          return Result.failure()
         }
-        return Result.failure()
-      } catch (_: java.io.IOException) {
         return synchronized(PlaceVisitLock.lock) { if (current()) Result.retry() else Result.success() }
       } catch (_: Exception) {
         synchronized(PlaceVisitLock.lock) {
@@ -189,35 +213,23 @@ class PlaceVisitSyncWorker(context: Context, params: WorkerParameters) : Worker(
         }
         return Result.failure()
       }
-      var revokedGeneration: Long? = null
-      var automaticGeneration: Long? = null
+      val outcome = PlaceVisitSync.outcome(response.status, PlaceVisitSync.validAck(response.body))
+      if (outcome == PlaceVisitSync.Outcome.PAIR_AGAIN) {
+        return if (PlaceVisitSync.revokeCredential(applicationContext, credential, visitBatchGeneration = batch.generation))
+          Result.failure() else Result.success()
+      }
       synchronized(PlaceVisitLock.lock) {
         // A response from a previous enrollment must not affect its replacement.
         if (!current()) return Result.success()
-        when (PlaceVisitSync.outcome(response.status, PlaceVisitSync.validAck(response.body))) {
+        when (outcome) {
           PlaceVisitSync.Outcome.ACK -> store.acknowledge(batch, System.currentTimeMillis())
           PlaceVisitSync.Outcome.RETRY -> return Result.retry()
-          PlaceVisitSync.Outcome.PAIR_AGAIN -> {
-            // Persist the capture fence first, so a crash cannot leave recording enabled.
-            automaticGeneration = runCatching { AutomaticReadingStore(applicationContext).generation() }.getOrNull()
-            revokedGeneration = store.revoked()
-            CredentialStore.clear(applicationContext)
-          }
+          PlaceVisitSync.Outcome.PAIR_AGAIN -> error("handled above")
           PlaceVisitSync.Outcome.REJECTED -> {
             store.syncFailure(batch, "sync_rejected")
             return Result.failure()
           }
         }
-      }
-      revokedGeneration?.let { generation ->
-        runCatching { AutomaticReadingStore(applicationContext).status() }
-        automaticGeneration?.let {
-          runCatching { AutomaticReadingSync.cancel(applicationContext, it) }
-          try { kotlinx.coroutines.runBlocking { AutomaticReadingCapture.stop(applicationContext, it) } } catch (_: Exception) { }
-        }
-        try { kotlinx.coroutines.runBlocking { PlaceVisitCapture.removeIfGeneration(applicationContext, generation) } }
-        catch (_: Exception) { /* The persisted generation already fences late events. */ }
-        return Result.failure()
       }
     }
     return Result.retry()

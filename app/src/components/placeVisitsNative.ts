@@ -25,6 +25,7 @@ export type PlaceVisitsStatus = {
 export type AutomaticReadingsStatus = {
   enabled: boolean;
   reason: string | null;
+  captureReason?: string | null;
   pendingCount: number;
   lastCaptureAt: number | null;
   lastUploadAt: number | null;
@@ -43,6 +44,7 @@ export type PlaceVisitsNativeModule = {
   requestBackgroundPermission(): Promise<void>;
   automaticStatus?(): Promise<AutomaticReadingsStatus>;
   setAutomaticRecording?(enabled: boolean): Promise<void>;
+  retryAutomaticCapture?(): Promise<void>;
   retryAutomaticUpload?(): Promise<void>;
 };
 

@@ -23,6 +23,9 @@ private const val MAX_IMAGES = 10
 private const val MAX_TEXT = 100_000
 private const val MAX_IMAGE_BYTES = 25L * 1024 * 1024
 private const val MAX_TOTAL_BYTES = 100L * 1024 * 1024
+// Leave 16 MiB for bounded text manifests and temporary metadata within a 256 MiB inbox budget.
+private const val MAX_INBOX_COPY_BYTES = 240L * 1024 * 1024
+private const val FREE_SPACE_RESERVE_BYTES = 64L * 1024 * 1024
 private const val PROVIDER_DEADLINE_MS = 15_000L
 private const val EVENT = "onSharesChanged"
 private const val MARKER = "net.taild39a23.hermesmobile.PRIVATE_SHARE_MARKER"
@@ -45,6 +48,7 @@ private object ShareLock {
   val intents = WeakHashMap<Intent, String>()
   val rejected = WeakHashMap<Intent, Boolean>()
   val providerWork = BoundedWork(2)
+  var quota: ShareQuota? = null
   var deferred: Intent? = null
 }
 private class ShareInboxFull : IllegalStateException("Share inbox is full. Open or discard a share, then try again.")
@@ -142,6 +146,7 @@ class HermesSharingModule : Module() {
   /** Holds the global lock. An invalid payload is recorded as a non-sensitive actionable error. */
   private fun ingest(intent: Intent) {
     val directory = inboxDirectory()
+    cleanupOrphans(directory)
     if (ShareLock.intents.containsKey(intent)) return
     val marker = intent.getStringExtra(MARKER)
     if (marker != null && marker.startsWith("${ShareLock.processNonce}:")) {
@@ -152,6 +157,7 @@ class HermesSharingModule : Module() {
 
     val id = UUID.randomUUID().toString()
     val createdAt = System.currentTimeMillis()
+    val quota = ShareLock.quota ?: ShareQuota(directory, MAX_INBOX_COPY_BYTES, FREE_SPACE_RESERVE_BYTES).also { ShareLock.quota = it }
     val copied = mutableListOf<File>()
     val staging = mutableListOf<File>()
     val manifest = JSONObject().put("id", id).put("createdAt", createdAt)
@@ -165,11 +171,17 @@ class HermesSharingModule : Module() {
       require(images.size <= MAX_IMAGES) { "A share can include up to 10 images." }
       require(rawText.isNotBlank() || images.isNotEmpty()) { "This share has no supported text or images." }
       for (index in images.indices) staging.add(owned(directory, "$id-$index.part"))
-      val prepared = if (images.isEmpty()) emptyList() else ShareLock.providerWork.run(
-        PROVIDER_DEADLINE_MS,
-        task = { active -> prepareImages(images, intent.type, staging, active) },
-        cleanup = { staging.forEach { it.delete() } }
-      )
+      val prepared = if (images.isEmpty()) emptyList() else {
+        ShareLock.providerWork.run(
+            PROVIDER_DEADLINE_MS,
+            task = { active ->
+              quota.pin(staging)
+              try { prepareImages(images, intent.type, staging, active, quota) }
+              finally { quota.finish(staging) }
+            },
+            cleanup = { quota.cleanup(staging) }
+          )
+      }
       val payload = JSONArray()
       for ((index, image) in prepared.withIndex()) {
         val target = owned(directory, "$id-$index.bin")
@@ -181,8 +193,9 @@ class HermesSharingModule : Module() {
       manifest.put("text", rawText).put("images", payload)
     } catch (error: Exception) {
       copied.forEach { it.delete() }
-      staging.forEach { it.delete() }
+      if (error !is ShareWorkTimeout && error !is InterruptedException) quota.cleanup(staging)
       val safeMessage = when (error) {
+        is ShareStorageFull -> "Share storage is full or device storage is low. Open or discard a saved share, or free device space, then share the images again."
         is ShareWorkTimeout -> "Reading the shared images took too long. Please try sharing them again."
         is ShareWorkUnavailable -> "The image provider is busy. Please try sharing again shortly."
         else -> error.message?.takeIf { error is IllegalArgumentException && it in SAFE_SHARE_ERRORS }
@@ -195,7 +208,7 @@ class HermesSharingModule : Module() {
       writeManifest(directory, id, manifest)
     } catch (error: Exception) {
       copied.forEach { it.delete() }
-      staging.forEach { it.delete() }
+      quota.cleanup(staging)
       throw error
     }
     ShareLock.intents[intent] = id
@@ -203,7 +216,7 @@ class HermesSharingModule : Module() {
   }
 
   /** This worker may write only unique staging files; it never publishes or renames a share. */
-  private fun prepareImages(images:List<Uri>, declared:String?, staging:List<File>, active:AtomicBoolean):List<PreparedImage> {
+  private fun prepareImages(images:List<Uri>, declared:String?, staging:List<File>, active:AtomicBoolean, quota:ShareQuota):List<PreparedImage> {
     var totalBytes = 0L
     return images.mapIndexed { index, uri ->
       requireActive(active)
@@ -211,7 +224,7 @@ class HermesSharingModule : Module() {
       val mime = SharePolicy.mime(context().contentResolver.getType(uri), declared)
         ?: throw IllegalArgumentException("This image type is unsupported or does not match the share.")
       requireActive(active)
-      val bytes = copyBounded(uri, staging[index], mime, MAX_TOTAL_BYTES - totalBytes, active)
+      val bytes = copyBounded(uri, staging[index], mime, MAX_TOTAL_BYTES - totalBytes, active, quota)
       requireActive(active)
       totalBytes += bytes
       val name = safeName(uri, mime)
@@ -245,7 +258,7 @@ class HermesSharingModule : Module() {
     return uris.toList()
   }
 
-  private fun copyBounded(uri: Uri, target: File, mime: String, remainingTotal: Long, active:AtomicBoolean): Long {
+  private fun copyBounded(uri: Uri, target: File, mime: String, remainingTotal: Long, active:AtomicBoolean, quota:ShareQuota): Long {
     require(remainingTotal > 0) { "Shared images exceed the total 100 MiB limit." }
     val limit = minOf(MAX_IMAGE_BYTES, remainingTotal)
     var total = 0L
@@ -253,7 +266,7 @@ class HermesSharingModule : Module() {
     val input = context().contentResolver.openInputStream(uri) ?: throw IllegalStateException("Image unavailable")
     input.use { stream ->
       requireActive(active)
-      FileOutputStream(target).use { output ->
+      quota.open(active) { FileOutputStream(target) }.use { output ->
         val buffer = ByteArray(32 * 1024)
         val header = java.io.ByteArrayOutputStream(64)
         var emptyReads = 0
@@ -270,7 +283,7 @@ class HermesSharingModule : Module() {
           total += count
           require(total <= limit) { "A shared image exceeds the 25 MiB per-image or 100 MiB total limit." }
           if (header.size() < 64) header.write(buffer, 0, minOf(count, 64 - header.size()))
-          output.write(buffer, 0, count)
+          quota.write(target, output, buffer, count, active)
         }
         require(total > 0) { "A shared image is empty." }
         require(SharePolicy.imageHeaderMatches(mime, header.toByteArray())) { "The shared image contents do not match its type." }
@@ -318,15 +331,17 @@ class HermesSharingModule : Module() {
     .filter { it.isFile && it.name.endsWith(".json") && SharePolicy.validId(it.name.removeSuffix(".json")) }
     .sortedBy { it.lastModified() }
 
-  /** Remove only abandoned temporary files after a day; in-flight copies hold the global lock. */
+  /** Ingress holds the global lock; timed-out workers may only touch cancelled staging files. */
   private fun cleanupOrphans(directory: File) {
-    val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
     val live = manifestFiles(directory).map { it.name.removeSuffix(".json") }.toSet()
     for (file in directory.listFiles() ?: emptyArray()) {
-      if (!file.isFile || file.lastModified() >= cutoff) continue
+      if (!file.isFile) continue
       val match = Regex("^([0-9a-f-]{36})(?:-[0-9]\\.(?:bin|part)|\\.json\\.tmp)$").matchEntire(file.name) ?: continue
       val id = match.groupValues[1]
-      if (SharePolicy.validId(id) && id !in live) file.delete()
+      if (SharePolicy.validId(id) && id !in live) {
+        val quota = ShareLock.quota ?: ShareQuota(directory, MAX_INBOX_COPY_BYTES, FREE_SPACE_RESERVE_BYTES).also { ShareLock.quota = it }
+        quota.cleanup(listOf(file))
+      }
     }
   }
 

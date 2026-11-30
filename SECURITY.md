@@ -16,8 +16,9 @@ development line receives fixes.
 - Use your own HTTPS gateway reachable over a private network such as Tailscale.
   The app deliberately rejects cleartext transport. Do not expose it with Funnel
   as part of this setup.
-- A setup QR contains a gateway bearer credential. Display it only locally, clear
-  it after scanning and rotate the token if it leaks. Never attach it to an issue.
+- A setup QR contains the reusable gateway deployment token. The display clears after two minutes.
+  A copy remains usable until the token is rotated or revoked. Display it only locally and rotate
+  the token if it leaks. Keep setup QR codes out of issue attachments.
 - The origin and token are stored in Android SecureStore. Cached chat history,
   drafts, attachments and the outbox are private app data but do not have separate
   app-level database encryption. Secure the device and its backups accordingly.

@@ -6,6 +6,8 @@ Last recorded installed release: [0.3.8 (15)](0.3.8.md), 29 November 2026.
 
 | Version | Android code | Main change | Recorded installation |
 | --- | --- | --- | --- |
+| [0.3.10](0.3.10.md) | 17 | Audit fixes for capture, local drafts, sharing and Settings | Success |
+| [0.3.9](0.3.9.md) | 16 | Full-screen Settings, Place Visits layout and palette | Success |
 | [0.3.8](0.3.8.md) | 15 | Android Back returns to the sessions list | Success |
 | [0.3.3](0.3.3.md) | 10 | Full-screen multimodal hands-free preview | Success |
 | [0.3.2](0.3.2.md) | 9 | Conversational controls and observed tasks preview | Success |

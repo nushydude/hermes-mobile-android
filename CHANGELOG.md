@@ -1,11 +1,36 @@
 # Changelog
 
-User-facing history updated 18 November 2026. Version numbers identify the app, not the root
+User-facing history updated 30 November 2026. Version numbers identify the app, not the root
 npm workspace. Artifact identity and acceptance are in [release records](docs/releases/README.md).
+
+## 0.3.11 (18) - 30 November 2026 preview
+
+- Carry forward Desktop chat history repair, pin updates, and New Chat model catalogue caching from the installed preview.
+- Render sent images when the gateway includes the image bytes in history.
+- Show Image unavailable for legacy attachments without exposing host paths in chat or Copy. Existing legacy screenshots still require gateway support.
+
+## 0.3.10 (17) - 29 November 2026 preview
+
+- Show Automatic Stops capture failures separately from upload failures, with a capture retry that preserves recording consent.
+- Stop automatic upload retries on certificate or peer identity failures and surface Dashboard re-pairing after rejected enrollment.
+- Keep saved drafts and failed work reachable from Home when their sessions fall outside the loaded list.
+- Bound incoming-share disk use, enlarge Settings touch targets, and clarify the setup QR credential lifetime.
+- Add an Expo Web preview and automatic browser and Android verification without a phone installation.
+
+## 0.3.9 (16) - 29 November 2026 preview
+
+- Full-screen Settings with Chats, Connection, Place visits, and About tabs.
+- Clearer saved-place controls, recording status, and Home Dashboard pairing.
+- Mint, lavender, and apricot accents across the app.
 
 ## 0.3.8 (15) - 29 November 2026 preview
 
 - Android Back returns from an open chat to the sessions list.
+
+## 0.3.4 (11) - 28 November 2026 owner-test preview
+
+- Opt-in Android Place Visits with private sync to Home Dashboard and a 90-day Work visit history in Weekly Review.
+- Refreshed the generated Hermes gateway contract and provenance.
 
 ## 0.3.2 (9) - 18 November 2026 preview candidate
 

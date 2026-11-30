@@ -89,4 +89,53 @@ class AutomaticReadingStoreTest {
     assertEquals(0, reopened.status()["pendingCount"])
     assertEquals(1L, reopened.status()["expiredCount"])
   }
+  @Test fun captureHealthIsIndependentAndStaleResultsAreFenced() {
+    val store = AutomaticReadingStore(context)
+    val first = store.enable(credential)
+    assertEquals("automatic_capture_unavailable", store.status()["captureReason"])
+    store.captureResult(first, true)
+    assertNull(store.status()["captureReason"])
+    store.pause()
+    val second = store.enable(credential)
+    store.captureResult(first, true)
+    assertEquals("automatic_capture_unavailable", store.status()["captureReason"])
+    store.captureResult(second, true)
+    store.add(second, listOf(reading(System.currentTimeMillis() + 1)))
+    assertTrue(store.captureFailed(second))
+    val replacement = store.generation()!!
+    assertNotEquals(second, replacement)
+    store.captureResult(second, true)
+    store.add(second, listOf(reading(System.currentTimeMillis() + 2)))
+    assertEquals(1, store.status()["pendingCount"])
+    assertEquals(true, store.status()["enabled"])
+    assertEquals("automatic_capture_unavailable", store.status()["captureReason"])
+    store.captureResult(replacement, true)
+    assertNull(store.status()["captureReason"])
+  }
+
+  @Test fun terminalTlsPreservesQueueUntilExplicitRetryAndStillPrunes() {
+    var now = System.currentTimeMillis()
+    val store = AutomaticReadingStore(context) { now }
+    val generation = store.enable(credential)
+    store.add(generation, listOf(reading(now)))
+    val batch = store.batch(generation)!!
+    store.fail(batch, "automatic_tls_error")
+    assertNull(store.batch(generation))
+    assertEquals(1, store.status()["pendingCount"])
+    assertEquals(generation, store.retry())
+    assertNotNull(store.batch(generation))
+    store.fail(batch, "automatic_tls_error")
+    now += AutomaticReadingStore.RETENTION + 1
+    assertNull(store.batch(generation))
+    assertEquals(0, store.status()["pendingCount"])
+    assertEquals(1L, store.status()["expiredCount"])
+  }
+
+  @Test fun staleCredentialCannotRevokeReplacement() {
+    val oldGeneration = AutomaticReadingStore(context).enable(credential)
+    val replacement = CredentialStore.Credential(credential.origin, "pv1_" + "b".repeat(42) + "A")
+    CredentialStore.save(context, replacement.origin, replacement.token)
+    assertFalse(PlaceVisitSync.revokeCredential(context, credential, oldGeneration))
+    assertEquals(replacement, CredentialStore.load(context))
+  }
 }

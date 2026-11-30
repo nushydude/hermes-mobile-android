@@ -1,0 +1,548 @@
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import {
+  Alert,
+  AppState,
+  BackHandler,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
+import * as Application from "expo-application";
+import * as Clipboard from "expo-clipboard";
+import { actionHaptic } from "../components/haptics";
+import { monitorStatusText } from "../components/monitorStatus";
+import {
+  notificationPermissionState,
+  type PermissionState,
+} from "../components/notificationPermission";
+import { PlaceVisitsSettings } from "../components/PlaceVisitsSettings";
+import { connectionMessage } from "../components/status";
+import { Button, Card, ui } from "../components/UI";
+import {
+  getMonitorStatus,
+  getNotificationPermission,
+  openNotificationSettings,
+  requestNotificationPermission,
+  subscribeMonitorStatus,
+} from "../notifications";
+import {
+  setCollectTimings,
+  setMonitorMode,
+  setShowActivity,
+  setSpeakReplies,
+  useMonitorMode,
+  useShowActivity,
+  useSpeakReplies,
+} from "../preferences";
+import { useAppStore } from "../state";
+import { conversationDiagnostics } from "../state/conversationDiagnostics";
+import { colors, spacing } from "../theme";
+
+type IconName = ComponentProps<typeof Ionicons>["name"];
+
+const tabs = [
+  {
+    id: "chats",
+    label: "Chats",
+    icon: "chatbubbles-outline",
+    color: colors.lavender,
+    surface: colors.lavenderSurface,
+  },
+  {
+    id: "connection",
+    label: "Connection",
+    icon: "hardware-chip-outline",
+    color: colors.accent,
+    surface: colors.accentSurface,
+  },
+  {
+    id: "places",
+    label: "Place visits",
+    icon: "location-outline",
+    color: colors.peach,
+    surface: colors.peachSurface,
+  },
+  {
+    id: "about",
+    label: "About",
+    icon: "information-circle-outline",
+    color: colors.lavender,
+    surface: colors.lavenderSurface,
+  },
+] as const satisfies ReadonlyArray<{
+  id: string;
+  label: string;
+  icon: IconName;
+  color: string;
+  surface: string;
+}>;
+
+export function SettingsScreen({
+  onBack,
+  onSetup,
+  initialTab = "chats",
+}: {
+  onBack: () => void;
+  onSetup: () => void;
+  initialTab?: (typeof tabs)[number]["id"];
+}) {
+  const [tab, setTab] = useState<(typeof tabs)[number]["id"]>(initialTab);
+  const { fontScale, width } = useWindowDimensions();
+  const wrapTabs = width < 345 || fontScale > 1.2;
+
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      onBack();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [onBack]);
+
+  return (
+    <View style={styles.screen}>
+      <View style={styles.header}>
+        <View style={styles.titleRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to chats"
+            onPress={onBack}
+            style={({ pressed }) => [styles.back, pressed && styles.pressed]}
+          >
+            <Ionicons name="chevron-back" size={23} color={colors.lavender} />
+          </Pressable>
+          <Text accessibilityRole="header" style={styles.title}>
+            Settings
+          </Text>
+        </View>
+        <View accessibilityRole="tablist" style={styles.tabs}>
+          {tabs.map((item) => {
+            const selected = tab === item.id;
+            return (
+              <Pressable
+                key={item.id}
+                accessibilityRole="tab"
+                accessibilityLabel={item.label}
+                aria-selected={selected}
+                onPress={() => {
+                  if (selected) return;
+                  actionHaptic();
+                  setTab(item.id);
+                }}
+                style={({ pressed }) => [
+                  styles.tab,
+                  wrapTabs && styles.wrappedTab,
+                  selected && { backgroundColor: item.surface, borderColor: item.color },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Ionicons name={item.icon} size={19} color={item.color} />
+                <Text style={[styles.tabLabel, selected && { color: item.color }]}>
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      <ScrollView
+        key={tab}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.content}
+      >
+        {tab === "chats" && <ChatPreferences />}
+        {tab === "connection" && <ConnectionPreferences onSetup={onSetup} />}
+        {tab === "places" && <PlaceVisitsSettings />}
+        {tab === "about" && <AboutPreferences />}
+      </ScrollView>
+    </View>
+  );
+}
+
+function SettingsCard({
+  title,
+  icon,
+  color,
+  surface,
+  children,
+}: {
+  title: string;
+  icon: IconName;
+  color: string;
+  surface: string;
+  children: ReactNode;
+}) {
+  return (
+    <Card style={styles.card}>
+      <View style={styles.cardHeading}>
+        <View style={[styles.iconTile, { backgroundColor: surface }]}>
+          <Ionicons name={icon} size={21} color={color} />
+        </View>
+        <Text accessibilityRole="header" style={styles.cardTitle}>
+          {title}
+        </Text>
+      </View>
+      {children}
+    </Card>
+  );
+}
+
+function PreferenceSwitch({
+  label,
+  description,
+  value,
+  onChange,
+}: {
+  label: string;
+  description?: string;
+  value: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <View style={styles.switchRow}>
+      <View style={styles.switchCopy}>
+        <Text style={ui.text}>{label}</Text>
+        {description && <Text style={styles.description}>{description}</Text>}
+      </View>
+      <Switch
+        accessibilityLabel={label}
+        value={value}
+        onValueChange={onChange}
+        thumbColor={value ? colors.accent : colors.muted}
+        trackColor={{ false: colors.border, true: colors.accentSurface }}
+        style={styles.switchControl}
+      />
+    </View>
+  );
+}
+
+function ChatPreferences() {
+  const showActivity = useShowActivity();
+  const speakReplies = useSpeakReplies();
+  return (
+    <>
+      <SettingsCard
+        title="Conversation activity"
+        icon="pulse-outline"
+        color={colors.lavender}
+        surface={colors.lavenderSurface}
+      >
+        <PreferenceSwitch
+          label="Show reasoning and tool activity"
+          value={showActivity}
+          onChange={(value) => {
+            try {
+              setShowActivity(value);
+            } catch (e) {
+              Alert.alert("Could not save setting", String(e));
+            }
+          }}
+        />
+      </SettingsCard>
+      <SettingsCard
+        title="Spoken replies"
+        icon="volume-medium-outline"
+        color={colors.peach}
+        surface={colors.peachSurface}
+      >
+        <PreferenceSwitch
+          label="Read typed replies aloud"
+          description="Voice conversations speak replies independently of this setting."
+          value={speakReplies === true}
+          onChange={(value) => {
+            try {
+              setSpeakReplies(value);
+            } catch (e) {
+              Alert.alert("Could not save setting", String(e));
+            }
+          }}
+        />
+      </SettingsCard>
+    </>
+  );
+}
+
+const monitorModes = [
+  ["off", "Off"],
+  ["whileturnruns", "While running"],
+  ["always", "Always"],
+] as const;
+
+function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
+  const monitorMode = useMonitorMode();
+  const monitorState = useSyncExternalStore(
+    subscribeMonitorStatus,
+    getMonitorStatus,
+    getMonitorStatus,
+  );
+  const { connection, gatewayUsesTailscale, vpnActive } = useAppStore((state) => ({
+    connection: state.connection,
+    gatewayUsesTailscale: state.gatewayUsesTailscale,
+    vpnActive: state.vpnActive,
+  }));
+  const connectionStatus =
+    connection === "ready"
+      ? "Connected"
+      : connectionMessage(connection, gatewayUsesTailscale, vpnActive);
+  const [permission, setPermission] = useState<PermissionState | null>(null);
+  const [permissionFailed, setPermissionFailed] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    const refresh = () => {
+      void getNotificationPermission()
+        .then((result) => {
+          if (live) {
+            setPermission(notificationPermissionState(result.authorizationStatus));
+            setPermissionFailed(false);
+          }
+        })
+        .catch(() => {
+          if (live) {
+            setPermission(null);
+            setPermissionFailed(true);
+          }
+        });
+    };
+    refresh();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") refresh();
+    });
+    return () => {
+      live = false;
+      subscription.remove();
+    };
+  }, []);
+
+  return (
+    <>
+      <SettingsCard
+        title="Gateway"
+        icon="link-outline"
+        color={colors.accent}
+        surface={colors.accentSurface}
+      >
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[styles.description, connection === "ready" && styles.connected]}
+        >
+          {connectionStatus}
+        </Text>
+        <Button label="Connection setup" secondary onPress={onSetup} />
+      </SettingsCard>
+      <SettingsCard
+        title="Background monitor"
+        icon="radio-outline"
+        color={colors.lavender}
+        surface={colors.lavenderSurface}
+      >
+        <Text accessibilityLiveRegion="polite" style={styles.description}>
+          {monitorStatusText[monitorState]}
+        </Text>
+        <View
+          accessibilityRole="radiogroup"
+          accessibilityLabel="Background monitor mode"
+          style={styles.modeOptions}
+        >
+          {monitorModes.map(([mode, label]) => {
+            const checked = monitorMode === mode;
+            return (
+              <Pressable
+                key={mode}
+                accessibilityRole="radio"
+                aria-checked={checked}
+                onPress={() => {
+                  try {
+                    setMonitorMode(mode);
+                  } catch {
+                    Alert.alert("Could not save setting");
+                  }
+                }}
+                style={({ pressed }) => [
+                  styles.mode,
+                  checked && styles.modeSelected,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={[styles.modeLabel, checked && { color: colors.ink }]}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </SettingsCard>
+      <SettingsCard
+        title="Notifications"
+        icon="notifications-outline"
+        color={colors.peach}
+        surface={colors.peachSurface}
+      >
+        <Text accessibilityLiveRegion="polite" style={styles.description}>
+          {permission === "enabled"
+            ? "Notifications enabled"
+            : permission === "blocked"
+              ? "Notifications blocked"
+              : permission === "request"
+                ? "Notifications not enabled"
+                : permissionFailed
+                  ? "Could not check notification status"
+                  : "Checking notification status…"}
+        </Text>
+        {(permission || permissionFailed) && (
+          <Button
+            label={permission === "request" ? "Enable notifications" : "Manage notifications"}
+            secondary
+            onPress={() => {
+              actionHaptic();
+              void (
+                permission === "request"
+                  ? requestNotificationPermission().then((result) =>
+                      setPermission(notificationPermissionState(result.authorizationStatus)),
+                    )
+                  : openNotificationSettings()
+              ).catch(() => Alert.alert("Could not open notification settings"));
+            }}
+          />
+        )}
+      </SettingsCard>
+    </>
+  );
+}
+
+function AboutPreferences() {
+  const [timingEnabled, setTimingEnabled] = useState(() => conversationDiagnostics.isEnabled());
+  return (
+    <>
+      <SettingsCard
+        title="Hermes Mobile"
+        icon="sparkles-outline"
+        color={colors.peach}
+        surface={colors.peachSurface}
+      >
+        <Text style={styles.description}>
+          Installed version {Application.nativeApplicationVersion ?? "unknown"}
+          {Application.nativeBuildVersion ? ` (${Application.nativeBuildVersion})` : ""}
+        </Text>
+      </SettingsCard>
+      <SettingsCard
+        title="Diagnostics"
+        icon="stopwatch-outline"
+        color={colors.lavender}
+        surface={colors.lavenderSurface}
+      >
+        <PreferenceSwitch
+          label="Collect response timings"
+          description="This setting persists after restart. Only timing, size and render counts are collected and held in memory. Turning this off clears them."
+          value={timingEnabled}
+          onChange={(value) => {
+            conversationDiagnostics.setEnabled(value);
+            setTimingEnabled(value);
+            try {
+              setCollectTimings(value);
+            } catch {
+              Alert.alert("Could not save setting", "It applies until the app restarts.");
+            }
+          }}
+        />
+        {timingEnabled && (
+          <Button
+            secondary
+            label="Copy response timings"
+            onPress={() => {
+              void Clipboard.setStringAsync(JSON.stringify(conversationDiagnostics.report())).catch(
+                () => Alert.alert("Could not copy timings"),
+              );
+            }}
+          />
+        )}
+      </SettingsCard>
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
+  header: {
+    paddingHorizontal: spacing.page,
+    paddingTop: 12,
+    paddingBottom: 14,
+    gap: 16,
+    borderBottomColor: colors.border,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  title: { color: colors.text, fontSize: 30, fontWeight: "800", letterSpacing: -0.6, flex: 1 },
+  back: {
+    width: 48,
+    height: 48,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.lavenderSurface,
+    borderRadius: 15,
+  },
+  tabs: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  tab: {
+    flex: 1,
+    minHeight: 62,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    paddingHorizontal: 3,
+    paddingVertical: 8,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 14,
+  },
+  wrappedTab: { flexBasis: "47%" },
+  tabLabel: { color: colors.text, fontSize: 12, fontWeight: "700", textAlign: "center" },
+  content: {
+    paddingHorizontal: spacing.page,
+    paddingTop: 20,
+    paddingBottom: 28,
+    gap: 14,
+    width: "100%",
+    maxWidth: 680,
+    alignSelf: "center",
+  },
+  card: { gap: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, padding: 16 },
+  cardHeading: { flexDirection: "row", alignItems: "center", gap: 11 },
+  cardTitle: { flex: 1, color: colors.text, fontSize: 17, fontWeight: "700" },
+  iconTile: {
+    width: 38,
+    height: 38,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 13,
+  },
+  description: { color: colors.muted, fontSize: 14, lineHeight: 20 },
+  connected: { color: colors.accent },
+  switchRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  switchCopy: { flex: 1, gap: 5 },
+  switchControl: { minWidth: 48, minHeight: 48 },
+  modeOptions: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  mode: {
+    backgroundColor: colors.raised,
+    borderRadius: 13,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    minHeight: 48,
+    minWidth: 48,
+    justifyContent: "center",
+  },
+  modeSelected: { backgroundColor: colors.accent },
+  modeLabel: { color: colors.text, fontSize: 14, fontWeight: "700" },
+  pressed: { opacity: 0.7 },
+});

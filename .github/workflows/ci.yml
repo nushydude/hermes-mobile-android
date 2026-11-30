@@ -33,3 +33,53 @@ jobs:
       - run: npm run typecheck
       - run: npm run format:check
       - run: npm run test:host
+      - run: npm run bench
+
+  browser:
+    name: Expo Web browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:web
+
+  android:
+    name: Android compilation and JVM tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Select JDK 17
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+      - name: Provision the React Native Android SDK
+        shell: bash
+        run: |
+          catalog=node_modules/react-native/gradle/libs.versions.toml
+          version() { awk -F '"' -v key="$1" '$1 ~ "^" key "[[:space:]]*=" {print $2; exit}' "$catalog"; }
+          api=$(version compileSdk)
+          build_tools=$(version buildTools)
+          ndk=$(version ndkVersion)
+          test -n "$api" && test -n "$build_tools" && test -n "$ndk"
+          packages=$(sdkmanager --list)
+          platform=$(awk -v api="$api" '$1 == "platforms;android-" api || $1 == "platforms;android-" api ".0" {print $1; exit}' <<< "$packages")
+          test -n "$platform"
+          sdkmanager --install "$platform" "build-tools;$build_tools" "ndk;$ndk" 'cmake;3.22.1'
+      - run: npm run build:android:bundle
+      - run: npm run test:android

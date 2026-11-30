@@ -10,11 +10,11 @@ if (!process.stdout.isTTY || !process.stdin.isTTY) {
 try {
   const token = readDeploymentToken();
   console.clear();
-  console.log('Hermes Mobile — scan from the app. This code contains your private credential.');
+  console.log('Hermes Mobile — scan from the app. This QR contains your reusable deployment token.');
   qrcode.generate(JSON.stringify({ version: 1, baseUrl: gatewayOrigin(), token }), { small: true });
   const input = createInterface({ input: process.stdin, output: process.stdout });
   const timer = setTimeout(() => { console.clear(); input.close(); process.exit(0); }, 120_000);
-  await input.question('Press Enter after scanning to clear the code (automatically clears in 2 minutes).');
+  await input.question('Press Enter after scanning to clear the display. It clears automatically in 2 minutes. A copy remains usable until the token is rotated or revoked.');
   clearTimeout(timer); console.clear(); input.close();
 } catch {
   console.clear(); console.error('Could not display setup code. Check local Hermes credential configuration.');

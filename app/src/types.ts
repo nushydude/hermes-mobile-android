@@ -39,6 +39,8 @@ export interface ChatState {
   cursor: string | null;
   draftAlternatives?: string[];
   sessionUnavailable?: boolean;
+  /** Local work whose session has not been established by the bounded inventory. */
+  localRecovery?: boolean;
 }
 export interface QueuedEdit {
   session_id: string;
@@ -58,6 +60,7 @@ export interface AppState {
   sessions: SessionRow[];
   pendingSessionTitles: Record<string, string>;
   activeSessionId: string | null;
+  historyOpenError?: boolean;
   chats: Record<string, ChatState>;
   drafts: Record<string, string>;
   outbox: Array<PendingSubmission & { enqueue_order: number; error?: string }>;

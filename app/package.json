@@ -1,8 +1,9 @@
 {
   "name": "@hermes-mobile/app",
-  "version": "0.3.8",
+  "version": "0.3.11",
   "main": "index.ts",
   "dependencies": {
+    "@expo/metro-runtime": "~58.0.17",
     "@expo/vector-icons": "^15.0.2",
     "@hermes-mobile/protocol": "0.1.0",
     "@notifee/react-native": "^9.1.8",
@@ -26,11 +27,13 @@
     "fast-text-encoding": "^1.0.6",
     "markdown-it": "14.3.3",
     "react": "19.3.0",
+    "react-dom": "19.3.0",
     "react-native": "0.88.1",
     "react-native-get-random-values": "^2.1.0",
     "react-native-markdown-display": "^7.0.2",
     "react-native-safe-area-context": "~5.11.1",
-    "react-native-url-polyfill": "^4.0.0"
+    "react-native-url-polyfill": "^4.0.0",
+    "react-native-web": "~0.21.4"
   },
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",

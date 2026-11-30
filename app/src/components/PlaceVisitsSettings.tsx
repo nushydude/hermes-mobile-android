@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { Alert, AppState, Text, TextInput } from "react-native";
+import {
+  Alert,
+  AppState,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { readPlaceVisitsPairing, type PlaceVisitsPairing } from "../state/placeVisitsPairing";
 import { colors } from "../theme";
 import { Button, Card, ui } from "./UI";
@@ -11,6 +21,18 @@ import {
   type PlaceVisitsNativeModule,
   type PlaceVisitsStatus,
 } from "./placeVisitsNative";
+
+// Browser previews exercise the same actions without native alert dialogs.
+function confirmAction(
+  title: string,
+  message?: string,
+  buttons?: Parameters<typeof Alert.alert>[2],
+) {
+  if (Platform.OS !== "web") return Alert.alert(title, message, buttons);
+  if (globalThis.confirm([title, message].filter(Boolean).join("\n\n"))) {
+    buttons?.findLast((button) => button.style !== "cancel")?.onPress?.();
+  }
+}
 
 const explanations: Record<string, string> = {
   foreground_permission_required: "Allow precise location while using the app.",
@@ -32,6 +54,8 @@ const explanations: Record<string, string> = {
   automatic_readings_disabled: "Enable automatic location readings in Home Dashboard Settings.",
   automatic_capture_unavailable: "Automatic location recording is unavailable on this device.",
   automatic_connection_unavailable: "Connect to Home Dashboard over Tailscale, then try again.",
+  automatic_tls_error:
+    "The secure connection to Home Dashboard could not be verified. Check its certificate and address, then retry upload.",
   automatic_sync_rejected: "Home Dashboard could not accept the readings. Check its Settings.",
   automatic_pair_again: "Pair again in Home Dashboard Settings.",
   invalid_pairing: "Create a fresh pairing code in Home Dashboard Settings.",
@@ -72,11 +96,13 @@ export function PlaceVisitsSettings() {
   );
 }
 
+type ErrorSection = "places" | "automatic" | "dashboard";
+
 function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule }) {
   const [status, setStatus] = useState<PlaceVisitsStatus | null>(null);
   const [automatic, setAutomatic] = useState<AutomaticReadingsStatus | null>(null);
   const [automaticStatusError, setAutomaticStatusError] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ section: ErrorSection; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [pairing, setPairing] = useState<PlaceVisitsPairing | null>(null);
@@ -100,7 +126,9 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
       if (active.current && snapshot === generation.current) setStatus(next);
     } catch {
       if (active.current && snapshot === generation.current) {
-        setError("Could not check place visits.");
+        setError(
+          (current) => current ?? { section: "places", message: "Could not check place visits." },
+        );
       }
     }
     if (automaticAvailable) {
@@ -125,18 +153,21 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active" && !operation.current) void refresh();
     });
-    const focus = AppState.addEventListener("focus", () => {
+    const refreshOnFocus = () => {
       if (!operation.current) void refresh();
-    });
+    };
+    const focus = Platform.OS === "web" ? null : AppState.addEventListener("focus", refreshOnFocus);
+    if (Platform.OS === "web") globalThis.addEventListener("focus", refreshOnFocus);
     return () => {
       active.current = false;
       generation.current++;
       subscription.remove();
-      focus.remove();
+      focus?.remove();
+      if (Platform.OS === "web") globalThis.removeEventListener("focus", refreshOnFocus);
     };
   }, [refresh]);
 
-  async function perform(action: () => Promise<void>) {
+  async function perform(section: ErrorSection, action: () => Promise<void>) {
     if (operation.current) return;
     operation.current = true;
     setBusy(true);
@@ -144,7 +175,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
     try {
       await action();
     } catch (failure) {
-      if (active.current) setError(failureMessage(failure));
+      if (active.current) setError({ section, message: failureMessage(failure) });
     } finally {
       if (active.current) await refresh();
       operation.current = false;
@@ -153,13 +184,20 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
   }
 
   async function openScanner() {
-    await perform(async () => {
+    if (Platform.OS === "web") {
+      setError({ section: "dashboard", message: "Pairing is unavailable in the browser preview." });
+      return;
+    }
+    await perform("dashboard", async () => {
       const permission = cameraPermission?.granted
         ? cameraPermission
         : await requestCameraPermission();
       if (!active.current) return;
       if (!permission.granted) {
-        setError("Allow camera access to scan the code in Home Dashboard Settings.");
+        setError({
+          section: "dashboard",
+          message: "Allow camera access to scan the code in Home Dashboard Settings.",
+        });
         return;
       }
       scanLocked.current = false;
@@ -189,39 +227,332 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
     ? (explanation(automatic.reason) ??
       "Automatic location recording needs attention. Check Home Dashboard and Android settings.")
     : null;
+  const captureIssue =
+    automatic?.enabled && automatic.captureReason
+      ? "Location capture did not start. Retry capture to resume recording."
+      : null;
+  const canRetryUpload =
+    !!automatic &&
+    (automatic.pendingCount > 0 ||
+      automatic.reason === "automatic_tls_error" ||
+      automatic.reason === "automatic_sync_rejected");
+
+  const dashboardCard = status && (
+    <Card style={styles.section}>
+      <SectionHeader
+        icon="home"
+        title="Home Dashboard"
+        color={colors.peach}
+        background={colors.peachSurface}
+      />
+      {error?.section === "dashboard" && (
+        <Text accessibilityLiveRegion="polite" style={styles.warning}>
+          {error.message}
+        </Text>
+      )}
+      {status.paired && !scanning && !pairing ? (
+        <>
+          <Text style={ui.muted}>{status.origin ? `Paired · ${status.origin}` : "Paired"}</Text>
+          <PlaceAction
+            label={status.recovery === "sync_rejected" ? "Retry sync" : "Check sync status"}
+            color={colors.peach}
+            disabled={busy}
+            onPress={
+              status.recovery === "sync_rejected"
+                ? () => void perform("dashboard", () => native.retrySync())
+                : checkStatus
+            }
+          />
+          <PlaceAction
+            label="Pair again"
+            color={colors.peach}
+            disabled={busy}
+            onPress={() =>
+              confirmAction(
+                "Replace your dashboard pairing?",
+                "If Home Dashboard still shows a paired phone, revoke it before creating a new code. Pairing again clears saved places and unsent visits or readings from this phone.",
+                [
+                  { text: "Cancel", style: "cancel" },
+                  { text: "Scan new code", onPress: () => void openScanner() },
+                ],
+              )
+            }
+          />
+        </>
+      ) : scanning ? (
+        <>
+          <CameraView
+            style={{ height: 230, borderRadius: 12, overflow: "hidden" }}
+            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+            onMountError={() => {
+              setScanning(false);
+              setError({ section: "dashboard", message: "Could not open the camera." });
+            }}
+            onBarcodeScanned={({ data }) => {
+              if (scanLocked.current) return;
+              scanLocked.current = true;
+              setScanning(false);
+              const record = readPlaceVisitsPairing(data);
+              if (record) setPairing(record);
+              else
+                setError({
+                  section: "dashboard",
+                  message: "Scan a Place visits pairing code from Home Dashboard Settings.",
+                });
+            }}
+          />
+          <Button label="Cancel scan" secondary onPress={() => setScanning(false)} />
+        </>
+      ) : pairing ? (
+        <>
+          <Text style={ui.text}>Pair with this dashboard?</Text>
+          <Text selectable style={ui.muted}>
+            {pairing.origin}
+          </Text>
+          <Button
+            label="Confirm pairing"
+            disabled={busy}
+            onPress={() => {
+              setPairing(null);
+              void perform("dashboard", () => native.pair(pairing.origin, pairing.code));
+            }}
+          />
+          <Button
+            label="Cancel pairing"
+            secondary
+            disabled={busy}
+            onPress={() => setPairing(null)}
+          />
+        </>
+      ) : (
+        <>
+          <Text style={ui.muted}>Open Home Dashboard Settings to create a pairing code.</Text>
+          <Button
+            label={status.recovery ? "Pair again" : "Pair Home Dashboard"}
+            disabled={busy}
+            onPress={() => void openScanner()}
+          />
+        </>
+      )}
+    </Card>
+  );
 
   return (
     <>
+      {status && !status.paired && dashboardCard}
+      {!status && error?.section === "places" && (
+        <Text accessibilityLiveRegion="polite" style={{ color: colors.warning }}>
+          {error.message}
+        </Text>
+      )}
+      {!status && (
+        <Button
+          label={error ? "Check again" : "Checking place visits…"}
+          secondary
+          disabled={!error || busy}
+          onPress={checkStatus}
+        />
+      )}
+
       {status && (
-        <Card>
-          <Text accessibilityRole="header" style={ui.text}>
-            Saved-place visits
+        <Card style={styles.section}>
+          <SectionHeader
+            icon="location"
+            title="Saved places"
+            color={colors.accent}
+            background={colors.accentSurface}
+          />
+          <Text
+            accessibilityLiveRegion="polite"
+            style={[
+              styles.status,
+              status.recording && { color: issue ? colors.warning : colors.accent },
+            ]}
+          >
+            {status.recording
+              ? issue
+                ? "Recording interrupted"
+                : "Recording on"
+              : "Recording off"}
           </Text>
-          <Text accessibilityLiveRegion="polite" style={ui.muted}>
-            {status.recording ? (issue ? "Recording interrupted" : "On") : "Off"}
-            {status.paired ? ` · ${syncText(status)}` : ""}
-          </Text>
+          {status.paired && <Text style={ui.muted}>{syncText(status)}</Text>}
           {status.recording && (
-            <Button
-              label="Pause"
-              secondary
+            <PlaceAction
+              label="Pause saved-place recording"
+              color={colors.accent}
               disabled={busy}
-              onPress={() => void perform(() => native.setRecording(false))}
+              onPress={() => void perform("places", () => native.setRecording(false))}
             />
           )}
           <Text style={ui.muted}>
             For saved-place visits, the place coordinates stay on this phone. Home Dashboard
             receives place names and approximate visit times.
           </Text>
-          {issue && status.paired && <Text style={ui.muted}>{issue}</Text>}
-          {recovery && <Text style={{ color: colors.warning }}>{recovery}</Text>}
+          {issue && status.paired && <Text style={styles.warning}>{issue}</Text>}
+          {recovery && <Text style={styles.warning}>{recovery}</Text>}
+          {error?.section === "places" && (
+            <Text accessibilityLiveRegion="polite" style={styles.warning}>
+              {error.message}
+            </Text>
+          )}
+          {status.paired && (
+            <>
+              {status.places.length === 0 && <Text style={ui.muted}>No saved places yet.</Text>}
+              {status.places.map((place) => (
+                <View key={place.id} style={styles.placeRow}>
+                  <View style={styles.placeIcon}>
+                    <Ionicons
+                      name={place.kind === "work" ? "briefcase-outline" : "location-outline"}
+                      size={19}
+                      color={colors.peach}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.placeName}>{place.name}</Text>
+                    <Text style={ui.muted}>
+                      {place.kind === "work" ? "Weekly Review · " : ""}
+                      {place.radius} m radius
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${place.name}`}
+                    accessibilityState={{ disabled: busy }}
+                    style={({ pressed }) => [styles.remove, (busy || pressed) && { opacity: 0.55 }]}
+                    disabled={busy}
+                    onPress={() => {
+                      confirmAction(
+                        "Remove place?",
+                        "The phone will stop monitoring it. Saved visits expire after 90 days.",
+                        [
+                          { text: "Cancel", style: "cancel" },
+                          {
+                            text: "Remove place",
+                            style: "destructive",
+                            onPress: () =>
+                              void perform("places", () => native.removePlace(place.id)),
+                          },
+                        ],
+                      );
+                    }}
+                  >
+                    <Ionicons name="trash-outline" size={19} color={colors.muted} />
+                  </Pressable>
+                </View>
+              ))}
+              {editor ? (
+                <View style={styles.editor}>
+                  <Text accessibilityRole="header" style={styles.subheading}>
+                    Add my current place
+                  </Text>
+                  <TextInput
+                    style={ui.input}
+                    accessibilityLabel="Place name"
+                    value={name}
+                    maxLength={40}
+                    autoCorrect={false}
+                    editable={!busy}
+                    onChangeText={setName}
+                  />
+                  {!status.places.some((place) => place.kind === "work") && (
+                    <Button
+                      label={kind === "work" ? "Use as another place" : "Use as Work"}
+                      secondary
+                      disabled={busy}
+                      onPress={() => setKind(kind === "work" ? "other" : "work")}
+                    />
+                  )}
+                  <Text style={ui.muted}>
+                    Save a single location reading on this phone as the centre of the place.
+                  </Text>
+                  {status.foregroundGranted ? (
+                    <Button
+                      label="Save current place"
+                      disabled={busy || !name.trim()}
+                      onPress={() => {
+                        void perform("places", async () => {
+                          await native.addCurrentPlace(name.trim(), kind);
+                          if (active.current) setEditor(false);
+                        });
+                      }}
+                    />
+                  ) : (
+                    <Button
+                      label="Allow precise location"
+                      disabled={busy}
+                      onPress={() =>
+                        void perform("places", () => native.requestForegroundPermission())
+                      }
+                    />
+                  )}
+                  <Button
+                    label="Cancel"
+                    secondary
+                    disabled={busy}
+                    onPress={() => setEditor(false)}
+                  />
+                </View>
+              ) : (
+                <Button
+                  label="Add my current place"
+                  secondary
+                  disabled={busy || status.places.length >= 8}
+                  onPress={startAdding}
+                />
+              )}
+              {!status.recording && status.places.length > 0 && (
+                <Button
+                  label={
+                    status.backgroundGranted
+                      ? "Enable saved-place recording"
+                      : "Allow background location"
+                  }
+                  disabled={busy || !status.foregroundGranted}
+                  onPress={() => {
+                    if (status.backgroundGranted) {
+                      void perform("places", () => native.setRecording(true));
+                    } else {
+                      confirmAction(
+                        "Record visits while the app is closed?",
+                        "In Android Settings, choose Allow all the time for location. Then return here to enable recording.",
+                        [
+                          { text: "Cancel", style: "cancel" },
+                          {
+                            text: "Continue",
+                            onPress: () =>
+                              void perform("places", () => native.requestBackgroundPermission()),
+                          },
+                        ],
+                      );
+                    }
+                  }}
+                />
+              )}
+              {(!status.foregroundGranted || issue) && (
+                <PlaceAction
+                  label="Open Android settings"
+                  color={colors.accent}
+                  disabled={busy}
+                  onPress={() => void perform("places", () => native.openLocationSettings())}
+                />
+              )}
+            </>
+          )}
         </Card>
       )}
 
-      <Card>
-        <Text accessibilityRole="header" style={ui.text}>
-          Automatic stops
-        </Text>
+      <Card style={styles.section}>
+        <SectionHeader
+          icon="navigate"
+          title="Automatic stops"
+          color={colors.lavender}
+          background={colors.lavenderSurface}
+        />
+        {error?.section === "automatic" && (
+          <Text accessibilityLiveRegion="polite" style={styles.warning}>
+            {error.message}
+          </Text>
+        )}
         {!automaticAvailable ? (
           <Text style={ui.muted}>Automatic stops require an updated Android build.</Text>
         ) : automaticStatusError ? (
@@ -238,44 +569,72 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
           </>
         ) : automatic ? (
           <>
-            <Text accessibilityLiveRegion="polite" style={ui.muted}>
-              {automatic.enabled ? (automaticIssue ? "Recording needs attention" : "On") : "Off"}
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[
+                styles.status,
+                automatic.enabled && {
+                  color: captureIssue || automaticIssue ? colors.warning : colors.lavender,
+                },
+              ]}
+            >
+              {automatic.enabled
+                ? captureIssue || automaticIssue
+                  ? "Recording needs attention"
+                  : "Recording on"
+                : "Recording off"}
             </Text>
             <Text style={ui.muted}>
               Your phone sends coordinates, capture times, and location accuracy only to your paired
               Home Dashboard. The Dashboard detects and names stops locally.
             </Text>
-            <Text style={ui.muted}>
-              {automatic.lastCaptureAt === null
-                ? "No location reading captured yet"
-                : `Last reading captured ${new Date(automatic.lastCaptureAt).toLocaleString()}`}
-            </Text>
-            <Text style={ui.muted}>
-              {automatic.lastUploadAt === null
-                ? "No readings uploaded yet"
-                : `Last uploaded ${new Date(automatic.lastUploadAt).toLocaleString()}`}
-              {automatic.pendingCount > 0 ? ` · ${automatic.pendingCount} pending` : ""}
-            </Text>
+            <View style={styles.readings}>
+              <Text style={ui.muted}>
+                {automatic.lastCaptureAt === null
+                  ? "No location reading captured yet"
+                  : `Last reading captured ${new Date(automatic.lastCaptureAt).toLocaleString()}`}
+              </Text>
+              <Text style={ui.muted}>
+                {automatic.lastUploadAt === null
+                  ? "No readings uploaded yet"
+                  : `Last uploaded ${new Date(automatic.lastUploadAt).toLocaleString()}`}
+                {automatic.pendingCount > 0 ? ` · ${automatic.pendingCount} pending` : ""}
+              </Text>
+            </View>
             {automatic.expiredCount > 0 && (
               <Text accessibilityLiveRegion="polite" style={{ color: colors.warning }}>
                 {automatic.expiredCount} unsent readings expired. Your timeline may have a gap.
               </Text>
             )}
             {automaticIssue && <Text style={{ color: colors.warning }}>{automaticIssue}</Text>}
+            {captureIssue && (
+              <Text accessibilityLiveRegion="polite" style={{ color: colors.warning }}>
+                {captureIssue}
+              </Text>
+            )}
+            {captureIssue && native.retryAutomaticCapture && (
+              <PlaceAction
+                label="Retry location capture"
+                color={colors.lavender}
+                disabled={busy}
+                onPress={() => void perform("automatic", () => native.retryAutomaticCapture!())}
+              />
+            )}
             {automatic.enabled ? (
-              <Button
+              <PlaceAction
                 label="Pause automatic stops"
-                secondary
+                color={colors.lavender}
                 disabled={busy}
                 onPress={() => {
-                  Alert.alert(
+                  confirmAction(
                     "Pause automatic stops?",
                     "Unsent readings will be removed from this phone. Manage uploaded history in Home Dashboard.",
                     [
                       { text: "Cancel", style: "cancel" },
                       {
                         text: "Pause",
-                        onPress: () => void perform(() => native.setAutomaticRecording!(false)),
+                        onPress: () =>
+                          void perform("automatic", () => native.setAutomaticRecording!(false)),
                       },
                     ],
                   );
@@ -286,21 +645,24 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                 <Button
                   label="Allow precise location"
                   disabled={busy}
-                  onPress={() => void perform(() => native.requestForegroundPermission())}
+                  onPress={() =>
+                    void perform("automatic", () => native.requestForegroundPermission())
+                  }
                 />
               ) : !status.backgroundGranted ? (
                 <Button
                   label="Allow background location"
                   disabled={busy}
                   onPress={() => {
-                    Alert.alert(
+                    confirmAction(
                       "Allow location in the background?",
                       "In Android Settings, choose Allow all the time for location. Then return here to enable automatic stops.",
                       [
                         { text: "Cancel", style: "cancel" },
                         {
                           text: "Continue",
-                          onPress: () => void perform(() => native.requestBackgroundPermission()),
+                          onPress: () =>
+                            void perform("automatic", () => native.requestBackgroundPermission()),
                         },
                       ],
                     );
@@ -311,14 +673,15 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                   label="Enable automatic stops"
                   disabled={busy}
                   onPress={() => {
-                    Alert.alert(
+                    confirmAction(
                       "Enable automatic stops?",
                       "The phone will send coordinates, capture times, and location accuracy to your paired Home Dashboard, including when the app is closed.",
                       [
                         { text: "Cancel", style: "cancel" },
                         {
                           text: "Enable",
-                          onPress: () => void perform(() => native.setAutomaticRecording!(true)),
+                          onPress: () =>
+                            void perform("automatic", () => native.setAutomaticRecording!(true)),
                         },
                       ],
                     );
@@ -329,15 +692,13 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
               <Text style={ui.muted}>Pair Home Dashboard to enable automatic stops.</Text>
             )}
             {automatic.enabled && (
-              <Button
-                label={
-                  automatic.pendingCount > 0 ? "Retry readings upload" : "Check reading status"
-                }
-                secondary
+              <PlaceAction
+                label={canRetryUpload ? "Retry readings upload" : "Check reading status"}
+                color={colors.lavender}
                 disabled={busy}
                 onPress={
-                  automatic.pendingCount > 0
-                    ? () => void perform(() => native.retryAutomaticUpload!())
+                  canRetryUpload
+                    ? () => void perform("automatic", () => native.retryAutomaticUpload!())
                     : checkStatus
                 }
               />
@@ -348,11 +709,11 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                 "background_permission_required",
                 "location_disabled",
               ].includes(automatic.reason) && (
-                <Button
+                <PlaceAction
                   label="Open location settings"
-                  secondary
+                  color={colors.lavender}
                   disabled={busy}
-                  onPress={() => void perform(() => native.openLocationSettings())}
+                  onPress={() => void perform("automatic", () => native.openLocationSettings())}
                 />
               )}
           </>
@@ -361,228 +722,99 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
         )}
       </Card>
 
-      {error && (
-        <Text accessibilityLiveRegion="polite" style={{ color: colors.warning }}>
-          {error}
-        </Text>
-      )}
-      {!status && (
-        <Button
-          label={error ? "Check again" : "Checking place visits…"}
-          secondary
-          disabled={!error || busy}
-          onPress={checkStatus}
-        />
-      )}
-
-      {status?.paired && (
-        <>
-          {status.places.map((place) => (
-            <Card key={place.id}>
-              <Text style={ui.text}>{place.name}</Text>
-              <Text style={ui.muted}>
-                {place.kind === "work" ? "Weekly Review · " : ""}
-                {place.radius} m radius
-              </Text>
-              <Button
-                label={`Remove ${place.name}`}
-                secondary
-                disabled={busy}
-                onPress={() => {
-                  Alert.alert(
-                    "Remove place?",
-                    "The phone will stop monitoring it. Saved visits expire after 90 days.",
-                    [
-                      { text: "Cancel", style: "cancel" },
-                      {
-                        text: "Remove place",
-                        style: "destructive",
-                        onPress: () => void perform(() => native.removePlace(place.id)),
-                      },
-                    ],
-                  );
-                }}
-              />
-            </Card>
-          ))}
-          {editor ? (
-            <Card>
-              <Text accessibilityRole="header" style={ui.text}>
-                Add my current place
-              </Text>
-              <TextInput
-                style={ui.input}
-                accessibilityLabel="Place name"
-                value={name}
-                maxLength={40}
-                autoCorrect={false}
-                editable={!busy}
-                onChangeText={setName}
-              />
-              {!status.places.some((place) => place.kind === "work") && (
-                <Button
-                  label={kind === "work" ? "Use as another place" : "Use as Work"}
-                  secondary
-                  disabled={busy}
-                  onPress={() => setKind(kind === "work" ? "other" : "work")}
-                />
-              )}
-              <Text style={ui.muted}>
-                Save a single location reading on this phone as the centre of the place.
-              </Text>
-              {status.foregroundGranted ? (
-                <Button
-                  label="Save current place"
-                  disabled={busy || !name.trim()}
-                  onPress={() => {
-                    void perform(async () => {
-                      await native.addCurrentPlace(name.trim(), kind);
-                      if (active.current) setEditor(false);
-                    });
-                  }}
-                />
-              ) : (
-                <Button
-                  label="Allow precise location"
-                  disabled={busy}
-                  onPress={() => void perform(() => native.requestForegroundPermission())}
-                />
-              )}
-              <Button label="Cancel" secondary disabled={busy} onPress={() => setEditor(false)} />
-            </Card>
-          ) : (
-            <Button
-              label="Add my current place"
-              secondary
-              disabled={busy || status.places.length >= 8}
-              onPress={startAdding}
-            />
-          )}
-          {!status.recording && status.places.length > 0 && (
-            <Button
-              label={
-                status.backgroundGranted
-                  ? "Enable saved-place recording"
-                  : "Allow background location"
-              }
-              disabled={busy || !status.foregroundGranted}
-              onPress={() => {
-                if (status.backgroundGranted) {
-                  void perform(() => native.setRecording(true));
-                } else {
-                  Alert.alert(
-                    "Record visits while the app is closed?",
-                    "In Android Settings, choose Allow all the time for location. Then return here to enable recording.",
-                    [
-                      { text: "Cancel", style: "cancel" },
-                      {
-                        text: "Continue",
-                        onPress: () => void perform(() => native.requestBackgroundPermission()),
-                      },
-                    ],
-                  );
-                }
-              }}
-            />
-          )}
-          {(!status.foregroundGranted || issue) && (
-            <Button
-              label="Open Android settings"
-              secondary
-              disabled={busy}
-              onPress={() => void perform(() => native.openLocationSettings())}
-            />
-          )}
-        </>
-      )}
-
-      {status && (
-        <Card>
-          <Text accessibilityRole="header" style={ui.text}>
-            Home Dashboard
-          </Text>
-          {status.paired && !scanning && !pairing ? (
-            <>
-              <Text style={ui.muted}>{status.origin ? `Paired · ${status.origin}` : "Paired"}</Text>
-              <Button
-                label={status.recovery === "sync_rejected" ? "Retry sync" : "Check sync status"}
-                secondary
-                disabled={busy}
-                onPress={
-                  status.recovery === "sync_rejected"
-                    ? () => void perform(() => native.retrySync())
-                    : checkStatus
-                }
-              />
-              <Button
-                label="Pair again"
-                secondary
-                disabled={busy}
-                onPress={() =>
-                  Alert.alert(
-                    "Replace your dashboard pairing?",
-                    "If Home Dashboard still shows a paired phone, revoke it before creating a new code. Pairing again clears saved places and unsent visits or readings from this phone.",
-                    [
-                      { text: "Cancel", style: "cancel" },
-                      { text: "Scan new code", onPress: () => void openScanner() },
-                    ],
-                  )
-                }
-              />
-            </>
-          ) : scanning ? (
-            <>
-              <CameraView
-                style={{ height: 230, borderRadius: 12, overflow: "hidden" }}
-                barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-                onMountError={() => {
-                  setScanning(false);
-                  setError("Could not open the camera.");
-                }}
-                onBarcodeScanned={({ data }) => {
-                  if (scanLocked.current) return;
-                  scanLocked.current = true;
-                  setScanning(false);
-                  const record = readPlaceVisitsPairing(data);
-                  if (record) setPairing(record);
-                  else setError("Scan a Place visits pairing code from Home Dashboard Settings.");
-                }}
-              />
-              <Button label="Cancel scan" secondary onPress={() => setScanning(false)} />
-            </>
-          ) : pairing ? (
-            <>
-              <Text style={ui.text}>Pair with this dashboard?</Text>
-              <Text selectable style={ui.muted}>
-                {pairing.origin}
-              </Text>
-              <Button
-                label="Confirm pairing"
-                disabled={busy}
-                onPress={() => {
-                  setPairing(null);
-                  void perform(() => native.pair(pairing.origin, pairing.code));
-                }}
-              />
-              <Button
-                label="Cancel pairing"
-                secondary
-                disabled={busy}
-                onPress={() => setPairing(null)}
-              />
-            </>
-          ) : (
-            <>
-              <Text style={ui.muted}>Open Home Dashboard Settings to create a pairing code.</Text>
-              <Button
-                label={status.recovery ? "Pair again" : "Pair Home Dashboard"}
-                disabled={busy}
-                onPress={() => void openScanner()}
-              />
-            </>
-          )}
-        </Card>
-      )}
+      {status?.paired && dashboardCard}
     </>
   );
 }
+
+function PlaceAction({
+  label,
+  color,
+  disabled,
+  onPress,
+}: {
+  label: string;
+  color: string;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [styles.action, (disabled || pressed) && { opacity: 0.55 }]}
+    >
+      <Text style={[styles.actionLabel, { color }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function SectionHeader({
+  icon,
+  title,
+  color,
+  background,
+}: {
+  icon: React.ComponentProps<typeof Ionicons>["name"];
+  title: string;
+  color: string;
+  background: string;
+}) {
+  return (
+    <View style={styles.sectionHeader}>
+      <View style={[styles.sectionIcon, { backgroundColor: background }]}>
+        <Ionicons name={icon} size={21} color={color} />
+      </View>
+      <Text accessibilityRole="header" style={styles.sectionTitle}>
+        {title}
+      </Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  section: { padding: 18, gap: 12, borderWidth: 1 },
+  sectionHeader: { flexDirection: "row", alignItems: "center", gap: 12 },
+  sectionIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sectionTitle: { color: colors.text, fontSize: 18, fontWeight: "700", flex: 1 },
+  subheading: { color: colors.text, fontSize: 16, fontWeight: "700" },
+  status: { color: colors.muted, fontSize: 13, fontWeight: "700" },
+  warning: { color: colors.warning, fontSize: 13, lineHeight: 19 },
+  placeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 11,
+    backgroundColor: colors.raised,
+    borderRadius: 16,
+    paddingLeft: 12,
+    paddingVertical: 4,
+  },
+  placeIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.peachSurface,
+  },
+  placeName: { color: colors.text, fontSize: 15, fontWeight: "700", marginBottom: 2 },
+  remove: { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
+  action: {
+    minHeight: 48,
+    minWidth: 48,
+    alignSelf: "flex-start",
+    justifyContent: "center",
+    paddingVertical: 6,
+  },
+  actionLabel: { fontSize: 14, fontWeight: "700" },
+  editor: { gap: 10, padding: 14, borderRadius: 16, backgroundColor: colors.raised },
+  readings: { gap: 5, padding: 12, borderRadius: 14, backgroundColor: colors.raised },
+});

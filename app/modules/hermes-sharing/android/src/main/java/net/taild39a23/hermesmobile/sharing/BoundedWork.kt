@@ -23,6 +23,12 @@ internal class BoundedWork(parallelism: Int = 2) {
     ThreadPoolExecutor.AbortPolicy()
   )
 
+  private val cleanupExecutor = ThreadPoolExecutor(
+    0, 2, 10L, TimeUnit.SECONDS, SynchronousQueue(),
+    { runnable -> Thread(runnable, "HermesShareCleanup").apply { isDaemon = true } },
+    ThreadPoolExecutor.DiscardPolicy()
+  )
+
   fun <T> run(timeoutMillis: Long, task: (AtomicBoolean) -> T, cleanup: () -> Unit): T {
     require(timeoutMillis > 0)
     val active = AtomicBoolean(true)
@@ -44,12 +50,12 @@ internal class BoundedWork(parallelism: Int = 2) {
     } catch (_: TimeoutException) {
       active.set(false)
       future.cancel(true)
-      safely(cleanup)
+      cleanupLater(cleanup)
       throw ShareWorkTimeout()
     } catch (error: InterruptedException) {
       active.set(false)
       future.cancel(true)
-      safely(cleanup)
+      cleanupLater(cleanup)
       Thread.currentThread().interrupt()
       throw error
     } catch (error: ExecutionException) {
@@ -57,6 +63,10 @@ internal class BoundedWork(parallelism: Int = 2) {
       safely(cleanup)
       throw (error.cause ?: error)
     }
+  }
+
+  private fun cleanupLater(cleanup: () -> Unit) {
+    cleanupExecutor.execute { safely(cleanup) }
   }
 
   private fun safely(cleanup: () -> Unit) { try { cleanup() } catch (_: Exception) {} }

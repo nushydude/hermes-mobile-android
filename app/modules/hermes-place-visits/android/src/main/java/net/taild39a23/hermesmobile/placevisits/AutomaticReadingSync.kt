@@ -61,8 +61,12 @@ class AutomaticReadingWorker(context: Context, params: WorkerParameters) : Worke
         val response = try {
           if (isStopped || store.generation() != generation) return Result.success()
           PlaceVisitSync.post(batch.credential.origin, "/api/place-visits/v2/readings", body, batch.credential.token)
-        } catch (_: java.io.IOException) { return Result.retry() }
-        catch (_: Exception) {
+        } catch (error: java.io.IOException) {
+          return when (AutomaticSyncPolicy.transportFailure(error)) {
+            AutomaticSyncPolicy.Failure.TLS -> { store.fail(batch, "automatic_tls_error"); Result.failure() }
+            AutomaticSyncPolicy.Failure.RETRY -> Result.retry()
+          }
+        } catch (_: Exception) {
           store.fail(batch, "automatic_sync_rejected")
           return Result.failure()
         }
@@ -70,12 +74,12 @@ class AutomaticReadingWorker(context: Context, params: WorkerParameters) : Worke
           response.status == 200 && PlaceVisitSync.validAck(response.body) ->
             store.acknowledge(batch)
           response.status == 429 || response.status in 500..599 -> return Result.retry()
-          response.status == 401 || response.status == 403 || response.status == 404 -> {
-            val reason = when (response.status) {
-              401 -> "automatic_pair_again"
-              403 -> "automatic_readings_disabled"
-              else -> "dashboard_update_required"
-            }
+          AutomaticSyncPolicy.auth(response.status) == AutomaticSyncPolicy.Auth.PAIR_AGAIN -> {
+            PlaceVisitSync.revokeCredential(context, batch.credential, generation)
+            return Result.failure()
+          }
+          AutomaticSyncPolicy.auth(response.status) in setOf(AutomaticSyncPolicy.Auth.DISABLED, AutomaticSyncPolicy.Auth.UPDATE_REQUIRED) -> {
+            val reason = if (response.status == 403) "automatic_readings_disabled" else "dashboard_update_required"
             if (store.disableIfCurrent(batch, reason)) {
               runCatching { AutomaticReadingSync.cancel(context, generation) }
               runCatching { runBlocking { AutomaticReadingCapture.stop(context, generation) } }
