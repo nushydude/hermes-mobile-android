@@ -28,6 +28,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentRef,
 } from "react";
 import {
   Alert,
@@ -50,6 +51,7 @@ import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
 import Markdown from "react-native-markdown-display";
 import { appManager, useAppStore } from "../state";
+import { historyRowKey } from "../state/reducer";
 import { colors } from "../theme";
 import { Button, Card, ui } from "../components/UI";
 import { parseSlash, modelPayload } from "../components/slash";
@@ -72,6 +74,7 @@ import { VoicePlayback } from "../components/voicePlayback";
 import { nativeVoicePlayback } from "../components/voicePlaybackNative";
 import { speechParts, speechText } from "../components/voiceText";
 import { TypedSpeechWatcher } from "../components/typedSpeechWatcher";
+import { TypedReplyAudio } from "../components/TypedReplyAudio";
 import { conversationDiagnostics, useRenderCounter } from "../state/conversationDiagnostics";
 import { VoiceSheet } from "../components/VoiceSheet";
 import { consumeVoiceEntry, subscribeVoiceEntry } from "../components/newSessionIntent";
@@ -87,7 +90,12 @@ import { chatStatus, formatUsage, localMessageStatusLabel } from "../components/
 type Obj = Record<string, any>;
 type TimelineItem = { key: string; kind: string; value: unknown };
 const timelineKey = (item: TimelineItem) => item.key;
-const timelineStyle = { padding: 18, gap: 14, paddingBottom: 24, flexGrow: 1 };
+const timelineStyle = { padding: 18, paddingBottom: 24, flexGrow: 1 };
+const timelineHeaderStyle = { paddingBottom: 14 };
+function TimelineSeparator() {
+  // Keep spacing inside each cell so virtual spacers don't add gaps on prepend.
+  return <View style={{ height: 14 }} />;
+}
 const obj = (x: unknown): Obj => (x && typeof x === "object" ? (x as Obj) : {});
 const text = (x: unknown): string =>
   typeof x === "string"
@@ -746,11 +754,7 @@ export function ChatScreen() {
       ),
     [id, endpointEpoch, origin, navigationRevision],
   );
-  const speechState = useSyncExternalStore(
-    speechOwner.playback.subscribe,
-    speechOwner.playback.getState,
-    speechOwner.playback.getState,
-  );
+  const addImageButton = useRef<ComponentRef<typeof Pressable>>(null);
   const typedLease = useRef<SpeechLease | null>(null),
     voiceLease = useRef<SpeechLease | null>(null);
   const speechWatches = useRef(new Set<() => void>());
@@ -798,6 +802,7 @@ export function ChatScreen() {
     [speechOwner],
   );
   const openVoice = (reply?: string) => {
+    for (const close of speechWatches.current) close();
     typedLease.current?.release();
     typedLease.current = null;
     voiceLease.current?.release();
@@ -1142,9 +1147,8 @@ export function ChatScreen() {
         .filter((value) => showHistoryMessage(value, showActivity))
         .map((value) => ({
           key:
-            obj(value).row_id != null
-              ? `row:${obj(value).row_id}`
-              : `m:${obj(value).turn_id ?? obj(value).message_id ?? stableObjectId(value)}`,
+            historyRowKey(value) ??
+            `m:${obj(value).turn_id ?? obj(value).message_id ?? stableObjectId(value)}`,
           kind: "message",
           value,
         })),
@@ -1391,16 +1395,19 @@ export function ChatScreen() {
     },
     [follow],
   );
-  const historyHeader = useMemo(
-    () => (
-      <View style={{ gap: 8 }}>
-        {!!chat?.messages.length && (
+  const showLoadEarlier =
+    chat?.cursor != null &&
+    !chat.sessionUnavailable &&
+    !chat.localRecovery &&
+    state.connection === "ready";
+  const historyHeader = useMemo(() => {
+    if (!showLoadEarlier && !chat?.partialUnavailable) return undefined;
+    return (
+      <View testID="history-header" style={{ gap: 8 }}>
+        {showLoadEarlier && (
           <Button
             label="Load earlier"
             secondary
-            disabled={
-              !!(chat?.sessionUnavailable || chat?.localRecovery) || state.connection !== "ready"
-            }
             onPress={() => {
               try {
                 assertEndpoint();
@@ -1421,17 +1428,8 @@ export function ChatScreen() {
           </Text>
         )}
       </View>
-    ),
-    [
-      id,
-      chat?.messages.length,
-      chat?.sessionUnavailable || chat?.localRecovery,
-      chat?.partialUnavailable,
-      state.connection,
-      endpointEpoch,
-      follow,
-    ],
-  );
+    );
+  }, [id, showLoadEarlier, chat?.partialUnavailable, endpointEpoch, follow]);
   async function submit() {
     assertEndpoint();
     if (chat?.sessionUnavailable || chat?.localRecovery)
@@ -1887,12 +1885,14 @@ export function ChatScreen() {
           data={items}
           keyExtractor={timelineKey}
           contentContainerStyle={timelineStyle}
+          ItemSeparatorComponent={TimelineSeparator}
           keyboardShouldPersistTaps="handled"
           onLayout={onListSize}
           onContentSizeChange={onListSize}
           onScroll={onListScroll}
           scrollEventThrottle={100}
           ListHeaderComponent={historyHeader}
+          ListHeaderComponentStyle={items.length ? timelineHeaderStyle : undefined}
           renderItem={renderTimelineItem}
         />
         {!items.length && !!chat?.snapshot && !state.historyOpenError && (
@@ -2215,103 +2215,111 @@ export function ChatScreen() {
             ))}
           </View>
         )}
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "flex-end",
-            backgroundColor: colors.surface,
-            borderRadius: 28,
-            minHeight: 58,
-            paddingHorizontal: 4,
-            paddingVertical: 5,
-          }}
-        >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Add image"
-            disabled={uploading || !!(chat?.sessionUnavailable || chat?.localRecovery)}
-            onPress={() =>
-              Alert.alert("Add image", "Choose a source", [
-                { text: "Cancel", style: "cancel" },
-                {
-                  text: "Camera",
-                  onPress: () =>
-                    void attach(true).catch((e) =>
-                      Alert.alert("Could not attach image", String(e)),
-                    ),
-                },
-                {
-                  text: "Photos",
-                  onPress: () =>
-                    void attach(false).catch((e) =>
-                      Alert.alert("Could not attach image", String(e)),
-                    ),
-                },
-              ])
-            }
+        <View>
+          <TypedReplyAudio
+            playback={speechOwner.playback}
+            leaseRef={typedLease}
+            fallbackFocus={addImageButton}
+          />
+          <View
             style={{
-              width: 48,
-              height: 48,
-              alignItems: "center",
-              justifyContent: "center",
-              opacity: uploading || chat?.sessionUnavailable || chat?.localRecovery ? 0.4 : 1,
+              flexDirection: "row",
+              alignItems: "flex-end",
+              backgroundColor: colors.surface,
+              borderRadius: 28,
+              minHeight: 58,
+              paddingHorizontal: 4,
+              paddingVertical: 5,
             }}
           >
-            <Ionicons name="add" size={26} color={colors.accent} />
-          </Pressable>
-          <MessageInput
-            key={`${endpointEpoch}:${id}`}
-            value={draft}
-            onChangeText={(t) => appManager.setDraft(id, t)}
-          />
-          {composerActions(draft, attachments.length).showVoice && (
             <Pressable
+              ref={addImageButton}
               accessibilityRole="button"
-              accessibilityLabel="Talk in this chat"
-              disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
-              onPress={() => openVoice()}
+              accessibilityLabel="Add image"
+              disabled={uploading || !!(chat?.sessionUnavailable || chat?.localRecovery)}
+              onPress={() =>
+                Alert.alert("Add image", "Choose a source", [
+                  { text: "Cancel", style: "cancel" },
+                  {
+                    text: "Camera",
+                    onPress: () =>
+                      void attach(true).catch((e) =>
+                        Alert.alert("Could not attach image", String(e)),
+                      ),
+                  },
+                  {
+                    text: "Photos",
+                    onPress: () =>
+                      void attach(false).catch((e) =>
+                        Alert.alert("Could not attach image", String(e)),
+                      ),
+                  },
+                ])
+              }
               style={{
                 width: 48,
                 height: 48,
                 alignItems: "center",
                 justifyContent: "center",
-                opacity: chat?.sessionUnavailable || chat?.localRecovery ? 0.4 : 1,
+                opacity: uploading || chat?.sessionUnavailable || chat?.localRecovery ? 0.4 : 1,
               }}
             >
-              <Ionicons name="pulse-outline" size={22} color={colors.accent} />
+              <Ionicons name="add" size={26} color={colors.accent} />
             </Pressable>
-          )}
-          {composerActions(draft, attachments.length).showSend && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={chat?.running ? "Queue message" : "Send message"}
-              disabled={
-                uploading ||
-                submitting ||
-                !!(chat?.sessionUnavailable || chat?.localRecovery) ||
-                (!draft.trim() && !attachments.length)
-              }
-              onPress={startSubmit}
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: 24,
-                alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: colors.accent,
-                opacity:
+            <MessageInput
+              key={`${endpointEpoch}:${id}`}
+              value={draft}
+              onChangeText={(t) => appManager.setDraft(id, t)}
+            />
+            {composerActions(draft, attachments.length).showVoice && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Talk in this chat"
+                disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
+                onPress={() => openVoice()}
+                style={{
+                  width: 48,
+                  height: 48,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: chat?.sessionUnavailable || chat?.localRecovery ? 0.4 : 1,
+                }}
+              >
+                <Ionicons name="pulse-outline" size={22} color={colors.accent} />
+              </Pressable>
+            )}
+            {composerActions(draft, attachments.length).showSend && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={chat?.running ? "Queue message" : "Send message"}
+                disabled={
                   uploading ||
                   submitting ||
-                  chat?.sessionUnavailable ||
-                  chat?.localRecovery ||
+                  !!(chat?.sessionUnavailable || chat?.localRecovery) ||
                   (!draft.trim() && !attachments.length)
-                    ? 0.4
-                    : 1,
-              }}
-            >
-              <Ionicons name="send" size={21} color={colors.ink} />
-            </Pressable>
-          )}
+                }
+                onPress={startSubmit}
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: 24,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: colors.accent,
+                  opacity:
+                    uploading ||
+                    submitting ||
+                    chat?.sessionUnavailable ||
+                    chat?.localRecovery ||
+                    (!draft.trim() && !attachments.length)
+                      ? 0.4
+                      : 1,
+                }}
+              >
+                <Ionicons name="send" size={21} color={colors.ink} />
+              </Pressable>
+            )}
+          </View>
         </View>
       </View>
       <MessageActionSheet
@@ -2341,24 +2349,6 @@ export function ChatScreen() {
         onSelect={selectTask}
         onInterrupt={interruptTask}
       />
-      {typedLease.current?.owns() && speechState.phase !== "idle" && (
-        <View style={{ flexDirection: "row", gap: 8 }}>
-          <Text style={ui.muted}>Speaking reply</Text>
-          <Button
-            secondary
-            label={speechState.phase === "paused" ? "Resume" : "Pause"}
-            onPress={() => typedLease.current?.toggle()}
-          />
-          <Button
-            secondary
-            label="Stop"
-            onPress={() => {
-              typedLease.current?.release();
-              typedLease.current = null;
-            }}
-          />
-        </View>
-      )}
       {voice &&
         voice.sessionId === id &&
         voice.origin === origin &&

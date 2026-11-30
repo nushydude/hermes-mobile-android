@@ -516,6 +516,12 @@ it("older transcript preserves concurrent live delta and settled approval, retai
     },
     "resume",
   );
+  mocks.transcript = async () => ({
+    rows: [{ row_id: 2, role: "user", text: "continue" }],
+    next_cursor: "older",
+  });
+  await manager.openSession("s");
+  await flush();
   let resolve!: (v: any) => void;
   mocks.transcript = () =>
     new Promise((r) => {
@@ -1227,13 +1233,232 @@ it("rehydrates Desktop turns when the app has evicted a still-attached chat", as
   expect(mocks.wire).toEqual([]);
   manager.dispose();
 });
+it("confirms an older page when opening a chat, then stops requesting pages at the end", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  const messages = [{ row_id: 2, text: "Full snapshot row" }, { row_id: 3 }];
+  client.openSession = async (session_id: string) => {
+    const snapshot = { session_id, messages };
+    client.opts.onSnapshot(session_id, snapshot, "resume");
+    return snapshot;
+  };
+  const request = client.request.bind(client);
+  const transcript = vi.fn(async ({ cursor }: { cursor?: string }) =>
+    cursor === "older"
+      ? {
+          rows: [{ row_id: 1 }, { row_kind: "compaction", row_id: 2 }, { row_id: 2 }],
+          next_cursor: null,
+        }
+      : { rows: [{ row_id: 2, truncated: true }, { row_id: 3 }], next_cursor: "older" },
+  );
+  client.request = (method: string, params: any) =>
+    method === "session.transcript" ? transcript(params) : request(method, params);
+  try {
+    await manager.openSession("s");
+    await flush();
+    expect(manager.getState().chats.s.cursor).toBe("older");
+    expect(manager.getState().chats.s.messages).toEqual(messages);
+    await manager.loadEarlier("s");
+    expect(manager.getState().chats.s.messages).toEqual([
+      { row_id: 1 },
+      { row_kind: "compaction", row_id: 2 },
+      ...messages,
+    ]);
+    expect(manager.getState().chats.s.cursor).toBeNull();
+    await manager.loadEarlier("s");
+    expect(transcript.mock.calls.map(([params]) => params.cursor)).toEqual([undefined, "older"]);
+  } finally {
+    manager.dispose();
+  }
+});
+
 it("snapshot invalidates a history cursor whose rows were replaced", async () => {
   const { emptyChat, snapshotChat } = await import("./reducer");
   const chat = { ...emptyChat(), cursor: "old-cursor", messages: [{ row_id: 1 }, { row_id: 2 }] };
   expect(
     snapshotChat({ session_id: "s", messages: [{ row_id: 2 }] } as any, chat).cursor,
-  ).toBeNull();
+  ).toBeUndefined();
 });
+
+it("aligns the cursor to the resumed rows, supports retry, and keeps exhausted history after a capped live refresh", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  const rows = (...ids: number[]) => ids.map((row_id) => ({ row_id }));
+  const fullRow = { row_id: 5, text: "Full large reply" };
+  const messages = [...rows(2, 3, 4), fullRow];
+  client.openSession = async (session_id: string) => {
+    const snapshot = { session_id, messages };
+    client.opts.onSnapshot(session_id, snapshot, "resume");
+    return snapshot;
+  };
+  let completed = false;
+  let fail = true;
+  const request = client.request.bind(client);
+  const transcript = vi.fn(async ({ cursor }: { cursor?: string }) => {
+    if (cursor === "middle") return { rows: rows(2, 3), next_cursor: "oldest" };
+    if (cursor === "oldest") {
+      if (fail) throw Error("temporary failure");
+      return { rows: rows(1), next_cursor: null };
+    }
+    return {
+      rows: completed ? [{ row_id: 5, truncated: true }, ...rows(6)] : rows(4, 5),
+      next_cursor: "middle",
+      reset: true,
+    };
+  });
+  client.request = (method: string, params: any) =>
+    method === "session.transcript" ? transcript(params) : request(method, params);
+  try {
+    await manager.openSession("s");
+    await flush();
+    expect(transcript.mock.calls.map(([params]) => params.cursor)).toEqual([undefined, "middle"]);
+    expect(manager.getState().chats.s).toMatchObject({ messages, cursor: "oldest" });
+    await expect(manager.loadEarlier("s")).rejects.toThrow("temporary failure");
+    expect(manager.getState().chats.s.cursor).toBe("oldest");
+    fail = false;
+    await manager.loadEarlier("s");
+    completed = true;
+    client.opts.onEvent({
+      type: "message.complete",
+      session_id: "s",
+      payload: { text: "new reply", persisted_turn: { final_assistant_row_id: 6 } },
+    });
+    await flush();
+    expect(manager.getState().chats.s).toMatchObject({
+      messages: [...rows(1, 2, 3, 4), fullRow, ...rows(6)],
+      cursor: null,
+    });
+  } finally {
+    manager.dispose();
+  }
+});
+
+it("ignores availability reads after navigation and a reconnect snapshot, and preserves history on failure", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  const snapshot = (session_id: string, row_id: number) => ({ session_id, messages: [{ row_id }] });
+  client.openSession = async (session_id: string) => {
+    const result = snapshot(session_id, 1);
+    client.opts.onSnapshot(session_id, result, "resume");
+    return result;
+  };
+  const pending: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = [];
+  mocks.transcript = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+  try {
+    await manager.openSession("a");
+    expect(manager.getState().chats.a.cursor).toBeUndefined();
+    await manager.openSession("b");
+    pending[0].resolve({ rows: [{ row_id: 1 }], next_cursor: "stale-a" });
+    client.opts.onState("reconnecting");
+    client.opts.onSnapshot("b", snapshot("b", 2), "rebuild");
+    pending[1].resolve({ rows: [{ row_id: 1 }], next_cursor: "stale-b" });
+    await flush();
+    expect(manager.getState().chats.a.cursor).toBeUndefined();
+    expect(manager.getState().chats.b).toMatchObject({
+      messages: [{ row_id: 2 }],
+      cursor: undefined,
+    });
+    client.openSession = async () => snapshot("b", 2);
+    client.opts.onState("ready");
+    await flush();
+    pending[2].reject(Error("unavailable"));
+    await flush();
+    expect(manager.getState().chats.b).toMatchObject({
+      messages: [{ row_id: 2 }],
+      cursor: undefined,
+    });
+    expect(manager.getState().historyOpenError).toBe(false);
+    await manager.loadEarlier("b");
+    expect(pending).toHaveLength(3);
+  } finally {
+    manager.dispose();
+  }
+});
+
+it("rechecks a confirmed cursor after reconnect and ignores a completion read after navigating away", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  const snapshot = { session_id: "s", messages: [{ row_id: 1 }] };
+  client.opts.onSnapshot("s", snapshot, "resume");
+  mocks.transcript = async () => ({ rows: snapshot.messages, next_cursor: "old" });
+  try {
+    await manager.openSession("s");
+    await flush();
+    expect(manager.getState().chats.s.cursor).toBe("old");
+
+    const pending: ((value: unknown) => void)[] = [];
+    mocks.transcript = () => new Promise((resolve) => pending.push(resolve));
+    client.opts.onState("reconnecting");
+    client.opts.onState("ready");
+    await flush();
+    expect(manager.getState().chats.s.cursor).toBeUndefined();
+    expect(pending).toHaveLength(1);
+
+    client.opts.onEvent({ type: "message.complete", session_id: "s", payload: {} });
+    await manager.openSession("other");
+    expect(pending).toHaveLength(2);
+    for (const finish of pending) finish({ rows: snapshot.messages, next_cursor: "stale" });
+    await flush();
+    expect(manager.getState().chats.s.cursor).toBeUndefined();
+    client.opts.onEvent({ type: "message.complete", session_id: "s", payload: {} });
+    expect(pending).toHaveLength(3);
+    mocks.transcript = async () => ({ rows: snapshot.messages, next_cursor: "fresh" });
+    await manager.openSession("s");
+    await flush();
+    pending[2]({ rows: snapshot.messages, next_cursor: "inactive" });
+    await flush();
+    expect(manager.getState().chats.s.cursor).toBe("fresh");
+  } finally {
+    manager.dispose();
+  }
+});
+
+it("discards a completion refresh reset that arrives after a session switch", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  const messages = [{ row_id: 1 }];
+  client.opts.onSnapshot("s", { session_id: "s", messages }, "resume");
+  mocks.transcript = async () => ({ rows: messages, next_cursor: "older" });
+  try {
+    await manager.openSession("s");
+    await flush();
+    expect(manager.getState().chats.s.cursor).toBe("older");
+    let resolve!: (value: unknown) => void;
+    mocks.transcript = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ row_id: 4 }], next_cursor: "missing-overlap" })
+      .mockImplementationOnce(() => new Promise((finish) => (resolve = finish)));
+    client.opts.onEvent({ type: "message.complete", session_id: "s", payload: {} });
+    await flush();
+    await manager.openSession("other");
+    resolve({ rows: [{ row_id: 9 }], next_cursor: "reset", reset: true });
+    await flush();
+    expect(manager.getState().chats.s).toMatchObject({ messages, cursor: "older" });
+  } finally {
+    manager.dispose();
+  }
+});
+
 it("resets transcript history when the server rejects a paging cursor", async () => {
   mocks.secure.set("hermes.baseUrl", "https://a.test");
   mocks.secure.set("hermes.token", "fixture");
@@ -1253,6 +1478,9 @@ it("resets transcript history when the server rejects a paging cursor", async ()
     },
     "resume",
   );
+  mocks.transcript = async () => ({ rows: [{ row_id: 1 }], next_cursor: "older" });
+  await manager.openSession("s");
+  await flush();
   mocks.transcript = async () => ({ rows: [{ row_id: 9 }], next_cursor: "fresh", reset: true });
   await manager.loadEarlier("s");
   expect(manager.getState().chats.s.messages).toEqual([{ row_id: 9 }]);
@@ -2195,7 +2423,7 @@ it.each(["completion", "paging"] as const)(
     const chats = Object.fromEntries(
       ["old", ...Array.from({ length: 8 }, (_, n) => "keep" + n)].map((id) => [
         id,
-        { ...emptyChat(), messages: [{ row_id: 1, text: "history" }] },
+        { ...emptyChat(), cursor: "older", messages: [{ row_id: 1, text: "history" }] },
       ]),
     );
     (manager as any).update({ chats, activeSessionId: "keep7" });
