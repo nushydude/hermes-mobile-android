@@ -21,12 +21,29 @@ source checkout. Set `HERMES_SOURCE` if it is not in the default location; a mis
 not a successful drift check.
 Dependency/bootstrap tools may need network access independently of the test traffic.
 
+### Android teardown
+
+Android checks and APK builds use single-use Gradle processes and compile Kotlin in-process.
+Standard Android checks run without a device. If the runner starts an emulator, it passes the
+exact local adb serial so shutdown runs after either result.
+
+```powershell
+npm run test:android -- -Offline -EmulatorSerial emulator-5554
+```
+
+For a separate device test, the runner calls `npm run android:cleanup -- -EmulatorSerial emulator-5554`
+from its teardown. Cleanup verifies that the emulator has disconnected from adb and closed its
+console. For older Gradle runs, `npm run android:cleanup` stops daemons under the workspace Gradle
+home once all builds sharing it have finished. The SDK, AVD data, Gradle caches and APKs stay available.
+
 Native share-policy and blocked-provider tests:
 
 ```powershell
 . tools/android/env.ps1
 Push-Location app/android
-try { .\gradlew.bat :hermes-sharing:testDebugUnitTest --console=plain } finally { Pop-Location }
+try {
+  .\gradlew.bat :hermes-sharing:testDebugUnitTest --console=plain --no-daemon '-Pkotlin.compiler.execution.strategy=in-process'
+} finally { Pop-Location }
 ```
 
 Prebuild/autolinking must exist first. JVM results do not prove Android intent delivery or grant

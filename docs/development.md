@@ -101,6 +101,8 @@ owner-side Play Protect step. See [verification](verification.md) and [release r
 4. Update app.json version/versionCode, app/package.json version and lockfile metadata together.
 5. Freeze source/artifact identity and record actual evidence and remaining owner acceptance.
 6. Update status, changelog, release record and relevant ADR. Install only within owner authorization.
+7. Verify test and build teardown before closing the release. After merge, run the
+   [worktree closeout](../AGENTS.md#post-merge-worktree-cleanup) for the temporary checkout if one was created.
 
 After a Hermes update, run `npm run check:contract` against a separate local Hermes source checkout. This check requires that checkout and is not part of a clean-clone offline quickstart; set `HERMES_HOME` when the Hermes home is nonstandard or `HERMES_SOURCE` to the source checkout. If it differs, use `npm run sync:contract`,
 inspect changes, typecheck/test and run the attended smoke procedure. Sync only copies from Hermes.
