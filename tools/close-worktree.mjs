@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, lstatSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 function git(args, acceptable = [0]) {
   const result = spawnSync("git", args, { encoding: "utf8" });
@@ -45,11 +45,12 @@ try {
     }
   }
 
-  const generated = new Set([
-    "!! node_modules/",
-    "!! app/node_modules/",
-    "!! packages/hermes-protocol/node_modules/",
-  ]);
+  const dependencyPaths = [
+    "node_modules",
+    "app/node_modules",
+    "packages/hermes-protocol/node_modules",
+  ];
+  const generated = new Map(dependencyPaths.map((path) => [`!! ${path}/`, path]));
   const status = git([
     "-C",
     worktree,
@@ -60,8 +61,25 @@ try {
     "--ignored=matching",
     "--ignore-submodules=none",
   ]).stdout;
-  if (status.split("\0").some((entry) => entry && !generated.has(entry))) {
+  const entries = status.split("\0").filter(Boolean);
+  if (entries.some((entry) => !generated.has(entry))) {
     throw new Error("Worktree has local changes or files to retain.");
+  }
+
+  // Clear generated dependencies while their workspace junction targets still exist.
+  for (const entry of entries) {
+    const dependency = join(worktree, generated.get(entry));
+    if (realpathSync.native(dirname(dependency)) !== dirname(dependency)) {
+      throw new Error(`Dependency path leaves its expected worktree directory: ${dependency}`);
+    }
+    if (lstatSync(dependency).isSymbolicLink()) {
+      unlinkSync(dependency);
+    } else {
+      if (realpathSync.native(dependency) !== dependency) {
+        throw new Error(`Dependency path leaves its expected worktree directory: ${dependency}`);
+      }
+      rmSync(dependency, { recursive: true, maxRetries: 3 });
+    }
   }
 
   git(["-c", "core.longpaths=true", "worktree", "remove", "--", registered]);

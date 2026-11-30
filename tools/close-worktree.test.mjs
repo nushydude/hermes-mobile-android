@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -23,6 +31,8 @@ function fixture(t) {
   git(main, "config", "user.email", "fixture@example.invalid");
   git(main, "config", "core.autocrlf", "false");
   writeFileSync(join(main, ".gitignore"), "node_modules/\n.artifacts/\n");
+  mkdirSync(join(main, "app"));
+  writeFileSync(join(main, "app", "fixture"), "tracked workspace");
   git(main, "add", ".");
   git(main, "commit", "-m", "base");
   git(main, "update-ref", "refs/remotes/origin/main", "HEAD");
@@ -39,7 +49,7 @@ function close(cwd, path) {
   return result;
 }
 
-test("removes and unregisters a merged worktree with long dependency paths", (t) => {
+test("removes a merged worktree with long dependency paths and npm workspace links", (t) => {
   const { git, main, worktree } = fixture(t);
   git(main, "merge", "--ff-only", "feature");
   git(main, "update-ref", "refs/remotes/origin/main", "HEAD");
@@ -47,6 +57,10 @@ test("removes and unregisters a merged worktree with long dependency paths", (t)
   const dependency = join(worktree, "node_modules", ...Array(4).fill("dependency-".repeat(6)));
   mkdirSync(dependency, { recursive: true });
   writeFileSync(join(dependency, "generated"), "fixture");
+  const scope = join(worktree, "node_modules", "@hermes-mobile");
+  mkdirSync(scope);
+  symlinkSync(join(worktree, "app"), join(scope, "app"), "junction");
+  symlinkSync(join(main, "app"), join(scope, "other"), "junction");
   const path =
     process.platform === "win32"
       ? worktree.replace(/^[A-Z]:/i, (drive) => drive.toLowerCase())
@@ -54,6 +68,7 @@ test("removes and unregisters a merged worktree with long dependency paths", (t)
   const result = close(main, path);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(worktree), false);
+  assert.equal(existsSync(join(main, "app", "fixture")), true);
   assert.doesNotMatch(git(main, "worktree", "list", "--porcelain"), /feature checkout/);
 });
 
