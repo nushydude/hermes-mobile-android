@@ -71,15 +71,25 @@ jobs:
       - name: Provision the React Native Android SDK
         shell: bash
         run: |
+          sdkmanager=$(command -v sdkmanager || true)
+          if [[ -z "$sdkmanager" ]]; then
+            for candidate in "${ANDROID_HOME:?Android SDK not configured}"/cmdline-tools/*/bin/sdkmanager; do
+              if [[ -x "$candidate" ]]; then
+                sdkmanager=$candidate
+                break
+              fi
+            done
+          fi
+          test -x "$sdkmanager"
           catalog=node_modules/react-native/gradle/libs.versions.toml
           version() { awk -F '"' -v key="$1" '$1 ~ "^" key "[[:space:]]*=" {print $2; exit}' "$catalog"; }
           api=$(version compileSdk)
           build_tools=$(version buildTools)
           ndk=$(version ndkVersion)
           test -n "$api" && test -n "$build_tools" && test -n "$ndk"
-          packages=$(sdkmanager --list)
+          packages=$(JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}" "$sdkmanager" --list)
           platform=$(awk -v api="$api" '$1 == "platforms;android-" api || $1 == "platforms;android-" api ".0" {print $1; exit}' <<< "$packages")
           test -n "$platform"
-          sdkmanager --install "$platform" "build-tools;$build_tools" "ndk;$ndk" 'cmake;3.22.1'
+          JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}" "$sdkmanager" --install "$platform" "build-tools;$build_tools" "ndk;$ndk" 'cmake;3.22.1'
       - run: npm run build:android:bundle
       - run: npm run test:android
