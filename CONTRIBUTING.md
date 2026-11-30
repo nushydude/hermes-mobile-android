@@ -23,6 +23,9 @@ instructions are in [development](docs/development.md) and
 [verification](docs/verification.md). `npm run check:contract` requires a separate
 Hermes source checkout; it is not a clean-clone offline check.
 
+Test and build runners own teardown and verify it before reporting completion.
+See [test and build teardown](AGENTS.md#test-and-build-teardown).
+
 Live probes can create sessions, submit prompts, execute commands or trigger
 approval requests. Read [the smoke guide](tools/smoke/README.md) and use your own
 deployment. Do not run them against someone else's gateway. Never restart a shared
@@ -31,6 +34,7 @@ gateway without its operator's approval.
 ## Pull requests
 
 - Keep changes focused and preserve session/model/reasoning continuity.
+- After merging, close out any temporary worktree created for the change. See [post-merge worktree cleanup](AGENTS.md#post-merge-worktree-cleanup).
 - Include meaningful checks for behavior you change and describe what you could
   not verify on a phone or real gateway.
 - Update relevant guides, the changelog and protocol observations. Record enduring

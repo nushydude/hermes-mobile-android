@@ -30,14 +30,21 @@ try {
     Push-Location (Join-Path $appRoot 'android')
     try {
         $buildTask = if ($Variant -eq 'Preview') { ':app:assembleRelease' } else { ':app:assembleDebug' }
-        & .\gradlew.bat $buildTask '-PreactNativeArchitectures=arm64-v8a' '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g' --console=plain --max-workers=4 *> (Join-Path $artifactRoot 'android-build.log')
+        & .\gradlew.bat $buildTask '-PreactNativeArchitectures=arm64-v8a' '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g' --console=plain --max-workers=4 --no-daemon '-Pkotlin.compiler.execution.strategy=in-process' *> (Join-Path $artifactRoot 'android-build.log')
         if ($LASTEXITCODE -ne 0) {
             Get-Content -LiteralPath (Join-Path $artifactRoot 'android-build.log') -Tail 70
             throw 'Android build failed; see .artifacts/android-build.log'
         }
         $sourceApk = if ($Variant -eq 'Preview') { 'app\build\outputs\apk\release\app-release.apk' } else { 'app\build\outputs\apk\debug\app-debug.apk' }
         $outputName = if ($Variant -eq 'Preview') { 'hermes-mobile-preview.apk' } else { 'hermes-mobile-development.apk' }
-        Copy-Item -LiteralPath $sourceApk -Destination (Join-Path $artifactRoot $outputName) -Force
+        $stagedApk = Join-Path $artifactRoot ("$outputName." + [guid]::NewGuid().ToString('N') + '.tmp')
+        try {
+            Copy-Item -LiteralPath $sourceApk -Destination $stagedApk
+            [System.IO.File]::Move($stagedApk, (Join-Path $artifactRoot $outputName), $true)
+        } finally {
+            if (Test-Path -LiteralPath $stagedApk) { Remove-Item -LiteralPath $stagedApk }
+        }
+        if (Test-Path -LiteralPath $stagedApk) { throw 'APK staging cleanup could not be verified.' }
         Write-Output "Built .artifacts/$outputName"
     } finally { Pop-Location }
 } finally { Pop-Location }
