@@ -45,7 +45,11 @@ test("removes and unregisters a merged worktree with installed dependencies", (t
   git(main, "update-ref", "refs/remotes/origin/main", "HEAD");
   mkdirSync(join(worktree, "node_modules"));
   writeFileSync(join(worktree, "node_modules", "generated"), "fixture");
-  const result = close(main, worktree);
+  const path =
+    process.platform === "win32"
+      ? worktree.replace(/^[A-Z]:/i, (drive) => drive.toLowerCase())
+      : worktree;
+  const result = close(main, path);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(worktree), false);
   assert.doesNotMatch(git(main, "worktree", "list", "--porcelain"), /feature checkout/);

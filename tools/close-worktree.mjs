@@ -22,11 +22,15 @@ try {
   const [path, ...extra] = process.argv.slice(2);
   if (!path || extra.length) throw new Error("Provide the exact temporary worktree path.");
 
-  const worktree = realpathSync(path);
-  const [, ...linked] = worktrees();
-  if (!linked.includes(worktree))
+  // Git and Node can report different casing or spellings for the same Windows path.
+  const worktree = realpathSync.native(path);
+  const [primary, ...linked] = worktrees();
+  const registered = linked.find(
+    (candidate) => existsSync(candidate) && realpathSync.native(candidate) === worktree,
+  );
+  if (!registered || realpathSync.native(primary) === worktree)
     throw new Error("The path must identify a registered linked worktree.");
-  if (worktree === realpathSync(git(["rev-parse", "--show-toplevel"]).stdout.trim())) {
+  if (worktree === realpathSync.native(git(["rev-parse", "--show-toplevel"]).stdout.trim())) {
     throw new Error("Run closeout from a different checkout.");
   }
 
@@ -60,8 +64,8 @@ try {
     throw new Error("Worktree has local changes or files to retain.");
   }
 
-  git(["worktree", "remove", "--", worktree]);
-  if (existsSync(worktree) || worktrees().includes(worktree)) {
+  git(["worktree", "remove", "--", registered]);
+  if (existsSync(worktree) || worktrees().includes(registered)) {
     throw new Error("Worktree closeout could not be verified.");
   }
   console.log(`Removed and verified worktree ${worktree}`);
