@@ -273,9 +273,8 @@ const cachePayload = (value: string) => {
   const parsed = JSON.parse(value);
   return parsed.payload ?? parsed;
 };
-const flush = async () => {
-  for (let n = 0; n < 10; n++) await new Promise((r) => setTimeout(r, 0));
-};
+// Let pending promise continuations from the mocks settle before checking state.
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 beforeEach(() => {
   mocks.saved = "";
   mocks.fail = false;
