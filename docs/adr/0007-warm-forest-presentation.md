@@ -14,8 +14,9 @@ and reasoning/tool output were distracting; approvals and failures still need to
 ## Decision
 
 Use the owner-approved Warm Forest visual direction with generous touch targets, clear action icons,
-colours and system-respecting haptics. Start connection attempts immediately but suppress routine
-connection notices during a ten-second grace period. Default to a clean chat; a device-local setting
+colours and system-respecting haptics. Start connection attempts immediately and allow ten seconds
+before showing routine connection notices at startup, after a disconnect from Ready or when
+returning to the foreground while disconnected. Default to a clean chat. A device-local setting
 reveals reasoning and tool activity. Requests requiring attention, errors and ordinary messages remain
 visible. Preserve scroll intent when the user moves away from the latest message.
 
@@ -31,11 +32,11 @@ delivery errors or persistent connection failures would obscure decisions the ow
 ## Consequences
 
 The activity setting changes presentation, not gateway execution or approval handling. Search in chat
-currently covers loaded visible messages, and session filters cover the loaded inventory. The current
-palette is dark; system-following light/dark support remains planned rather than being claimed complete.
+currently covers loaded visible messages, and Home filters cover the loaded inventory and recoverable
+local work. The app's screen palette uses the dark Warm Forest colors.
 
 ## Evidence
 
-[Warm Forest design contract](../designs/warm-forest-v1/DESIGN.md), [PLAN.md](../../PLAN.md),
-and [PC_SETUP.md](../../PC_SETUP.md) record the approved visuals and implementation checkpoints.
-Phone selection, long-distance search navigation, accessibility and scrolling remain owner acceptance.
+The [Warm Forest design](../designs/warm-forest-v1/DESIGN.md) preserves the approved visual
+direction. See the [implementation guide](../architecture.md) for the current screens and
+[verification](../verification.md) for owner acceptance.

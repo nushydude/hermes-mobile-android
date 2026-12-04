@@ -17,36 +17,52 @@ internal class ShareQuota(
   private val pinned = mutableSetOf<File>()
   private val pendingCleanup = mutableSetOf<File>()
   private val reservations = mutableMapOf<File, Long>()
+  private var cachedSizes: Map<File, Long>? = null
   private var version = 0L
 
+  private fun scanDirectory(): Map<File, Long> =
+    (directory.listFiles() ?: throw IllegalStateException("Could not inspect share inbox"))
+      .filter { it.isFile }.associateWith { it.length() }
+
   fun write(file: File, output: OutputStream, data: ByteArray, count: Int, active: AtomicBoolean) {
+    var forceScan = false
     while (true) {
-      val before = synchronized(lock) { version }
-      val sizes = (directory.listFiles() ?: throw IllegalStateException("Could not inspect share inbox"))
-        .filter { it.isFile }.associateWith { it.length() }
+      val (before, existingSizes) = synchronized(lock) { version to cachedSizes }
+      val scanned = if (forceScan || existingSizes == null) scanDirectory() else existingSizes
       val free = usableBytes()
+      var retryWithScan = false
       val reserved = synchronized(lock) {
         check(active.get()) { "Share reading was cancelled" }
         if (before != version) false else {
+          if (forceScan || cachedSizes == null) cachedSizes = scanned
           // A reserved byte may already be visible in the file length; count it once.
           var used = 0L
           var notYetVisible = 0L
-          for (item in sizes.keys + reservations.keys) {
-            val size = sizes[item] ?: 0L
+          for (item in scanned.keys + reservations.keys) {
+            val size = scanned[item] ?: 0L
             val reservation = reservations[item] ?: 0L
             val charge = maxOf(size, reservation)
             used = if (used > Long.MAX_VALUE - charge) Long.MAX_VALUE else used + charge
             val pending = maxOf(0L, reservation - size)
             notYetVisible = if (notYetVisible > Long.MAX_VALUE - pending) Long.MAX_VALUE else notYetVisible + pending
           }
-          if (used > maxBytes || count.toLong() > maxBytes - used || free < reserveBytes ||
-            notYetVisible > free - reserveBytes || count.toLong() > free - reserveBytes - notYetVisible) throw ShareStorageFull()
-          reservations[file] = (reservations[file] ?: 0L) + count
-          version++
-          true
+          val overQuota = used > maxBytes || count.toLong() > maxBytes - used
+          val lowDisk = free < reserveBytes ||
+            notYetVisible > free - reserveBytes || count.toLong() > free - reserveBytes - notYetVisible
+          if (overQuota && !forceScan && existingSizes != null) {
+            retryWithScan = true
+            false
+          } else if (overQuota || lowDisk) {
+            throw ShareStorageFull()
+          } else {
+            reservations[file] = (reservations[file] ?: 0L) + count
+            version++
+            true
+          }
         }
       }
       if (reserved) break
+      if (retryWithScan) forceScan = true
     }
     // Never hold the accounting lock across disk I/O: timeout cleanup must remain prompt.
     output.write(data, 0, count)
@@ -57,6 +73,7 @@ internal class ShareQuota(
     val remove = synchronized(lock) {
       val result = files.filter { pendingCleanup.remove(it) }
       files.forEach { pinned.remove(it); reservations.remove(it) }
+      cachedSizes = null
       version++
       result
     }
@@ -64,6 +81,7 @@ internal class ShareQuota(
   }
   fun cleanup(files: List<File>) {
     val remove = synchronized(lock) {
+      cachedSizes = null
       files.filter { if (it in pinned) { pendingCleanup.add(it); false } else true }
     }
     remove.forEach { it.delete() }

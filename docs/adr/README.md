@@ -1,11 +1,13 @@
 # Architecture decision records
 
-These records capture decisions already made while building Hermes Mobile. They were recorded
-retrospectively on 17 November 2026; recording them does not create new owner approval or expand the
-scope of a decision. [PLAN.md](../../PLAN.md) is the governing plan, including later owner-approved
-follow-ups. When protocol research and the running gateway differ, the observed evidence in
-[PROTOCOL_CONTRACT.md](../../PROTOCOL_CONTRACT.md) takes precedence. Source inspection, host tests,
-gateway tests and owner phone acceptance are different kinds of evidence and are identified as such.
+These records explain the decisions behind Hermes Mobile. The first records were written
+retrospectively. Each record identifies its scope and date. The [original plan](../../PLAN.md)
+preserves owner-approved scope and follow-ups. Use the [architecture guide](../architecture.md)
+for current implementation and the [status page](../STATUS.md) for acceptance.
+
+Protocol observations apply to the gateway and fixture exercised at the time. Use the
+[protocol notes](../../PROTOCOL_CONTRACT.md) and vendored contract to verify assumptions for
+the version you are working with.
 
 | ADR | Decision | Recorded | Status |
 | --- | --- | --- | --- |
@@ -21,9 +23,9 @@ gateway tests and owner phone acceptance are different kinds of evidence and are
 | [0010](0010-android-packaging-and-signing.md) | Android packaging, compatibility and current signing lineage | 2026-11-17 | Accepted |
 | [0011](0011-public-source-distribution.md) | Public reusable source and private deployment boundaries | 2026-11-17 | Accepted |
 | [0012](0012-shared-conversation-controls-and-observed-tasks.md) | Shared controls, speech ownership and observed task boundaries | 2026-11-18 | Accepted for preview |
+| [0013](0013-private-place-visits.md) | Private place visits via Home Dashboard | 2026-11-27 | Accepted for pilot |
 
-Use [the template](template.md) for future decisions. Do not rewrite a historical record to make
-an old decision appear current: add a new record that names the superseded one and update this
-index. Record proposed decisions as proposed until the owner approves them where approval is needed.
-Operational status belongs in [PC_SETUP.md](../../PC_SETUP.md) and the current documentation index;
-ADRs explain why a decision was made and its consequences.
+Use [the template](template.md) for future decisions. Record new proposals with Proposed status.
+When a new decision replaces an earlier one, link the new record from the earlier ADR and update
+this index. Clarifications can link current code and guides while preserving the original decision
+and evidence. See the [documentation map](../README.md) for setup, verification and release records.

@@ -1,4 +1,5 @@
-import { Alert, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useMemo } from "react";
+import { Alert, FlatList, Pressable, Text, TextInput, View } from "react-native";
 import { Button, ui } from "./UI";
 import { colors } from "../theme";
 import { filterModels, sameModel, type ModelChoice } from "./selections";
@@ -30,7 +31,11 @@ export function ModelPicker({
   maxHeight?: number;
 }) {
   const favourites = useModelFavourites();
-  const filtered = favouritesFirst(filterModels(options, query), favourites);
+  const favouriteSet = useMemo(() => new Set(favourites), [favourites]);
+  const filtered = useMemo(
+    () => favouritesFirst(filterModels(options, query), favourites),
+    [options, query, favourites],
+  );
   return (
     <View style={{ gap: 8 }}>
       <Text style={ui.label}>Model</Text>
@@ -80,60 +85,67 @@ export function ModelPicker({
       ) : !filtered.length ? (
         <Text style={ui.muted}>No configured models match your search.</Text>
       ) : (
-        <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ maxHeight }}>
-          {filtered.map((option) => (
-            <View
-              key={modelFavouriteKey(option)}
-              style={{ flexDirection: "row", alignItems: "center" }}
-            >
-              <Pressable
-                key={JSON.stringify([option.provider, option.model])}
-                accessibilityRole="radio"
-                accessibilityState={{
-                  checked: sameModel(selected, option),
-                  disabled: option.disabled,
-                }}
-                disabled={option.disabled}
-                onPress={() => onSelect(option)}
-                style={{
-                  flex: 1,
-                  minHeight: 56,
-                  paddingVertical: 8,
-                  borderBottomWidth: 1,
-                  borderColor: colors.border,
-                }}
-              >
-                <Text style={{ color: colors.text }}>
-                  {sameModel(selected, option) ? "✓ " : ""}
-                  {option.model}
-                </Text>
-                <Text style={ui.muted}>
-                  {option.providerName} · {option.provider}
-                  {option.reason ? ` · ${option.reason}` : ""}
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`${favourites.includes(modelFavouriteKey(option)) ? "Remove" : "Add"} ${option.model} ${favourites.includes(modelFavouriteKey(option)) ? "from" : "to"} favourites`}
-                accessibilityState={{ selected: favourites.includes(modelFavouriteKey(option)) }}
-                onPress={() => {
-                  try {
-                    toggleModelFavourite(option);
-                  } catch {
-                    Alert.alert("Could not save favourite", "Please try again.");
-                  }
-                }}
-                style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
-              >
-                <Ionicons
-                  name={favourites.includes(modelFavouriteKey(option)) ? "star" : "star-outline"}
-                  size={22}
-                  color={colors.accent}
-                />
-              </Pressable>
-            </View>
-          ))}
-        </ScrollView>
+        <FlatList
+          data={filtered}
+          keyExtractor={modelFavouriteKey}
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+          style={{ maxHeight }}
+          renderItem={({ item: option }) => {
+            const key = modelFavouriteKey(option);
+            const isFavourite = favouriteSet.has(key);
+            const isSelected = sameModel(selected, option);
+            return (
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                <Pressable
+                  accessibilityRole="radio"
+                  accessibilityState={{
+                    checked: isSelected,
+                    disabled: option.disabled,
+                  }}
+                  disabled={option.disabled}
+                  onPress={() => onSelect(option)}
+                  style={{
+                    flex: 1,
+                    minHeight: 56,
+                    paddingVertical: 8,
+                    borderBottomWidth: 1,
+                    borderColor: colors.border,
+                  }}
+                >
+                  <Text style={{ color: colors.text }}>
+                    {isSelected ? "✓ " : ""}
+                    {option.model}
+                  </Text>
+                  <Text style={ui.muted}>
+                    {option.providerName}
+                    {option.provider ? ` · ${option.provider}` : ""}
+                    {option.reason ? ` · ${option.reason}` : ""}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${isFavourite ? "Remove" : "Add"} ${option.model} ${isFavourite ? "from" : "to"} favourites`}
+                  accessibilityState={{ selected: isFavourite }}
+                  onPress={() => {
+                    try {
+                      toggleModelFavourite(option);
+                    } catch {
+                      Alert.alert("Could not save favourite", "Please try again.");
+                    }
+                  }}
+                  style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
+                >
+                  <Ionicons
+                    name={isFavourite ? "star" : "star-outline"}
+                    size={22}
+                    color={colors.accent}
+                  />
+                </Pressable>
+              </View>
+            );
+          }}
+        />
       )}
     </View>
   );

@@ -125,12 +125,17 @@ function switchOrigin(next: string) {
       /* Cache failure must not affect chat. */
     });
 }
-function save(session: string, tasks: TaskProjection[], terminal = false) {
+function save(
+  session: string,
+  tasks: TaskProjection[],
+  terminal = false,
+  invalidateRefresh = true,
+) {
   if (!origin || !session || session.length > 512) return;
   delete sessions[session];
   sessions[session] = tasks.slice(-50);
   for (const key of Object.keys(sessions).slice(0, -20)) delete sessions[key];
-  refreshes.delete(session);
+  if (invalidateRefresh) refreshes.delete(session);
   if (!db) {
     emit();
     return;
@@ -169,7 +174,13 @@ appManager.subscribeVoiceEvents((event) => {
   if (!origin) return;
   const previous = sessions[event.session_id] ?? empty;
   const next = projectTaskEvent(previous, event.type, event.payload);
-  if (next !== previous) save(event.session_id, next, event.type === "subagent.complete");
+  if (next !== previous)
+    save(
+      event.session_id,
+      next,
+      event.type === "subagent.complete",
+      event.type !== "subagent.progress",
+    );
 });
 export const taskStore = {
   subscribe: (fn: () => void) => {

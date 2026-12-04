@@ -178,7 +178,7 @@ export class CanonicalClient {
       heartbeatIntervalMs: options.heartbeatIntervalMs,
       heartbeatDeadlineMs: options.heartbeatDeadlineMs,
       heartbeatLiveness: "any-inbound",
-      onHeartbeatFailure: () => this.socket?.close(),
+      onHeartbeatFailure: () => this.retireSocket(),
       onEvent: (event) => this.handleEvent(event),
     });
     this.channel.onRequest((request) => this.handleServerRequest(request));
@@ -365,7 +365,8 @@ export class CanonicalClient {
       )
         throw new Error("Invalid runtime description");
       this.descriptor = description;
-      for (const session of this.sessions.values()) await this.recoverSession(session, generation);
+      for (const session of [...this.sessions.values()])
+        await this.recoverSession(session, generation);
       if (!this.desired || generation !== this.generation || this.socket !== socket)
         throw new Error("Connection cancelled");
       this.openedAt = Date.now();
@@ -492,7 +493,40 @@ export class CanonicalClient {
       params.client = this.opts.clientIdentity ?? { name: "hermes-mobile", version: "0.1.0" };
     for (const key of Object.keys(params))
       if (!contract.parameters.includes(key)) throw new Error(`Unsupported create option: ${key}`);
-    return this.request<Snapshot>("session.create", params);
+    const socketGeneration = this.generation;
+    const snapshot = await this.request<Snapshot>("session.create", params);
+    if (
+      this.generation === socketGeneration &&
+      this.state === "ready" &&
+      snapshot &&
+      typeof snapshot.session_id === "string" &&
+      snapshot.session_id &&
+      typeof snapshot.subscription_id === "string" &&
+      typeof snapshot.replay_epoch === "string" &&
+      numeric(snapshot.last_sequence) &&
+      numeric(snapshot.revision) &&
+      numeric(snapshot.execution_generation) &&
+      !this.sessions.has(snapshot.session_id)
+    ) {
+      const session: SessionState = {
+        id: snapshot.session_id,
+        cursor: 0,
+        replayEpoch: null,
+        revision: 0,
+        generation: 0,
+        hold: [],
+        cancelled: false,
+        allowMissingPrefix: false,
+        segments: new Map(),
+        completedTurns: new Set(),
+      };
+      this.sessions.set(snapshot.session_id, session);
+      this.applySnapshot(session, snapshot, "resume");
+      this.routeUnboundEvents();
+      this.flushHold(session);
+      session.cursor = Math.max(session.cursor, snapshot.last_sequence);
+    }
+    return snapshot;
   }
 
   async openSession(id: string): Promise<Snapshot> {
@@ -504,7 +538,13 @@ export class CanonicalClient {
     while (this.detachments.size) await Promise.allSettled([...this.detachments]);
     if (this.state !== "ready") await this.waitForReady();
     id = this.aliases.get(id) ?? id;
-    const existing = this.sessions.get(id);
+    let existing = this.sessions.get(id);
+    if (existing?.rebuilding) {
+      await existing.rebuilding;
+      if (this.state !== "ready") await this.waitForReady();
+      id = this.aliases.get(id) ?? id;
+      existing = this.sessions.get(id);
+    }
     if (existing?.opening) return existing.opening;
     if (existing?.snapshot && !existing.rebuilding) return existing.snapshot;
     const session: SessionState = existing ?? {
@@ -937,11 +977,14 @@ export class CanonicalClient {
     if (input.type === "session.replay_gap") {
       this.opts.onEvent?.(input);
       if (!session.rebuilding && this.socket) {
+        const generation = this.generation;
         session.hold = [];
         const rebuilding = this.rebuild(session);
         session.rebuilding = rebuilding;
         void rebuilding
-          .catch(() => this.socket?.close())
+          .catch(() => {
+            if (generation === this.generation) this.retireSocket();
+          })
           .finally(() => {
             if (session.rebuilding === rebuilding) session.rebuilding = undefined;
           });

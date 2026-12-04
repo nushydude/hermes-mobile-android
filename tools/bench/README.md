@@ -7,8 +7,9 @@ npm run bench
 These benchmarks drive the real `AppManager` (`app/src/state/index.ts`) through fake native and
 gateway adapters, the same way `app/src/state/manager.test.ts` does, and print counts and sizes.
 They exist so performance changes can show before and after numbers. They measure work the
-JavaScript code asks for, not time: no frame times, no SQLite speed, no phone. They are not part of
-`npm run test:host` or CI and have no thresholds.
+JavaScript code asks for. Use the [phone performance capture](../../docs/verification.md#performance-capture)
+for frame times and measured latency. The host CI matrix and `npm run test:offline` run the benchmark
+as a separate step from `npm run test:host`. It reports counts without numeric thresholds.
 
 The output is deterministic. Timers are faked, IDs are counter-based UUIDs of real length, and
 nothing reads the clock. Two runs must print the same table; if they do not, that is a bug here.

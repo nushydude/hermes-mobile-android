@@ -1,7 +1,8 @@
 # Warm forest v1 — approved 16 November 2026
 
-Owner: “Yes, this looks good. Let's build it.” Execution authorized; implementation not started
-when this reference was saved. PLAN.md remains the project source of truth.
+Owner: “Yes, this looks good. Let's build it.” This design records the approved visual direction
+before implementation. See [ADR 0007](../../adr/0007-warm-forest-presentation.md) and the
+[architecture guide](../../architecture.md) for subsequent changes.
 
 Approved visual references: [Home and Chat](home-chat.png), [Needs you](needs-you.png),
 [self-contained editable preview](preview.html) (`?state=attention` shows the request variant).

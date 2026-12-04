@@ -3,6 +3,11 @@ import type { AppState, ChatState } from "../types";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { emptyChat } from "./reducer";
 
+export const PROVISIONAL_SESSION_PREFIX = "creating:";
+export function isProvisionalSessionId(id: string | null | undefined): boolean {
+  return typeof id === "string" && id.startsWith(PROVISIONAL_SESSION_PREFIX);
+}
+
 const image = {
   uri: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='%239c87ca'/%3E%3C/svg%3E",
   path: "demo-image.png",
@@ -223,6 +228,11 @@ export const appManager = {
     return submission;
   },
   createSession: unavailable,
+  beginCreateSession: () => {
+    throw new Error("Gateway actions are unavailable in the web fixture.");
+  },
+  retryCreateSession: unavailable,
+  resolvePendingCreate: async (id: string) => id,
   command: unavailable,
   stop: unavailable,
   setConversationMode: unavailable,

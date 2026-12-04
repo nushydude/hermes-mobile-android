@@ -16,8 +16,9 @@ later authorized opt-in hands-free operation.
 
 In an existing chat, capture foreground audio, use the gateway's transcription route, submit the
 result through the ordinary durable text outbox, then speak only the matching completed reply through
-the gateway speech route. Retain Review first, editable transcript and explicit Send. Hands-free adds
-local room calibration and speech/pause detection, an explicit Finish speaking fallback, and re-arms
+the gateway speech route. The original voice sheet offered Review first with an editable transcript
+and explicit Send. The later full-screen entry starts hands-free after permission and readiness
+checks. Hands-free uses local room calibration and speech/pause detection and re-arms
 only after the matching reply finishes speaking naturally and a cooldown. Errors, missing metering,
 requests, backgrounding and connection gaps stop or pause the loop.
 
@@ -42,6 +43,8 @@ reliability require owner testing.
 ## Evidence
 
 The successful Tailscale audio and same-session smoke, as well as the first synthetic recognition
-failure, are recorded in [PROTOCOL_CONTRACT.md](../../PROTOCOL_CONTRACT.md). Design and safety
-constraints are in [the hands-free design](../designs/handsfree-v1/DESIGN.md). PC-side timings are
-not phone latency guarantees.
+failure, are recorded in [PROTOCOL_CONTRACT.md](../../PROTOCOL_CONTRACT.md). The
+[original hands-free design](../designs/handsfree-v1/DESIGN.md) preceded the
+[full-screen design](../designs/handsfree-v2/DESIGN.md). See
+[ADR 0012](0012-shared-conversation-controls-and-observed-tasks.md) for speech ownership and
+[verification](../verification.md) for device acceptance.

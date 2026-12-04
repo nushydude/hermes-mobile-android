@@ -1,6 +1,10 @@
 # Conversation reliability acceptance
 
-This is an owner phone acceptance checklist for the forthcoming preview, not evidence that these device flows passed. Host regression tests exercise scoped ownership, persistence, exact reply correlation and task-state transitions using fake adapters.
+This is the owner phone acceptance checklist for the [0.3.2 preview](../releases/0.3.2.md).
+Host regression tests exercise scoped ownership, persistence, exact reply correlation and task-state
+transitions using fake adapters. See [verification](../verification.md) and the
+[full-screen voice acceptance criteria](2026-11-18-fullscreen-handsfree.md#acceptance-and-verification)
+for later interface and device checks.
 
 | Journey | Expected result |
 | --- | --- |

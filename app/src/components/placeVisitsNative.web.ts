@@ -5,6 +5,7 @@ import type {
 } from "./placeVisitsNative";
 export type {
   PlaceKind,
+  PlaceVisitSetting,
   PlaceVisitsNativeModule,
   PlaceVisitsStatus,
   AutomaticReadingsStatus,

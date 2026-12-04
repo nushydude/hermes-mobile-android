@@ -1183,3 +1183,37 @@ describe("server requests", () => {
     client.close();
   });
 });
+
+describe("session.create snapshot adoption", () => {
+  it("adopts a complete snapshot from session.create without sending a duplicate session.resume", async () => {
+    const server = new FakeServer();
+    server.custom = (socket, frame) => {
+      if (frame.method === "session.create") {
+        socket.frame({
+          id: frame.id,
+          result: {
+            ...snapshot("created-1"),
+            subscription_id: "sub-created-1",
+            info: { desktop_protocol: "hermes-gateway-v1", model: "gpt-5" },
+          },
+        });
+        return true;
+      }
+      return false;
+    };
+    const snapshots: Array<{ id: string; reason: string }> = [];
+    const client = make(server, {
+      onSnapshot: (id, _snap, reason) => snapshots.push({ id, reason }),
+    });
+    await client.connect();
+    const created = await client.createSession({});
+    expect(created.session_id).toBe("created-1");
+    expect(snapshots).toEqual([{ id: "created-1", reason: "resume" }]);
+    expect(client.getSession("created-1")?.subscription_id).toBe("sub-created-1");
+
+    const opened = await client.openSession("created-1");
+    expect(opened.session_id).toBe("created-1");
+    expect(server.calls.filter((c) => c.method === "session.resume")).toHaveLength(0);
+    client.close();
+  });
+});

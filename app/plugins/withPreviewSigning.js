@@ -10,9 +10,9 @@ def hermesPreviewKeystore = System.getenv("HERMES_PREVIEW_KEYSTORE")
 if (hermesPreviewKeystore) {
     android.signingConfigs.create("hermesPreview") {
         storeFile file(hermesPreviewKeystore)
-        storePassword "android"
-        keyAlias "androiddebugkey"
-        keyPassword "android"
+        storePassword System.getenv("HERMES_PREVIEW_STORE_PASSWORD") ?: "android"
+        keyAlias System.getenv("HERMES_PREVIEW_KEY_ALIAS") ?: "androiddebugkey"
+        keyPassword System.getenv("HERMES_PREVIEW_KEY_PASSWORD") ?: "android"
     }
     android.buildTypes.release.signingConfig = android.signingConfigs.hermesPreview
 }

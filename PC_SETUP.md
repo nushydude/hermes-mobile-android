@@ -1,18 +1,18 @@
 # PC setup and operations
 
-This guide describes the intended Windows and Android setup. Replace example addresses with your own values. Historical setup observations are in the [journal](docs/history/PC_SETUP_HISTORY.md); they do not establish your configuration or current service health.
+This guide covers a Windows Hermes gateway and an Android phone. Replace the example origin with your own. For the original deployment and installation history, see the [setup journal](docs/history/PC_SETUP_HISTORY.md).
 
 ## Gateway and network
 
-A compatible Hermes gateway must expose its authenticated Webapp listener over HTTPS/WSS, for example through Tailscale Serve. `https://desktop.example-tailnet.ts.net:9120` is a placeholder. Configure the gateway's public URL to match your actual endpoint, keep its backend listener on loopback, and use a strong dashboard session token. Verify authentication and session authority against your gateway version. The [plan](PLAN.md) and [protocol observations](PROTOCOL_CONTRACT.md) give the original deployment context.
+A compatible Hermes gateway needs an authenticated Webapp API listener, canonical session authority, and an HTTPS origin that supports WebSocket upgrades. On a tailnet, keep the backend listener on loopback and use Tailscale Serve for access from the phone. Set Hermes `webapp.public_url` to the actual Serve origin and configure a strong dashboard session token. For protocol compatibility checks, see [verification](docs/verification.md#explicit-live-gateway-checks).
 
-Back up configuration before changes; preserve existing Serve mappings and services. Restarting the gateway interrupts active work, so arrange an appropriate maintenance window. Keep the PC awake and Tailscale connected on both devices. Do not enable public Funnel merely for this app.
+Back up configuration before changes and preserve existing Serve mappings and services. Restarting the gateway interrupts active work, so arrange a maintenance window. Keep the PC awake and Tailscale connected on both devices. Keep the endpoint private to the tailnet.
 
 ## Provision the phone
 
-**First open Tailscale on the phone and confirm it is connected.** Check this again after a phone restart. Keep the PC awake and connected to Tailscale too. Hermes Mobile cannot reach the tailnet gateway while the phone's Tailscale connection is off.
+**Open Tailscale on the phone and confirm it is connected.** Check this again after a phone restart. On first launch Hermes Mobile opens connection setup. To open it again later, go to **Settings → Connection → Connection setup**.
 
-On this Windows installation, `npm run setup:qr` can read the existing Hermes `webapp.public_url` using its installed Python environment. It opens a private desktop window, with no credential in the command output. `pwsh -NoProfile -File tools/show-setup-qr.ps1 -CheckOnly` checks configuration without displaying a QR. An explicitly supplied HTTPS origin takes precedence; for another installation set it in PowerShell:
+From this repository on the PC, run `npm run setup:qr` to show a QR in a private desktop window. The launcher uses `HERMES_MOBILE_GATEWAY_URL` when set. Otherwise it tries to read `webapp.public_url` from the configured Hermes home using the Hermes checkout's Windows Python environment. Set the origin explicitly if that environment is unavailable.
 
 ```powershell
 $env:HERMES_MOBILE_GATEWAY_URL = 'https://desktop.example-tailnet.ts.net:9120' # replace this
@@ -21,16 +21,26 @@ $env:HERMES_HOME = 'C:\path\to\hermes-home'
 npm run setup:qr
 ```
 
-The setup QR contains the reusable gateway deployment token from the configured Hermes home. A copy remains usable until the token is rotated or revoked. Display the QR only to the intended phone and keep it out of screenshots, logs and commits. On the phone choose **Scan setup QR code**. Android SecureStore holds the credential. Ordinary SQLite history, drafts and outbox use app-private storage without app-level encryption. See the tool help or source before provisioning or verifying a gateway.
+The QR tool reads one literal `HERMES_DASHBOARD_SESSION_TOKEN` assignment from the Hermes home's `.env`. Its default home is `%LOCALAPPDATA%\hermes`, or `~/.hermes` when `LOCALAPPDATA` is unset. Run `pwsh -NoProfile -File tools/show-setup-qr.ps1 -CheckOnly` to check the local origin and token configuration without displaying a QR or contacting the gateway.
 
-## Rotate and maintain
+On the phone choose **Scan setup QR code** and allow camera access. You can also enter the HTTPS origin and gateway token manually, then tap **Test connection**. Use an origin with no path beyond the root, user info, query or fragment. The app verifies bearer authentication and the canonical WebSocket connection before saving the origin and token in Android SecureStore.
 
-Replace the dashboard token with a fresh cryptographically random value in the gateway's private environment without printing it, then restart in an agreed maintenance window. Verify the new token and rejection of the old one, and reprovision the phone. Preserve other environment entries and do not commit token-bearing backups. Configuration, startup method and rollback depend on your own deployment; record and restore only settings you changed.
+The setup QR contains the reusable deployment token. The window clears when you press Enter or after two minutes. A copy remains usable until the token is rotated or revoked. Display it only to the intended phone and keep it out of screenshots, logs and commits. Home Dashboard uses a separate enrollment under **Settings → Place visits**. See [Place Visits](docs/adr/0013-private-place-visits.md).
 
-Build and install guidance is in [development](docs/development.md), including the debug signing limitation. An APK built with a different signing key cannot update an existing installation in place. Avoid clearing app data to force an update: drafts and provisioning can be lost. For notifications, including optional ntfy configuration and limits, see [NOTIFICATIONS.md](NOTIFICATIONS.md).
+## Troubleshoot a connection
 
-If connection fails, first open **Tailscale on the phone** and confirm **Connected**. Then check Tailscale on the PC, that the PC is awake, and the gateway/HTTPS endpoint. Do this before re-pairing or clearing anything. The setup form starts blank even when credentials are stored, so blank fields do not establish settings loss. A persistent connection error is shown after the startup grace period. Preserve uncertain outbox entries rather than submitting a duplicate. Voice waits for a completed reply; a waiting timer does not predict model completion time.
+1. Check **Tailscale → Connected** on the phone, then check that the PC is awake and connected to the same tailnet.
+2. Confirm the gateway is running and its HTTPS Serve mapping reaches the authenticated listener. Use **Settings → Connection** to see the app's connection state. The app allows a short startup grace period before showing a persistent error.
+3. If the app reports that the token was rejected, check the current deployment token and pair again. The setup form starts blank even when credentials are saved.
+
+Preserve uncertain outbox entries while troubleshooting. Review the existing delivery state before sending again.
+
+## Rotate a token or change gateways
+
+Replace the dashboard token with a fresh cryptographically random value in the gateway's private environment. Preserve other environment entries and restart in an agreed maintenance window. Verify that the new token works and the old token is rejected, then reprovision the phone. Keep credential-bearing backups private. Startup and rollback depend on your deployment. Record and restore only settings you changed.
+
+Updating the token for the same origin keeps that origin's local data. To switch to a different origin, first resolve drafts and pending work. The app keeps its chat cache scoped to each origin. Use the original application ID and signing key when updating the APK in place to preserve provisioning and drafts. See [signing and update identity](docs/development.md#signing-and-update-identity) and [notification setup](NOTIFICATIONS.md).
 
 ## Ask Hermes Desktop for pairing
 
-The local `hermes-mobile-pairing` skill lets the owner ask **“Show my Hermes Mobile pairing QR.”** Its source is [SKILL.md](tools/hermes-skills/hermes-mobile-pairing/SKILL.md); the installed copy belongs in the default Hermes home's `skills/hermes-mobile-pairing/` directory. A new desktop conversation can discover it without changing gateway/profile settings or restarting the gateway. The QR appears only in a local window and clears after two minutes. It is never a chat attachment.
+Install the [pairing skill](tools/hermes-skills/hermes-mobile-pairing/SKILL.md) as `skills/hermes-mobile-pairing/SKILL.md` under the Hermes home. Check that its launcher path matches your checkout. In a new Hermes Desktop conversation, ask **“Show my Hermes Mobile pairing QR.”** The skill opens the same private desktop window.

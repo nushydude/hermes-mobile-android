@@ -1,7 +1,7 @@
 // Run only in a separate visible local terminal. Never redirect/capture the QR.
 import { ntfyOrigin, subscriptionUrl } from '../config.mjs';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import qr from 'qrcode-terminal';
 
 if (!process.stdout.isTTY || !process.stdin.isTTY) {
@@ -10,7 +10,7 @@ if (!process.stdout.isTTY || !process.stdin.isTTY) {
 } else {
   try {
     const origin = ntfyOrigin();
-    const file = resolve('.artifacts/notifications/phone-subscription.json');
+    const file = fileURLToPath(new URL('../../.artifacts/notifications/phone-subscription.json', import.meta.url));
     const settings = JSON.parse(readFileSync(file, 'utf8'));
     const url = subscriptionUrl(settings.subscription_url, origin);
     console.clear();

@@ -77,11 +77,22 @@ export function TypedReplyAudio({
   leaseRef: RefObject<SpeechLease | null>;
   fallbackFocus: RefObject<ButtonRef | null>;
 }) {
-  const { phase, part } = useSyncExternalStore(
+  const snapshot = useSyncExternalStore(
     playback.subscribe,
-    playback.getState,
-    playback.getState,
+    () => {
+      const s = playback.getState();
+      return `${s.phase}:${s.part}`;
+    },
+    () => {
+      const s = playback.getState();
+      return `${s.phase}:${s.part}`;
+    },
   );
+  const [phase, partStr] = snapshot.split(":") as [
+    ReturnType<VoicePlayback["getState"]>["phase"],
+    string,
+  ];
+  const part = Number(partStr);
   const lease = leaseRef.current;
   if (!lease?.owns() || phase === "idle" || phase === "error") return null;
 

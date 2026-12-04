@@ -15,7 +15,8 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
   const [busy, setBusy] = useState(false);
   async function configure(url: string, secret: string) {
     if (busyRef.current) return;
-    if (!url.startsWith("https://") || !secret) {
+    const trimmed = url.trim();
+    if (!trimmed.startsWith("https://") || !secret) {
       Alert.alert(
         "Check connection details",
         "Enter an HTTPS address and a token, or scan the setup QR code.",
@@ -25,7 +26,7 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
     busyRef.current = true;
     setBusy(true);
     try {
-      await appManager.configure({ baseUrl: url.trim(), token: secret });
+      await appManager.configure({ baseUrl: trimmed, token: secret });
       setToken("");
       onDone?.();
     } catch (e) {

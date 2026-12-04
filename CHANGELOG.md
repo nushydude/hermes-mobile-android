@@ -1,31 +1,44 @@
 # Changelog
 
-User-facing history updated 30 November 2026. Version numbers identify the app, not the root
-npm workspace. Artifact identity and acceptance are in [release records](docs/releases/README.md).
+Version numbers identify the Android app. Artifact identity and acceptance are in the
+[release records](docs/releases/README.md).
 
-## 0.3.15 (22) - local preview
+## Unreleased
+
+- Combine the installed 0.3.16 source with the 0.3.15 session recovery fix, which the 0.3.16 build did not include.
+
+## 0.3.16 (23) - 2 December 2026 local preview, installed
+
+Built from uncommitted work and recorded afterwards. These notes were reconstructed from the source. See the [release record](docs/releases/0.3.16.md).
+
+- Start new chats optimistically while the gateway creates the session.
+- Report provider authentication and unavailable models in the model picker.
+- Reduce memory use for transcripts and image uploads, and speed up activity and share-quota bookkeeping.
+- Allow Preview signing credentials to come from environment variables.
+
+## 0.3.15 (22) - 1 December 2026 local preview, not installed
 
 - Keep healthy chats connected and deliver their queued work when the gateway confirms a recent chat is unavailable. Retain the unavailable chat’s saved work for local recovery.
 
 ## 0.3.14 (21) - 30 November 2026 local preview
 
-- Preserve the generated Android project during ordinary builds and verify the expected Preview signing certificate before replacing the prior APK.
+- Guard Android prebuild and verify the expected Preview signing certificate before replacing the previous APK.
 
 ## 0.3.13 (20) - 30 November 2026 local preview
 
-- Show Load earlier only when the gateway confirms there is older history.
+- Show **Load earlier** only when the gateway confirms there is older history.
 - Keep the current messages in place when older history loads on Android.
 
 ## 0.3.12 (19) - 30 November 2026 local preview
 
 - Place compact typed-reply playback controls above the composer.
-- Return TalkBack focus to Add image when Stop reply audio is activated.
+- Return TalkBack focus to **Add image** when **Stop reply audio** is activated.
 
-## 0.3.11 (18) - 30 November 2026 preview
+## 0.3.11 (18) - 30 November 2026 public preview
 
-- Carry forward Desktop chat history repair, pin updates, and New Chat model catalogue caching from the installed preview.
-- Render sent images when the gateway includes the image bytes in history.
-- Show Image unavailable for legacy attachments without exposing host paths in chat or Copy. Existing legacy screenshots still require gateway support.
+- Carry forward Desktop chat history repair, pin updates and New Chat model catalogue caching.
+- Render supported sent images when the gateway includes image bytes in the transcript.
+- Show **Image unavailable** for recognized legacy attachments without exposing their staging paths in chat or copied text.
 
 ## 0.3.10 (17) - 29 November 2026 preview
 

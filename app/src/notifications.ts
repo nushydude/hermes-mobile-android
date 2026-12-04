@@ -20,10 +20,30 @@ import { getMonitorMode, subscribeMonitorMode } from "./preferences";
 import { notificationText, notificationLiteral } from "./notificationText";
 import { monitorStatus } from "./components/monitorStatus";
 
-const db = SQLite.openDatabaseSync("hermes-notifications.db");
-db.execSync(
-  "CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY NOT NULL, created INTEGER NOT NULL)",
-);
+let db: SQLite.SQLiteDatabase | null = null;
+const seenFallback = new Set<string>();
+function getDb(): SQLite.SQLiteDatabase | null {
+  if (db) return db;
+  try {
+    const opened = SQLite.openDatabaseSync("hermes-notifications.db");
+    opened.execSync(
+      "CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY NOT NULL, created INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS seen_created ON seen(created);",
+    );
+    db = opened;
+  } catch {
+    return null;
+  }
+  return db;
+}
+function hasSeen(key: string): boolean {
+  const database = getDb();
+  if (!database) return seenFallback.has(key);
+  try {
+    return Boolean(database.getFirstSync("SELECT key FROM seen WHERE key = ?", key));
+  } catch {
+    return seenFallback.has(key);
+  }
+}
 const channel = "hermes-events";
 const serviceChannel = "hermes-monitor";
 const idFor = (origin: string, session: string, prompt: string) =>
@@ -53,12 +73,19 @@ export function getMonitorStatus() {
   });
 }
 export function subscribeMonitorStatus(listener: () => void) {
-  monitorListeners.add(listener);
-  const unstate = appManager.subscribe(listener),
-    unmode = subscribeMonitorMode(listener),
-    appState = AppState.addEventListener("change", listener);
+  let previous = getMonitorStatus();
+  const notify = () => {
+    const next = getMonitorStatus();
+    if (next === previous) return;
+    previous = next;
+    listener();
+  };
+  monitorListeners.add(notify);
+  const unstate = appManager.subscribe(notify),
+    unmode = subscribeMonitorMode(notify),
+    appState = AppState.addEventListener("change", notify);
   return () => {
-    monitorListeners.delete(listener);
+    monitorListeners.delete(notify);
     unstate();
     unmode();
     appState.remove();
@@ -91,13 +118,27 @@ function visibleSession(session: string) {
   return AppState.currentState === "active" && appManager.getState().activeSessionId === session;
 }
 function remember(key: string) {
-  db.runSync("INSERT OR IGNORE INTO seen (key, created) VALUES (?, ?)", key, Date.now());
-  db.runSync("DELETE FROM seen WHERE created < ?", Date.now() - 30 * 86400000);
-  db.runSync(
-    "DELETE FROM seen WHERE rowid IN (SELECT rowid FROM seen ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET 4096)",
-  );
+  const database = getDb();
+  if (!database) {
+    seenFallback.add(key);
+    if (seenFallback.size > 512) {
+      const first = seenFallback.values().next().value;
+      if (first !== undefined) seenFallback.delete(first);
+    }
+    return;
+  }
+  try {
+    database.runSync("INSERT OR IGNORE INTO seen (key, created) VALUES (?, ?)", key, Date.now());
+    database.runSync("DELETE FROM seen WHERE created < ?", Date.now() - 30 * 86400000);
+    database.runSync(
+      "DELETE FROM seen WHERE rowid IN (SELECT rowid FROM seen ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET 4096)",
+    );
+  } catch {
+    seenFallback.add(key);
+  }
 }
 function stopService() {
+  if (!started && !starting && !idle) return;
   if (idle) clearTimeout(idle);
   idle = null;
   emitMonitorStatus();
@@ -116,8 +157,9 @@ function stopService() {
     .catch(() => {});
 }
 function reconcileService() {
-  const mode = getMonitorMode(),
-    state = appManager.getState();
+  const mode = getMonitorMode();
+  if (mode === "off") return stopService();
+  const state = appManager.getState();
   const busy = Object.values(state.chats).some((c) => c.running || c.prompts.length > 0);
   if (started && state.connection !== lastStatus) {
     lastStatus = state.connection;
@@ -145,7 +187,6 @@ function reconcileService() {
         lastStatus = "";
       });
   }
-  if (mode === "off") return stopService();
   if (mode === "whileturnruns" && !busy) {
     if (started && !idle) {
       idle = setTimeout(stopService, 3 * 60 * 1000);
@@ -324,7 +365,7 @@ async function notifyEventNow(origin: string, event: any) {
         ? JSON.stringify([origin, session, p.prompt_id, event.execution_generation, event.type])
         : eventKey(origin, event);
   if (!key) return;
-  if (db.getFirstSync("SELECT key FROM seen WHERE key = ?", key)) return;
+  if (hasSeen(key)) return;
   if (visibleSession(session)) {
     remember(key);
     return;

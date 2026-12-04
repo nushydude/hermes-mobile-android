@@ -16,7 +16,8 @@ belong to other workflows and must be preserved.
 Use HTTPS/WSS through the dedicated Tailscale Serve endpoint and the gateway's own loopback listener.
 Authenticate REST requests with the deployment session token and mint a fresh short-lived WebSocket
 ticket for each canonical connection. Provision the token to the phone through a locally displayed
-QR and store the credential pair with Expo SecureStore. Android cleartext traffic is disabled.
+QR or by entering it in Setup. Verify the HTTPS origin and canonical connection before storing
+the versioned origin/token pair with Expo SecureStore. Android cleartext traffic is disabled.
 Never print, log or commit the token, read `auth.json`, or enable Tailscale Funnel.
 
 ## Alternatives

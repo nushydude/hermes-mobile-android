@@ -16,6 +16,8 @@ import com.google.android.gms.location.GeofencingEvent
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.tasks.Task
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Mutex
@@ -139,6 +141,8 @@ class PlaceVisitReceiver : BroadcastReceiver() {
           }
         }
         PlaceVisitSync.schedule(context)
+      } catch (_: Exception) {
+        // Never crash the process from a background BroadcastReceiver thread.
       } finally { pending.finish() }
     }.start()
   }
@@ -153,10 +157,21 @@ class PlaceVisitBootReceiver : BroadcastReceiver() {
         val store = PlaceVisitStore(context)
         val generation = store.places().first
         store.interrupted(generation)
-        try { kotlinx.coroutines.runBlocking { withTimeout(7_000) { PlaceVisitCapture.reconcile(context) } } } catch (_: Exception) { /* Retry on next foreground. */ }
-        PlaceVisitSync.schedule(context)
-        try { kotlinx.coroutines.runBlocking { withTimeout(7_000) { AutomaticReadingCapture.reconcile(context) } } } catch (_: Exception) { }
+        // Run both reconciliations concurrently within a single <8s budget to stay inside Android's 10s goAsync() limit.
+        try {
+          kotlinx.coroutines.runBlocking {
+            withTimeout(7_000) {
+              coroutineScope {
+                launch { runCatching { PlaceVisitCapture.reconcile(context) } }
+                launch { runCatching { AutomaticReadingCapture.reconcile(context) } }
+              }
+            }
+          }
+        } catch (_: Exception) { /* Retry on next foreground. */ }
+        runCatching { PlaceVisitSync.schedule(context) }
         runCatching { AutomaticReadingSync.schedule(context) }
+      } catch (_: Exception) {
+        // Never crash the process from a background BroadcastReceiver thread.
       } finally { pending.finish() }
     }.start()
   }

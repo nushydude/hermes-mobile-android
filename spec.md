@@ -1,4 +1,10 @@
-> SUPERSEDED: historical draft only. Follow [PLAN.md](PLAN.md), [the verified protocol](PROTOCOL_CONTRACT.md) and [accepted ADRs](docs/adr/README.md). Its ticket bridge, cleartext and platform/protocol assumptions must not guide implementation.
+# Superseded mobile client proposal
+
+The original draft below preserves the discussion before the Android and TLS decisions.
+For setup, use the [PC runbook](PC_SETUP.md). For implementation, use the
+[architecture guide](docs/architecture.md), [protocol notes](PROTOCOL_CONTRACT.md) and
+[accepted ADRs](docs/adr/README.md). The [original execution plan](PLAN.md) records how the
+approved scope developed.
 
 \# Task: Build React Native (Expo) Mobile Client for Hermes Agent (Gateway WebSocket)
 
