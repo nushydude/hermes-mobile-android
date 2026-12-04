@@ -1,6 +1,12 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { AppState, ChatState } from "../types";
+import type { CompletionEvent } from "../components/voiceCorrelation";
 import { emptyChat } from "./reducer";
+
+export const PROVISIONAL_SESSION_PREFIX = "creating:";
+export function isProvisionalSessionId(id: string | null | undefined): boolean {
+  return typeof id === "string" && id.startsWith(PROVISIONAL_SESSION_PREFIX);
+}
 
 const image = {
   uri: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='%239c87ca'/%3E%3C/svg%3E",
@@ -59,7 +65,8 @@ let state: AppState = {
   outbox: [],
   queuedEdits: [],
 };
-if (new URLSearchParams(globalThis.location?.search ?? "").get("scenario") === "recovery") {
+const scenario = new URLSearchParams(globalThis.location?.search ?? "").get("scenario");
+if (scenario === "recovery") {
   state = {
     ...state,
     drafts: { ...state.drafts, "local-text": "A saved local draft" },
@@ -80,7 +87,20 @@ if (new URLSearchParams(globalThis.location?.search ?? "").get("scenario") === "
     },
   };
 }
+if (scenario === "transcript-history") {
+  state = {
+    ...state,
+    chats: {
+      ...state.chats,
+      design: { ...state.chats.design, cursor: "older" },
+      travel: { ...state.chats.travel, partialUnavailable: true },
+    },
+  };
+}
 const listeners = new Set<() => void>();
+const voiceListeners = new Set<(event: CompletionEvent) => void>();
+const typedAudioFixture = scenario === "typed-audio";
+let nextSubmission = 0;
 let revision = 0;
 const draftVersions = new Map<string, number>();
 const update = (next: Partial<AppState>) => {
@@ -96,7 +116,10 @@ export const appManager = {
     listeners.add(listener);
     return () => listeners.delete(listener);
   },
-  subscribeVoiceEvents: () => () => {},
+  subscribeVoiceEvents: (listener: (event: CompletionEvent) => void) => {
+    voiceListeners.add(listener);
+    return () => voiceListeners.delete(listener);
+  },
   getEndpointEpoch: () => 0,
   getNavigationRevision: () => revision,
   getConfiguredOrigin: () => "https://preview.invalid",
@@ -187,8 +210,29 @@ export const appManager = {
   loadNewChatModelCatalogue: unavailable,
   request: unavailable,
   mutate: unavailable,
-  send: unavailable,
+  send: async (id: string, text: string, _attachments?: { path: string; mime: string }[]) => {
+    if (!typedAudioFixture) return unavailable();
+    const submission = `fixture-${++nextSubmission}`;
+    appManager.setDraft(id, "");
+    for (const listener of voiceListeners) {
+      listener({
+        type: "message.complete",
+        session_id: id,
+        payload: {
+          status: "complete",
+          text: `Synthetic reply to ${text}.`,
+          persisted_turn: { submission_id: submission },
+        },
+      });
+    }
+    return submission;
+  },
   createSession: unavailable,
+  beginCreateSession: () => {
+    throw new Error("Gateway actions are unavailable in the web fixture.");
+  },
+  retryCreateSession: unavailable,
+  resolvePendingCreate: async (id: string) => id,
   command: unavailable,
   stop: unavailable,
   setConversationMode: unavailable,
@@ -200,7 +244,21 @@ export const appManager = {
   discardOutbox: unavailable,
   discardQueuedEdit: unavailable,
   findByTitle: unavailable,
-  loadEarlier: unavailable,
+  loadEarlier: async (id: string) => {
+    if (scenario !== "transcript-history") return unavailable();
+    const chat = state.chats[id];
+    if (id !== "design" || chat.cursor !== "older") return;
+    update({
+      chats: {
+        ...state.chats,
+        [id]: {
+          ...chat,
+          cursor: null,
+          messages: [{ role: "user", text: "The original brief.", row_id: 0 }, ...chat.messages],
+        },
+      },
+    });
+  },
   readImage: unavailable,
   replaceQueued: unavailable,
   retryOutbox: unavailable,

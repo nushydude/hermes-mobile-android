@@ -14,6 +14,7 @@ $localJava = Join-Path $workspaceRoot '.toolchain/java'
 $localSdk = Join-Path $workspaceRoot '.toolchain/android-sdk'
 
 $previousExpoOffline = $env:EXPO_OFFLINE
+$previousPreviewKeystore = $env:HERMES_PREVIEW_KEYSTORE
 $checksPassed = $false
 if ($Offline) { $env:EXPO_OFFLINE = '1' }
 Push-Location $appRoot
@@ -24,15 +25,11 @@ try {
     if (-not $SkipPrebuild) {
         # Expo clears a malformed native directory automatically in noninteractive
         # sessions. Ask its own path resolvers first and fail instead of deleting it.
-        if (Test-Path -LiteralPath $androidRoot) {
-            $preflight = 'const p = require("@expo/config-plugins").AndroidConfig.Paths; Promise.all([p.getAppBuildGradleAsync(process.cwd()), p.getProjectBuildGradleAsync(process.cwd()), p.getAndroidManifestAsync(process.cwd()), p.getMainApplicationAsync(process.cwd())]).catch(e => { console.error(e.message); process.exitCode = 1; });'
-            & node -e $preflight
-            if ($LASTEXITCODE -ne 0) { throw 'Existing Android project is incomplete; refusing to let Expo clear it. Inspect or move it before prebuilding.' }
-        }
-        # --no-install also prevents npx from fetching a missing Expo package.
-        & npx --no-install expo prebuild --platform android --no-install --no-clean
+        & node (Join-Path $PSScriptRoot 'prebuild.mjs') prebuild
         if ($LASTEXITCODE -ne 0) { throw 'Android prebuild failed. Install workspace dependencies first.' }
     } else {
+        & node (Join-Path $PSScriptRoot 'prebuild.mjs') check
+        if ($LASTEXITCODE -ne 0) { throw 'Android project preflight failed.' }
         Write-Host 'Skipping prebuild; the existing generated Android project must match the current app configuration and dependencies.'
     }
 
@@ -53,6 +50,7 @@ try {
     if ($Offline) { $gradleArgs += '--offline' }
     Push-Location $androidRoot
     try {
+        $env:HERMES_PREVIEW_KEYSTORE = $null
         & $wrapper @gradleArgs
         if ($LASTEXITCODE -ne 0) { throw 'Android verification failed.' }
         $checksPassed = $true
@@ -60,6 +58,7 @@ try {
 } finally {
     Pop-Location
     $env:EXPO_OFFLINE = $previousExpoOffline
+    $env:HERMES_PREVIEW_KEYSTORE = $previousPreviewKeystore
     if ($EmulatorSerial) {
         try {
             & (Join-Path $PSScriptRoot 'cleanup.ps1') -EmulatorSerial $EmulatorSerial
@@ -69,3 +68,6 @@ try {
         }
     }
 }
+
+
+

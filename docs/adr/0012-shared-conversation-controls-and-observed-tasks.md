@@ -14,3 +14,7 @@ Project only stable observed child identities and explicit outcomes. A live-rost
 This preserves Desktop context, approvals, existing outbox recovery and Home Dashboard isolation. Native speech-to-speech cannot ship until upstream supports idempotent canonical same-session exchanges and the existing included-credit allowance has an enforceable no-paid-fallback boundary. No direct database writes to Hermes, new plans, profile/MCP changes or custom Hermes fork are used. Existing file audio remains the fallback implementation; native audio focus, calls, routing, accessibility and performance still need owner acceptance.
 
 See [release evidence](../releases/0.3.2.md), [execution record](../plans/conversational-experience-execution.md) and [native voice gate](../plans/conversational-phase3-gate.md).
+
+The subsequent [full-screen redesign](../plans/2026-11-18-fullscreen-handsfree.md) changed the
+voice entry and output controls. Typed automatic playback is configured separately in Settings.
+Both interaction paths retain the foreground speech owner and the canonical submission boundary.

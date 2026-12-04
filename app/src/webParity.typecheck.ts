@@ -1,0 +1,52 @@
+// Compile-time parity checks between native `.ts` modules and their `.web.ts` shims.
+// TypeScript resolves bare imports to `.ts`, so without this file `.web.ts` exports can silently drift.
+import type * as NativeNotifications from "./notifications";
+import type * as WebNotifications from "./notifications.web";
+import type * as NativePreferences from "./preferenceDatabase";
+import type * as WebPreferences from "./preferenceDatabase.web";
+import type * as NativePlaceVisits from "./components/placeVisitsNative";
+import type * as WebPlaceVisits from "./components/placeVisitsNative.web";
+import type * as NativeVoicePlayback from "./components/voicePlaybackNative";
+import type * as WebVoicePlayback from "./components/voicePlaybackNative.web";
+import type * as NativeTaskStore from "./state/taskStore";
+import type * as WebTaskStore from "./state/taskStore.web";
+import type * as NativeState from "./state/index";
+import type * as WebState from "./state/index.web";
+
+type AssertAssignable<_Target, _Source extends _Target> = true;
+
+export type _NotificationsParity = AssertAssignable<
+  {
+    getMonitorStatus: () => ReturnType<typeof NativeNotifications.getMonitorStatus>;
+    subscribeMonitorStatus: typeof NativeNotifications.subscribeMonitorStatus;
+    registerNotifications: typeof NativeNotifications.registerNotifications;
+    setupNotifications: typeof NativeNotifications.setupNotifications;
+    notifyEvent: (...args: Parameters<typeof NativeNotifications.notifyEvent>) => Promise<void>;
+    reconcileSnapshot: (
+      ...args: Parameters<typeof NativeNotifications.reconcileSnapshot>
+    ) => Promise<void>;
+    getNotificationPermission: () => Promise<{ authorizationStatus: number }>;
+    requestNotificationPermission: () => Promise<{ authorizationStatus: number }>;
+    openNotificationSettings: typeof NativeNotifications.openNotificationSettings;
+  },
+  typeof WebNotifications
+>;
+
+export type _PreferenceDbParity = AssertAssignable<typeof NativePreferences, typeof WebPreferences>;
+export type _PlaceVisitsParity = AssertAssignable<
+  Pick<typeof NativePlaceVisits, "placeVisitsNative">,
+  Pick<typeof WebPlaceVisits, "placeVisitsNative">
+>;
+export type _PlaceVisitSettingExport = AssertAssignable<
+  NativePlaceVisits.PlaceVisitSetting,
+  WebPlaceVisits.PlaceVisitSetting
+>;
+export type _VoicePlaybackParity = AssertAssignable<
+  typeof NativeVoicePlayback,
+  typeof WebVoicePlayback
+>;
+export type _TaskStoreParity = AssertAssignable<typeof NativeTaskStore, typeof WebTaskStore>;
+export type _UseAppStoreParity = AssertAssignable<
+  typeof NativeState.useAppStore,
+  typeof WebState.useAppStore
+>;

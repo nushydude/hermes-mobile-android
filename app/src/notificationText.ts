@@ -1,6 +1,10 @@
 import MarkdownIt from "markdown-it";
 
-const markdown = new MarkdownIt({ html: true });
+let markdown: MarkdownIt | null = null;
+function getMarkdown(): MarkdownIt {
+  if (!markdown) markdown = new MarkdownIt({ html: true });
+  return markdown;
+}
 function compact(value: string, limit: number) {
   const characters = Array.from(
     value
@@ -15,7 +19,7 @@ function compact(value: string, limit: number) {
 function preview(value: unknown): string {
   if (typeof value !== "string") return "";
   const words: string[] = [];
-  for (const token of markdown.parse(value.slice(0, 16000), {})) {
+  for (const token of getMarkdown().parse(value.slice(0, 16000), {})) {
     if (token.type === "fence" || token.type === "code_block") words.push(" [Code in chat] ");
     if (token.type !== "inline") continue;
     for (const child of token.children ?? []) {

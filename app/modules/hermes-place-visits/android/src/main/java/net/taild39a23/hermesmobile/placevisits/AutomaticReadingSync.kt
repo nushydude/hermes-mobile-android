@@ -25,6 +25,7 @@ internal object AutomaticReadingSync {
   fun schedule(context: Context) {
     val generation = AutomaticReadingStore(context).generation() ?: return
     val work = PeriodicWorkRequestBuilder<AutomaticReadingWorker>(15, TimeUnit.MINUTES)
+      .setConstraints(network)
       .setInputData(workDataOf(GENERATION to generation))
       .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
     WorkManager.getInstance(context).enqueueUniquePeriodicWork("$periodic-$generation", ExistingPeriodicWorkPolicy.KEEP, work)

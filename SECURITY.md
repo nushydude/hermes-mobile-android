@@ -7,27 +7,32 @@ a public issue. Use GitHub's **Report a vulnerability** option in this repositor
 Security tab if available. If private reporting is unavailable, open a minimal issue
 asking the maintainer for a private reporting channel, without sensitive details.
 
-Include the affected app/gateway versions, reproduction steps and impact. There
-is no response-time guarantee; this is a community project. Only the current
-development line receives fixes.
+Include the affected app and gateway versions, reproduction steps and impact.
+Only the current development line receives fixes.
 
 ## Trust boundaries
 
 - Use your own HTTPS gateway reachable over a private network such as Tailscale.
-  The app deliberately rejects cleartext transport. Do not expose it with Funnel
-  as part of this setup.
+  Android cleartext transport is disabled. Keep the gateway private to the tailnet.
 - A setup QR contains the reusable gateway deployment token. The display clears after two minutes.
   A copy remains usable until the token is rotated or revoked. Display it only locally and rotate
   the token if it leaks. Keep setup QR codes out of issue attachments.
 - The origin and token are stored in Android SecureStore. Cached chat history,
   drafts, attachments and the outbox are private app data but do not have separate
   app-level database encryption. Secure the device and its backups accordingly.
-- Notification previews can contain response text; visibility also depends on
-  Android's notification and lock-screen settings.
+- Local notification previews can contain chat titles, response text and
+  clarification questions. Android controls lock-screen and watch visibility.
 - Voice recordings/transcripts and speech generation use your configured Hermes
   gateway and its speech providers. Their privacy and retention settings apply.
-- The optional PC notification service adds another credentialed delivery path.
-  Review [NOTIFICATIONS.md](NOTIFICATIONS.md) before enabling it.
+- The optional PC notification hook sends generic alerts and session links through
+  ntfy. Keep the publisher token and subscription URL private. The default private
+  server setup grants read access to anyone who knows the topic and can reach the
+  server. See [PC notification setup](NOTIFICATIONS.md#optional-pc-to-ntfy-path).
+- Place Visits uses a separate Home Dashboard credential encrypted with an Android
+  Keystore key in backup-excluded storage. Location databases also stay in private,
+  backup-excluded storage. Saved-place sync sends named-place events, while opt-in
+  Automatic Stops sends timestamped location readings to the paired Dashboard.
+  See [the location decision](docs/adr/0013-private-place-visits.md).
 - Development preview builds currently use debug signing. A dedicated production
   signing and distribution process has not been established.
 
@@ -35,5 +40,6 @@ development line receives fixes.
 
 Check both staged files and any existing Git history. Ignore rules do not remove
 previously committed secrets. Keep `.env`, `auth.json`, local config, keys, QR codes,
-build artifacts and chat exports out of Git. Never paste raw HTTP/WebSocket frames
-or configuration into a report without reviewing and redacting them first.
+build artifacts, chat exports and location data out of Git. Review HTTP/WebSocket
+captures and probe output for credentials, private origins, session identifiers and
+content before sharing them.

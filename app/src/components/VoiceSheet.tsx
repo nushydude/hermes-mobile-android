@@ -9,7 +9,6 @@ import {
   Pressable,
   ScrollView,
   Text,
-  TextInput,
   View,
   Image,
 } from "react-native";
@@ -22,7 +21,6 @@ import {
   useAudioRecorderState,
 } from "expo-audio";
 import { File } from "expo-file-system";
-import * as Clipboard from "expo-clipboard";
 import { conversationDiagnostics } from "../state/conversationDiagnostics";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { appManager, useAppStore } from "../state";
@@ -36,8 +34,6 @@ import { roomMotion, roomMotionSpec } from "./voiceRoomMotion";
 import { VoiceCorrelation } from "./voiceCorrelation";
 import { speechParts, speechText } from "./voiceText";
 import { voiceLeaseValid, type SpeechOwner, type SpeechLease } from "./speechOwner";
-import { randomUUID } from "@hermes-mobile/protocol";
-import { TranscriptTransfer } from "./transcriptTransfer";
 import { queueVoiceAudioMode, registerVoiceCleanup, waitVoiceCleanup } from "./voiceAudioMode";
 
 type Props = {
@@ -87,11 +83,6 @@ export function VoiceSheet({
 }: Props) {
   const insets = useSafeAreaInsets();
   const traceRef = useRef<number | null>(null);
-  const transfer = useRef(new TranscriptTransfer());
-  const [transferState, setTransferState] = useState<"idle" | "saving" | "retry" | "recovering">(
-    "idle",
-  );
-  const [priorTranscriptSaved, setPriorTranscriptSaved] = useState(false);
   const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true });
   const promptCount = useAppStore((s) => s.chats[sessionId]?.prompts.length ?? 0);
   const recording = useAudioRecorderState(recorder, 100);
@@ -367,7 +358,7 @@ export function VoiceSheet({
     animation.start();
     return () => animation.stop();
   }, [levelAnimation, visualLevel, reduceMotion]);
-  const [handsFree, setHandsFree] = useState(!reply);
+  const handsFree = !reply;
   useEffect(() => {
     if (!reply) controller.startConversation();
   }, [controller, reply]);
@@ -451,7 +442,6 @@ export function VoiceSheet({
     };
   }, [controller]);
   const close = () => {
-    if (!transfer.current.canLeave()) return;
     watch.current?.();
     registerVoiceCleanup(controller.end());
     onClose();
@@ -469,12 +459,6 @@ export function VoiceSheet({
     const timer = setInterval(() => setWaitingSeconds((n) => n + 1), 1000);
     return () => clearInterval(timer);
   }, [state.phase]);
-  const micLevel =
-    state.activity?.level ?? (recording.isRecording ? recording.metering : undefined);
-  const meter =
-    typeof micLevel === "number" && Number.isFinite(micLevel)
-      ? Math.max(0, Math.min(1, (micLevel + 65) / 55))
-      : null;
   const clock = (seconds: number) =>
     `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
   const canRead = ["idle", "error", "sent"].includes(state.phase);
@@ -534,6 +518,31 @@ export function VoiceSheet({
                     : state.phase === "cooldown"
                       ? "Getting ready to listen"
                       : "Ready when you are";
+  const orbScale = useMemo(
+    () =>
+      Animated.add(
+        1,
+        Animated.add(
+          pulse.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, motionSpec.scale],
+          }),
+          levelAnimation.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, 0.08],
+          }),
+        ),
+      ),
+    [pulse, levelAnimation, motionSpec.scale],
+  );
+  const orbRotate = useMemo(
+    () =>
+      pulse.interpolate({
+        inputRange: [0, 1],
+        outputRange: [`${-motionSpec.rotation}deg`, `${motionSpec.rotation}deg`],
+      }),
+    [pulse, motionSpec.rotation],
+  );
   if (!reply) {
     const active = state.phase !== "paused" && state.phase !== "idle" && state.phase !== "error";
     const hearing =
@@ -656,29 +665,7 @@ export function VoiceSheet({
             >
               <Animated.View
                 style={{
-                  transform: [
-                    {
-                      scale: Animated.add(
-                        1,
-                        Animated.add(
-                          pulse.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [0, motionSpec.scale],
-                          }),
-                          levelAnimation.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [0, 0.08],
-                          }),
-                        ),
-                      ),
-                    },
-                    {
-                      rotate: pulse.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [`${-motionSpec.rotation}deg`, `${motionSpec.rotation}deg`],
-                      }),
-                    },
-                  ],
+                  transform: [{ scale: orbScale }, { rotate: orbRotate }],
                 }}
               >
                 <Pressable
@@ -831,13 +818,7 @@ export function VoiceSheet({
     );
   }
   return (
-    <Sheet
-      visible
-      closeDisabled={transferState !== "idle"}
-      title={reply ? "Read this reply" : "Talk in this chat"}
-      closeLabel="End voice"
-      onClose={close}
-    >
+    <Sheet visible title="Read this reply" closeLabel="End voice" onClose={close}>
       <ScrollView
         keyboardShouldPersistTaps="handled"
         style={{ maxHeight: 500 }}
@@ -872,8 +853,8 @@ export function VoiceSheet({
         >
           <View
             style={{
-              width: state.phase === "recording" ? 80 : 126,
-              height: state.phase === "recording" ? 80 : 126,
+              width: 126,
+              height: 126,
               alignItems: "center",
               justifyContent: "center",
             }}
@@ -882,15 +863,13 @@ export function VoiceSheet({
               accessibilityRole="button"
               accessibilityLabel={central?.label ?? status}
               accessibilityState={{
-                disabled: !central || audio.phase === "preparing" || transferState !== "idle",
+                disabled: !central || audio.phase === "preparing",
               }}
-              disabled={!central || audio.phase === "preparing" || transferState !== "idle"}
-              onPress={() => {
-                if (transfer.current.canLeave()) central?.action();
-              }}
+              disabled={!central || audio.phase === "preparing"}
+              onPress={() => central?.action()}
               style={{
-                width: state.phase === "recording" ? 72 : 104,
-                height: state.phase === "recording" ? 72 : 104,
+                width: 104,
+                height: 104,
                 borderRadius: 52,
                 alignItems: "center",
                 justifyContent: "center",
@@ -898,92 +877,12 @@ export function VoiceSheet({
                 opacity: central ? 1 : 0.5,
               }}
             >
-              <Ionicons
-                name={central?.icon ?? "mic"}
-                size={state.phase === "recording" ? 30 : 40}
-                color={colors.ink}
-              />
+              <Ionicons name={central?.icon ?? "play"} size={40} color={colors.ink} />
             </Pressable>
           </View>
           <Text accessibilityLiveRegion="polite" style={[ui.heading, { fontSize: 22 }]}>
             {status}
           </Text>
-          {state.phase === "recording" && (
-            <Text style={ui.muted}>{clock(recording.durationMillis / 1000)} / 1:00</Text>
-          )}
-          {state.phase === "recording" && (
-            <View style={{ width: "90%", gap: 10 }}>
-              <View
-                accessible
-                accessibilityLabel={
-                  meter === null ? "Waiting for microphone readings" : "Live microphone level"
-                }
-                style={{
-                  flexDirection: "row",
-                  gap: 4,
-                  height: 28,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                {Array.from({ length: 16 }, (_, index) => (
-                  <View
-                    key={index}
-                    style={{
-                      flex: 1,
-                      height: 8 + 20 * (1 - Math.abs(index - 7.5) / 8),
-                      borderRadius: 4,
-                      backgroundColor:
-                        meter !== null && index / 16 < meter ? colors.accent : colors.raised,
-                    }}
-                  />
-                ))}
-              </View>
-              <Text accessibilityLiveRegion="polite" style={[ui.muted, { textAlign: "center" }]}>
-                {handsFree
-                  ? !state.activity || state.activity.phase === "calibrating"
-                    ? "Stay quiet briefly while I adjust to the room."
-                    : state.activity.phase === "speaking"
-                      ? "Speech detected. Keep talking."
-                      : state.activity.phase === "pause"
-                        ? "Pause detected. Finishing your recording…"
-                        : "Mic ready. Start speaking."
-                  : meter === null
-                    ? "Waiting for microphone readings…"
-                    : "Live microphone level. Tap Stop when you finish."}
-              </Text>
-              {handsFree && state.activity?.phase === "pause" && (
-                <View
-                  accessible
-                  accessibilityLabel="Pause before automatic transcription"
-                  style={{ height: 5, borderRadius: 3, backgroundColor: colors.raised }}
-                >
-                  <View
-                    style={{
-                      height: 5,
-                      borderRadius: 3,
-                      width: `${state.activity.pauseProgress * 100}%`,
-                      backgroundColor: colors.accent,
-                    }}
-                  />
-                </View>
-              )}
-              <Text style={[ui.muted, { textAlign: "center", fontSize: 13 }]}>
-                Your words appear after recording stops.
-              </Text>
-            </View>
-          )}
-          {state.phase === "transcribing" && (
-            <Text style={[ui.muted, { textAlign: "center" }]}>
-              Turning your recording into words…
-            </Text>
-          )}
-          {state.phase === "sent" && (
-            <Text style={[ui.muted, { textAlign: "center", paddingHorizontal: 16 }]}>
-              Waiting {clock(waitingSeconds)}. Audio starts after Hermes finishes the full reply.
-              Longer tasks can take a while.
-            </Text>
-          )}
           {state.phase === "playing" && (
             <>
               <Text style={ui.muted}>
@@ -1009,199 +908,9 @@ export function VoiceSheet({
             </>
           )}
         </View>
-        {handsFree && state.phase === "recording" && (
-          <Button label="Finish speaking" secondary onPress={() => void controller.stop()} />
-        )}
-        {!!state.sentText && ["sent", "playing", "paused", "cooldown"].includes(state.phase) && (
-          <Card>
-            <Text style={[ui.text, { fontWeight: "700" }]}>You sent</Text>
-            <Text selectable style={ui.text}>
-              {state.sentText}
-            </Text>
-          </Card>
-        )}
-        {state.phase === "sent" && <Button label="Continue in chat" secondary onPress={close} />}
-        {reply && (
-          <Text style={ui.muted} numberOfLines={4}>
-            {reply}
-          </Text>
-        )}
-        {!reply && (
-          <>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              <Button
-                label="Review first"
-                disabled={controller.hasPending() || transferState !== "idle"}
-                secondary={handsFree}
-                onPress={() => {
-                  if (transfer.current.canLeave()) {
-                    controller.end();
-                    setHandsFree(false);
-                  }
-                }}
-              />
-              <Button
-                label="Hands-free"
-                disabled={controller.hasPending() || transferState !== "idle"}
-                secondary={!handsFree}
-                onPress={() => {
-                  if (transfer.current.canLeave()) {
-                    controller.end();
-                    setHandsFree(true);
-                  }
-                }}
-              />
-            </View>
-            {handsFree ? (
-              <>
-                <Text style={ui.muted}>
-                  Stay quiet for a moment when the mic starts, then speak. Your words send after
-                  about 1.3 seconds of quiet. Listening resumes after Hermes finishes speaking. Keep
-                  this screen open.
-                </Text>
-                <Button
-                  label={
-                    state.phase === "paused"
-                      ? "Resume conversation"
-                      : state.phase === "idle"
-                        ? "Start conversation"
-                        : "Pause conversation"
-                  }
-                  onPress={() => {
-                    if (!transfer.current.canLeave()) return;
-                    if (state.phase === "paused") controller.resume();
-                    else if (state.phase === "idle") controller.startConversation();
-                    else controller.pause();
-                  }}
-                />
-              </>
-            ) : (
-              <Text style={ui.muted}>
-                Record, review the words, then send. Your typed draft stays in the chat.
-              </Text>
-            )}
-          </>
-        )}
-        {state.phase === "review" && (
-          <TextInput
-            accessibilityLabel="Review transcript"
-            multiline
-            value={state.text}
-            onChangeText={(text) => {
-              transfer.current.edit(text, controller.edit);
-            }}
-            editable={transferState === "idle"}
-            style={[ui.input, { minHeight: 80, maxHeight: 160 }]}
-          />
-        )}
-        {state.phase === "review" && !priorTranscriptSaved && (
-          <Button
-            label={transferState === "retry" ? "Retry saving draft" : "Type instead"}
-            disabled={transferState === "saving" || transferState === "recovering"}
-            secondary
-            onPress={() => {
-              if (!scopeValid()) return;
-              const text = controller.getState().text;
-              if (text.length > 100000) {
-                Alert.alert(
-                  "Transcript is too long",
-                  "Shorten the transcript to 100,000 characters before adding it to the draft.",
-                );
-                return;
-              }
-              if (appManager.getState().chats[sessionId]?.sessionUnavailable) {
-                Alert.alert(
-                  "Chat unavailable",
-                  "Keep your transcript here or copy it into another chat.",
-                );
-                return;
-              }
-              const work = transfer.current.begin(text, randomUUID);
-              if (!work) return;
-              setTransferState("saving");
-              void appManager
-                .importSharedDraft(sessionId, work.id, work.text, [], scopeValid, "transcript")
-                .then(() => {
-                  if (!scopeValid()) return;
-                  const result = transfer.current.finish(work.token, controller.getState().text);
-                  if (result === "saved") {
-                    controller.end();
-                    onClose();
-                  } else if (result === "changed") {
-                    setPriorTranscriptSaved(true);
-                    setTransferState("idle");
-                    Alert.alert(
-                      "Earlier transcript saved",
-                      "The earlier transcript was added to your draft. Your newer words remain here; copy them and check the draft before pasting.",
-                    );
-                  }
-                })
-                .catch(() => {
-                  if (scopeValid() && transfer.current.fail(work.token)) {
-                    setTransferState("retry");
-                    Alert.alert(
-                      "Could not save draft",
-                      "Your transcript is still here. Try again.",
-                    );
-                  }
-                });
-            }}
-          />
-        )}
-        {state.phase === "review" && (transferState === "retry" || priorTranscriptSaved) && (
-          <Button
-            label="Copy transcript and return to chat"
-            disabled={transferState === "recovering"}
-            secondary
-            onPress={() => {
-              if (!scopeValid() || !transfer.current.canRecover()) return;
-              const text = controller.getState().text;
-              setTransferState("recovering");
-              void transfer.current
-                .recover(
-                  text,
-                  Clipboard.setStringAsync,
-                  scopeValid,
-                  () => controller.getState().text,
-                )
-                .then((copied) => {
-                  if (!scopeValid()) return;
-                  if (copied) {
-                    controller.end();
-                    onClose();
-                    Alert.alert(
-                      "Transcript copied",
-                      "Check the draft before pasting. The earlier save may already have added words.",
-                    );
-                  } else {
-                    setTransferState(priorTranscriptSaved ? "idle" : "retry");
-                    Alert.alert(
-                      "Could not copy transcript",
-                      "Your transcript is still here. Try again.",
-                    );
-                  }
-                });
-            }}
-          />
-        )}
-        {["permission", "recording", "transcribing"].includes(state.phase) && (
-          <Button label="Type instead" secondary onPress={close} />
-        )}
-        {state.phase === "review" && (
-          <Button
-            label="Send message"
-            disabled={!state.text.trim() || transferState !== "idle"}
-            onPress={() => {
-              if (transfer.current.canLeave()) void controller.send();
-            }}
-          />
-        )}
-        {!reply && lastReply.current && canRead && (
-          <Button
-            label={state.phase === "error" ? "Retry last reply" : "Replay last reply"}
-            onPress={replay}
-          />
-        )}
+        <Text style={ui.muted} numberOfLines={4}>
+          {reply}
+        </Text>
         {state.phase === "playing" && (
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             {[

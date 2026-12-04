@@ -55,7 +55,7 @@ export interface ClientOptions {
   onState?: (state: ConnectionState) => void;
   onEvent?: (event: GatewayEvent) => void;
   onSnapshot?: (sessionId: string, snapshot: Snapshot, reason: "resume" | "rebuild") => void;
-  /** A previously open session was definitively unavailable during reconnect. */
+  /** A session was definitively unavailable during acquisition or reconnect. */
   onSessionUnavailable?: (sessionId: string, detail: { reason: "not_found"; code: number }) => void;
   /** An active turn's earlier streamed text is unavailable after a gap. The
    * following delta retains its original non-zero offset; do not claim the
@@ -96,7 +96,7 @@ interface SessionState {
   rebuilding?: Promise<void>;
   cancelled: boolean;
   opening?: Promise<Snapshot>;
-  pendingResume?: { promise: Promise<Snapshot>; generation: number };
+  pendingResume?: { promise: Promise<Snapshot>; generation: number; initial: boolean };
   subscriptionGeneration?: number;
   release?: { key: string; promise: Promise<void> };
   allowMissingPrefix: boolean;
@@ -109,9 +109,24 @@ class SessionDetachedError extends Error {
     super("Session was detached");
   }
 }
+class InitialResumeMissingError extends Error {
+  constructor(readonly code: number) {
+    super("Session is unavailable");
+  }
+}
+/** An initial acquisition was refused because the requested session is unavailable. */
+export class SessionUnavailableError extends Error {
+  constructor() {
+    super("Session is unavailable");
+  }
+}
 const bridge = /^(?:preview\.|terminal\.read$|window\.read$|tour$|theme\.|vault\.|setup_beat$)/;
 const object = (value: unknown): RecordValue =>
   value && typeof value === "object" ? (value as RecordValue) : {};
+const isMissingSession = (error: unknown): error is JsonRpcGatewayError & { code: number } =>
+  error instanceof JsonRpcGatewayError &&
+  (error.code === 4001 || error.code === 4004) &&
+  object(error.data).reason === "not_found";
 const numeric = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 0;
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -163,7 +178,7 @@ export class CanonicalClient {
       heartbeatIntervalMs: options.heartbeatIntervalMs,
       heartbeatDeadlineMs: options.heartbeatDeadlineMs,
       heartbeatLiveness: "any-inbound",
-      onHeartbeatFailure: () => this.socket?.close(),
+      onHeartbeatFailure: () => this.retireSocket(),
       onEvent: (event) => this.handleEvent(event),
     });
     this.channel.onRequest((request) => this.handleServerRequest(request));
@@ -350,7 +365,8 @@ export class CanonicalClient {
       )
         throw new Error("Invalid runtime description");
       this.descriptor = description;
-      for (const session of this.sessions.values()) await this.recoverSession(session, generation);
+      for (const session of [...this.sessions.values()])
+        await this.recoverSession(session, generation);
       if (!this.desired || generation !== this.generation || this.socket !== socket)
         throw new Error("Connection cancelled");
       this.openedAt = Date.now();
@@ -477,7 +493,40 @@ export class CanonicalClient {
       params.client = this.opts.clientIdentity ?? { name: "hermes-mobile", version: "0.1.0" };
     for (const key of Object.keys(params))
       if (!contract.parameters.includes(key)) throw new Error(`Unsupported create option: ${key}`);
-    return this.request<Snapshot>("session.create", params);
+    const socketGeneration = this.generation;
+    const snapshot = await this.request<Snapshot>("session.create", params);
+    if (
+      this.generation === socketGeneration &&
+      this.state === "ready" &&
+      snapshot &&
+      typeof snapshot.session_id === "string" &&
+      snapshot.session_id &&
+      typeof snapshot.subscription_id === "string" &&
+      typeof snapshot.replay_epoch === "string" &&
+      numeric(snapshot.last_sequence) &&
+      numeric(snapshot.revision) &&
+      numeric(snapshot.execution_generation) &&
+      !this.sessions.has(snapshot.session_id)
+    ) {
+      const session: SessionState = {
+        id: snapshot.session_id,
+        cursor: 0,
+        replayEpoch: null,
+        revision: 0,
+        generation: 0,
+        hold: [],
+        cancelled: false,
+        allowMissingPrefix: false,
+        segments: new Map(),
+        completedTurns: new Set(),
+      };
+      this.sessions.set(snapshot.session_id, session);
+      this.applySnapshot(session, snapshot, "resume");
+      this.routeUnboundEvents();
+      this.flushHold(session);
+      session.cursor = Math.max(session.cursor, snapshot.last_sequence);
+    }
+    return snapshot;
   }
 
   async openSession(id: string): Promise<Snapshot> {
@@ -489,7 +538,13 @@ export class CanonicalClient {
     while (this.detachments.size) await Promise.allSettled([...this.detachments]);
     if (this.state !== "ready") await this.waitForReady();
     id = this.aliases.get(id) ?? id;
-    const existing = this.sessions.get(id);
+    let existing = this.sessions.get(id);
+    if (existing?.rebuilding) {
+      await existing.rebuilding;
+      if (this.state !== "ready") await this.waitForReady();
+      id = this.aliases.get(id) ?? id;
+      existing = this.sessions.get(id);
+    }
     if (existing?.opening) return existing.opening;
     if (existing?.snapshot && !existing.rebuilding) return existing.snapshot;
     const session: SessionState = existing ?? {
@@ -547,8 +602,41 @@ export class CanonicalClient {
     const previousCursor = session.cursor;
     const previousEpoch = session.replayEpoch;
     const socketGeneration = this.generation;
+    const socket = this.socket;
     try {
-      const snapshot = await this.resumeSnapshot(session);
+      let snapshot: Snapshot;
+      try {
+        snapshot = await this.resumeSnapshot(session, !existing);
+      } catch (error) {
+        if (
+          !existing &&
+          error instanceof InitialResumeMissingError &&
+          socketGeneration === this.generation &&
+          this.socket === socket &&
+          this.channel.connected
+        ) {
+          if (session.cancelled) throw new SessionDetachedError();
+          if (this.sessions.get(session.id) === session) {
+            this.sessions.delete(session.id);
+            session.cancelled = true;
+            const ids = [session.id];
+            for (const [alias, target] of this.aliases) {
+              if (target === session.id) {
+                ids.push(alias);
+                this.aliases.delete(alias);
+              }
+            }
+            this.unboundEvents = this.unboundEvents.filter(
+              (event) => !event.session_id || !ids.includes(event.session_id),
+            );
+            this.routeUnboundEvents();
+            for (const id of ids)
+              this.opts.onSessionUnavailable?.(id, { reason: "not_found", code: error.code });
+            throw new SessionUnavailableError();
+          }
+        }
+        throw error;
+      }
       const reconstruct = !existing || previousEpoch !== snapshot.replay_epoch;
       this.applySnapshot(session, snapshot, reconstruct && existing ? "rebuild" : "resume");
       this.routeUnboundEvents();
@@ -598,6 +686,7 @@ export class CanonicalClient {
       // ownership; closing also prevents unfenced events from that acquisition.
       if (
         !(error instanceof SessionDetachedError) &&
+        !(error instanceof SessionUnavailableError) &&
         socketGeneration === this.generation &&
         this.channel.connected
       )
@@ -643,8 +732,10 @@ export class CanonicalClient {
     pending: SessionState["pendingResume"],
   ): Promise<void> {
     if (pending) {
+      let receivedSnapshot = false;
       try {
         const snapshot = await pending.promise;
+        receivedSnapshot = true;
         if (!this.sessions.has(snapshot.session_id))
           this.unboundEvents = this.unboundEvents.filter(
             (event) => event.session_id !== snapshot.session_id,
@@ -654,7 +745,12 @@ export class CanonicalClient {
         // If a resume times out on a still-live socket, its server-side
         // subscription may have committed without a reply. Closing that socket
         // is the only way to ensure the abandoned subscription is released.
-        if (pending.generation === this.generation && this.channel.connected) this.socket?.close();
+        if (
+          !(pending.initial && !receivedSnapshot && isMissingSession(error)) &&
+          pending.generation === this.generation &&
+          this.channel.connected
+        )
+          this.socket?.close();
         throw error;
       } finally {
         this.unresolvedDetached.delete(session);
@@ -691,15 +787,21 @@ export class CanonicalClient {
     return release;
   }
 
-  private async resumeSnapshot(session: SessionState): Promise<Snapshot> {
+  private async resumeSnapshot(session: SessionState, initial = false): Promise<Snapshot> {
     const generation = this.generation;
     const promise = this.channel.request<Snapshot>("session.resume", {
       session_id: session.id,
       display_projection: true,
     } satisfies CanonicalRpcMethods["session.resume"]["params"]);
-    session.pendingResume = { promise, generation };
+    session.pendingResume = { promise, generation, initial };
     try {
-      const snapshot = await promise;
+      let snapshot: Snapshot;
+      try {
+        snapshot = await promise;
+      } catch (error) {
+        if (initial && isMissingSession(error)) throw new InitialResumeMissingError(error.code);
+        throw error;
+      }
       if (session.cancelled) {
         await this.releaseSnapshot(session, snapshot, generation);
         throw new SessionDetachedError();
@@ -875,11 +977,14 @@ export class CanonicalClient {
     if (input.type === "session.replay_gap") {
       this.opts.onEvent?.(input);
       if (!session.rebuilding && this.socket) {
+        const generation = this.generation;
         session.hold = [];
         const rebuilding = this.rebuild(session);
         session.rebuilding = rebuilding;
         void rebuilding
-          .catch(() => this.socket?.close())
+          .catch(() => {
+            if (generation === this.generation) this.retireSocket();
+          })
           .finally(() => {
             if (session.rebuilding === rebuilding) session.rebuilding = undefined;
           });

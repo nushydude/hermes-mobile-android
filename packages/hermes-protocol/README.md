@@ -1,21 +1,27 @@
 # Hermes protocol client
 
-The package uses the seven vendored Hermes shared TypeScript modules under `src/vendor`, with
-`LICENSE.hermes`. `tools/sync-contract.mjs` copies those modules and the MIT license verbatim
-from `%LOCALAPPDATA%/hermes/hermes-agent` (or `HERMES_SOURCE`) and writes SHA-256 provenance.
-`node tools/sync-contract.mjs --check` checks for drift; normal sync never overwrites the locally
-authored `session-http-mutations.ts` adapter or the client layer. Run typecheck and tests after sync.
+The private `@hermes-mobile/protocol` workspace provides the transport-independent canonical
+gateway client. It vendors seven TypeScript modules under `src/vendor/` with their original
+[MIT license](LICENSE.hermes).
 
-React Native must install UTF-8 `TextDecoder`, `URL`, and cryptographically secure
-`crypto.getRandomValues` before importing this package. The app entry point imports
-`fast-text-encoding`, `react-native-url-polyfill/auto` and `react-native-get-random-values` before
-loading the protocol. The package's initializer adds a minimal `DOMException` only if absent and
-fails closed when the other globals are missing. Metro must resolve the upstream `.js` imports to
-their `.ts` source counterparts. Node supports these globals natively.
+`npm run check:contract` compares the vendored modules and license byte-for-byte with a local
+Hermes source checkout. Set `HERMES_SOURCE` to that checkout, or use the default `hermes-agent/`
+under the Hermes home. The home resolves from `HERMES_HOME`, then `%LOCALAPPDATA%/hermes`, then
+`~/.hermes` when `LOCALAPPDATA` is unset. `npm run sync:contract` copies the upstream files and
+regenerates [SHA-256 provenance](src/vendor/provenance.json). Keep local protocol behavior in the
+client layer and the local `session-http-mutations.ts` adapter. Run typecheck and tests after sync.
+
+React Native needs a UTF-8 `TextDecoder`, `URL` and a secure random source
+(`crypto.getRandomValues` or `crypto.randomUUID`) before importing this package. The app's
+entry point imports its polyfills first. The protocol initializer adds a minimal `DOMException`
+if absent and fails when a required global is unavailable. Keep Metro resolution of the
+upstream `.js` imports to their `.ts` sources. Node 24 provides the globals natively.
+See [app polyfills](../../app/polyfills.ts) and [Metro configuration](../../app/metro.config.js).
 
 `CanonicalClient` accepts an HTTPS origin and async credential loader. It mints a fresh WebSocket
-ticket per connection, enforces `gateway.ready.session_authority`, advertises client capabilities,
-and exposes events and snapshots through injected callbacks. Nothing logs a bearer or ticket.
+ticket with `POST /api/auth/ws-ticket` and opens `wss://<host>/api/ws`. It checks the negotiated
+`hermes-gateway-v1` subprotocol and `gateway.ready.session_authority`, advertises client
+capabilities, and exposes events and snapshots through injected callbacks.
 `requestSecret` receives an AbortSignal for the `sudo` / `secret` secure UI; `request.cancel` and
 connection loss abort it. Unsupported desktop bridges receive 4404 and unknown methods -32601.
 
@@ -43,13 +49,16 @@ socket to ensure its subscription is not left behind. New opens wait for pending
 unresolved stored session can map to a different owner, so the short wait applies across aliases.
 Each new acquisition owns its own release, even if the gateway reuses a subscription ID.
 
-Create and open a session explicitly before submitting; pass a caller-generated submission ID when
+Open or resume the target session before submitting. Pass the original submission ID when
 replaying an existing outbox item. `mutate` retries a revision/generation conflict once with the
 authority's new fences while preserving the prepared request ID. Methods requiring a generation
 fence get one automatically; use `includeGeneration` to override that default. The `rpc` method
-uses the generated canonical request/result types, while `request` is the dynamic escape hatch
-for methods outside that contract. Send the exact RPC keys documented in `PROTOCOL_CONTRACT.md`;
-do not unconditionally retry a rejected steer.
+uses the generated canonical request/result types, while `request` accepts runtime method names
+and parameters. Use `CanonicalRpcMethods` in the vendored contract for current request and result
+shapes and verify capabilities against the running gateway. A rejected steer permits normal
+fallback submission only when the reply explicitly reports `delivered: false`.
+See [generated contract](src/vendor/gateway-contract.generated.ts),
+[client source](src/client.ts) and [dated gateway observations](../../PROTOCOL_CONTRACT.md).
 
 From the repository root: `npm run typecheck --workspace @hermes-mobile/protocol` and
 `npm run test --workspace @hermes-mobile/protocol`. The scripted fake server tests never connect to

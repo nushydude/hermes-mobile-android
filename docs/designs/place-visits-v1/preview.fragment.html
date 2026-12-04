@@ -1,0 +1,68 @@
+<div id="place-visits-preview" class="viz-dotted-background">
+  <section class="visit-phone" aria-label="Hermes Mobile settings">
+    <header><small>Hermes Mobile · Settings</small><h2>Place visits</h2></header>
+    <div class="visit-row">
+      <div><strong>Record place visits</strong><p id="visit-phone-state" role="status">On · last synced today at 6:21 pm</p></div>
+      <button type="button" class="cursor-interaction" id="visit-toggle" aria-pressed="true">Pause</button>
+    </div>
+    <p>Coordinates stay on this phone. Home Dashboard receives place names and approximate visit times.</p>
+    <div class="visit-row"><span>Work</span><small>150 m radius</small></div>
+    <div class="visit-row"><span>Home</span><small>150 m radius</small></div>
+    <details><summary class="cursor-interaction">Add my current place</summary>
+      <label>Place name <input placeholder="e.g. Gym" maxlength="40"></label>
+      <p>Uses your current location once to set the centre on this phone.</p>
+    </details>
+    <div class="visit-row"><span>Home Dashboard</span><small>Paired</small></div>
+  </section>
+  <section class="visit-dashboard" aria-label="Home Dashboard Weekly Review">
+    <header><small>Weekly Review</small><h2>Review and follow up</h2></header>
+    <div class="visit-card">
+      <h3>Work visits</h3>
+      <p>Mon 23 – Sun 29 Nov · Sydney time</p>
+      <ul aria-label="Work visit summary">
+        <li><strong>Mon 23</strong><span>Recorded · about 9 am–5 pm</span></li>
+        <li><strong>Tue 24</strong><span>No visit recorded</span></li>
+        <li><strong>Wed 25</strong><span>Recorded · about 9 am–4:30 pm</span></li>
+        <li><strong>Thu 26</strong><span class="visit-gap">Tracking gap</span></li>
+        <li><strong>Fri 27</strong><span>Recorded · about 9 am · end unknown</span></li>
+      </ul>
+      <details><summary class="cursor-interaction">Manage visit history</summary>
+        <p>Visits expire after 90 days. In Settings you can clear history or revoke this phone.</p>
+      </details>
+    </div>
+  </section>
+</div>
+<style>
+#place-visits-preview{display:grid;grid-template-columns:minmax(0,0.82fr) minmax(0,1.18fr);gap:16px;padding:14px;color-scheme:dark;font:15px/1.45 system-ui,sans-serif}
+#place-visits-preview section{min-width:0;border-radius:20px;padding:20px;display:grid;align-content:start;gap:15px}
+#place-visits-preview .visit-phone{background:#111d1b;color:#f3f4ec;--visit-muted:#a4b8ac;--visit-divider:#30473d;--visit-accent:#b7e8cb;--visit-ink:#1a3729}
+#place-visits-preview .visit-dashboard{background:#111519;color:#e5e9ef;--visit-muted:#b8c4d0;--visit-divider:#30383f;--visit-accent:#7bd4af;--visit-ink:#05140d}
+#place-visits-preview h2,#place-visits-preview h3,#place-visits-preview p{margin:0}
+#place-visits-preview h2{font-size:22px;line-height:1.25}
+#place-visits-preview h3{font-size:16px}
+#place-visits-preview small,#place-visits-preview p{color:var(--visit-muted);font-size:13px}
+#place-visits-preview header{display:grid;gap:4px}
+#place-visits-preview .visit-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--visit-divider);padding-top:11px}
+#place-visits-preview button{background:var(--visit-accent);color:var(--visit-ink);border:0;border-radius:12px;min-height:44px;padding:8px 13px;font:inherit;font-weight:600}
+#place-visits-preview summary{color:var(--visit-accent);min-height:44px;align-content:center}
+#place-visits-preview label{display:grid;gap:5px;margin-bottom:6px}
+#place-visits-preview input{box-sizing:border-box;width:100%;min-height:44px;border:1px solid var(--visit-divider);border-radius:8px;background:#1b2b26;color:inherit;font:inherit;padding:8px}
+#place-visits-preview .visit-card{background:#181d22;border:1px solid var(--visit-divider);border-radius:13px;padding:15px}
+#place-visits-preview ul{list-style:none;margin:12px 0 0;padding:0}
+#place-visits-preview li{display:grid;grid-template-columns:minmax(50px,auto) 1fr;gap:10px;font-size:13px;border-top:1px solid var(--visit-divider);padding:7px 0}
+#place-visits-preview .visit-gap{color:#f2ca85}
+@media(max-width:610px){#place-visits-preview{grid-template-columns:minmax(0,1fr);padding:8px}#place-visits-preview section{padding:15px}}
+</style>
+<script>
+(() => {
+  const root = document.getElementById("place-visits-preview");
+  const control = root.querySelector("#visit-toggle");
+  const status = root.querySelector("#visit-phone-state");
+  control.addEventListener("click", () => {
+    const recording = control.getAttribute("aria-pressed") === "true";
+    control.setAttribute("aria-pressed", String(!recording));
+    control.textContent = recording ? "Resume" : "Pause";
+    status.textContent = recording ? "Paused · new visits won’t be recorded" : "On · last synced today at 6:21 pm";
+  });
+})();
+</script>

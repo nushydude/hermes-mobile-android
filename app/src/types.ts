@@ -36,11 +36,18 @@ export interface ChatState {
     row_ids?: number[];
   }>;
   partialUnavailable: boolean;
-  cursor: string | null;
+  /** Undefined until checked; null once the visible history reaches the oldest page. */
+  cursor: string | null | undefined;
   draftAlternatives?: string[];
   sessionUnavailable?: boolean;
   /** Local work whose session has not been established by the bounded inventory. */
   localRecovery?: boolean;
+  /** True while an optimistic new chat is awaiting gateway session.create. */
+  creating?: boolean;
+  /** Error message when optimistic background creation failed. */
+  createError?: string | null;
+  /** Options chosen when starting an optimistic new chat. */
+  createOptions?: { cwd?: string; model?: string; provider?: string };
 }
 export interface QueuedEdit {
   session_id: string;

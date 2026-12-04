@@ -18,8 +18,9 @@ Hermes home. Machine-specific originals remain in ignored local storage.
 
 Keep private configuration, credentials, QR codes, local agent records, generated
 native projects and APKs out of Git. Check the actual publication tree for secrets;
-ignore rules alone are not evidence that a tree is safe. CI runs host checks
-without gateway credentials or a live deployment.
+ignore rules alone are not evidence that a tree is safe. The current offline CI runs host checks,
+synthetic browser scenarios and Android compilation and JVM tests independently of a live
+deployment. See [verification](../verification.md).
 
 Retain the current Android application ID for existing install compatibility.
 Publishing source does not establish a production signing process, promise

@@ -1,5 +1,8 @@
 # Hands-free voice and mobile polish — 17 November 2026
 
+This is the original voice-sheet design. The later
+[full-screen design](../handsfree-v2/DESIGN.md) records the revised voice entry and controls.
+
 Owner authorizes this batch: hands-free turns in the current session with the selected model and
 reasoning; installed version in Settings; actual notification permission state; dismissible drawers
 with a top-right close icon; distinct action icons/colors; haptics; scroll polish; investigate and

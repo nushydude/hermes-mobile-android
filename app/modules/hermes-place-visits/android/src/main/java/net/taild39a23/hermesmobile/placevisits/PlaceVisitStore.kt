@@ -17,14 +17,16 @@ internal class PlaceVisitStore(context: Context) {
   private lateinit var db: SQLiteDatabase
   private fun <T> transaction(block: () -> T): T = synchronized(PlaceVisitLock.lock) {
     db = SQLiteDatabase.openOrCreateDatabase(file, null)
-    db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-    db.execSQL("CREATE TABLE IF NOT EXISTS places (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, active INTEGER NOT NULL)")
-    db.execSQL("CREATE TABLE IF NOT EXISTS visits (id TEXT PRIMARY KEY, place_id TEXT NOT NULL, start INTEGER NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0)")
-    db.execSQL("CREATE TABLE IF NOT EXISTS fences (generation INTEGER PRIMARY KEY)")
-    db.execSQL("CREATE TABLE IF NOT EXISTS outbox (type TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, created INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(type,id))")
-    if (!db.rawQuery("PRAGMA table_info(outbox)", null).use { c -> var found = false; while (c.moveToNext()) if (c.getString(1) == "delivered") found = true; found }) db.execSQL("ALTER TABLE outbox ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0")
-    db.beginTransaction()
-    try { val result = block(); db.setTransactionSuccessful(); result } finally { db.endTransaction(); db.close() }
+    try {
+      db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+      db.execSQL("CREATE TABLE IF NOT EXISTS places (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, active INTEGER NOT NULL)")
+      db.execSQL("CREATE TABLE IF NOT EXISTS visits (id TEXT PRIMARY KEY, place_id TEXT NOT NULL, start INTEGER NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0)")
+      db.execSQL("CREATE TABLE IF NOT EXISTS fences (generation INTEGER PRIMARY KEY)")
+      db.execSQL("CREATE TABLE IF NOT EXISTS outbox (type TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, created INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(type,id))")
+      if (!db.rawQuery("PRAGMA table_info(outbox)", null).use { c -> var found = false; while (c.moveToNext()) if (c.getString(1) == "delivered") found = true; found }) db.execSQL("ALTER TABLE outbox ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0")
+      db.beginTransaction()
+      try { val result = block(); db.setTransactionSuccessful(); result } finally { db.endTransaction() }
+    } finally { db.close() }
   }
   private fun get(key: String, default: String = ""): String = db.rawQuery("SELECT value FROM meta WHERE key=?", arrayOf(key)).use { if (it.moveToFirst()) it.getString(0) else default }
   private fun put(key: String, value: Any) { db.execSQL("INSERT OR REPLACE INTO meta VALUES (?,?)", arrayOf(key, value.toString())) }
@@ -60,10 +62,13 @@ internal class PlaceVisitStore(context: Context) {
     } }
     var count = db.rawQuery("SELECT count(*) FROM outbox", null).use { it.moveToFirst(); it.getInt(0) }
     var lost = expired > 0
-    while (count > 255) {
-      val deleted = db.compileStatement("DELETE FROM outbox WHERE rowid IN (SELECT rowid FROM outbox WHERE type = 'visit' OR (type = 'gap' AND id != ?) ORDER BY created LIMIT 1)").apply { bindString(1,get("lossGapId")) }.executeUpdateDelete()
-      if (deleted == 0) break
-      count -= deleted; lost = true
+    if (count > 255) {
+      val deleted = db.compileStatement("DELETE FROM outbox WHERE rowid IN (SELECT rowid FROM outbox WHERE type = 'visit' OR (type = 'gap' AND id != ?) ORDER BY created LIMIT ?)").use {
+        it.bindString(1, get("lossGapId"))
+        it.bindLong(2, (count - 255).toLong())
+        it.executeUpdateDelete()
+      }
+      if (deleted > 0) lost = true
     }
     if (lost) gap(now)
   }

@@ -1,10 +1,9 @@
 # Staged PC notification hook contract
 
-The initial sections record source inspection and offline testing at the staging checkpoint, when
-nothing had been installed or enabled. They do not establish running delivery or phone behavior.
-The later activation observation records deployment to the running gateway. Current setup and
-installation status are in [NOTIFICATIONS.md](../../NOTIFICATIONS.md) and [PC_SETUP.md](../../PC_SETUP.md).
-Source examined: the local Hermes checkout on 16 November 2026 and the project's `PROTOCOL_CONTRACT.md`.
+This records the plugin contract, the Hermes source inspected on 16 November 2026, and the
+distinct live observations collected after activation. The setup and phone acceptance guides
+cover current instructions. [Notification setup](../../NOTIFICATIONS.md)
+[Phone checklist](../../docs/verification.md#owner-phone-checklist)
 
 ## Hooks and eligibility
 
@@ -16,9 +15,20 @@ A literal `/loop` or `/heartbeat` user message is suppressed. The source also ge
 
 ## Transport and privacy
 
-The worker reads JSON from `HERMES_MOBILE_NOTIFY_CONFIG`, or `plugins/phone-notify/config.json` under `HERMES_HOME` (the default Hermes home if unset). `prepare-runtime.py` writes `.artifacts/notifications/plugin-config.json`; explicitly set the gateway process environment override to that path or securely copy it to the default location. Format: `{"publish_url":"http://127.0.0.1:9130","topic":"...","token":"..."}`. The token is an optional ntfy bearer credential. `publish_url` is an origin without path, query or userinfo; only loopback HTTP or `*.ts.net` HTTPS is accepted. The phone subscription must use the separate HTTPS Tailscale Serve endpoint. No config, URL, topic, token, prompt or payload is logged. Notifications contain only a generic title/body and `hermesmobile://session/<percent-encoded-session-id>` click URI. Session IDs are consequently disclosed to the ntfy server and phone. Configure private file permissions and private ntfy topic access separately.
+The worker reads JSON from `HERMES_MOBILE_NOTIFY_CONFIG` or `plugins/phone-notify/config.json`
+under the Hermes home. `prepare-runtime.py` writes `.artifacts/notifications/plugin-config.json`
+using the fields `publish_url`, `topic` and optional bearer `token`. The publish origin accepts HTTP
+at `127.0.0.1` or HTTPS on a `*.ts.net` hostname. A port and trailing slash are allowed. The phone
+subscribes through the private HTTPS Serve origin. Notifications contain a generic title/body and
+a `hermesmobile://session/<percent-encoded-session-id>` click URI, so ntfy and the phone receive
+the session ID. Keep the publisher configuration and read-only subscription URL private. The
+default generated server config grants anonymous read access on the generated topic.
 
-Hooks enqueue without network or config I/O; the bounded queue drops new events when full. The daemon worker makes one attempt with a three-second timeout, does not follow redirects or retry, and silently drops failures. Shutdown does not wait for delivery; there is no durable queue or guarantee of delivery. Bounded state evictions and process boundaries can prevent deduplication or resolution clears. Requests dropped before enqueue never create a clear. The plugin reads current configuration per delivery.
+Hooks enqueue without network or config I/O. The bounded queue drops new events when full.
+The daemon worker reads current configuration for each delivery and makes one attempt with a
+three-second timeout. It disables proxies and redirects and silently drops failures. Shutdown
+does not wait for delivery. Bounded state evictions and process boundaries can prevent
+deduplication or resolution clears. Requests dropped before enqueue never create a clear.
 
 For a request, a deterministic, opaque sequence ID is sent as `X-Sequence-ID`; on resolution the worker sends `PUT /<topic>/<sequence_id>/clear`. The current [ntfy publishing documentation](https://docs.ntfy.sh/publish/#clearing-notifications) specifies this emits `message_clear` to mark read and dismiss Android notifications. Merely reusing a message ID updates a notification; it does not by itself establish cancellation. The provisioned server version, Android client, offline/reconnect behavior, click handling, and authentication on clear remain unverified. No cancellation is claimed until exercised. A compatible clear endpoint is required; older installations may leave a delivered alert visible. The separate in-app Tier 1 notification handling is independent.
 

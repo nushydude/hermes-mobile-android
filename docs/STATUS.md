@@ -1,71 +1,26 @@
 # Current implementation and acceptance
 
-Recorded 18 November 2026. This is a documentation snapshot, not a live service-health check.
+Updated 5 December 2026, Australia/Sydney.
 
-## New preview candidate
+The owner reports that [0.3.16 (23)](releases/0.3.16.md) is installed. That build came from uncommitted source and does not include the 0.3.15 session recovery fix. `main` now contains both. The last handset update with a verified hash is [0.3.14 (21)](releases/0.3.14.md), which is also published as the GitHub prerelease `v0.3.14`. See the [release index](releases/README.md) for each build's provenance and evidence.
 
-[0.3.3 (10)](releases/0.3.3.md) was installed as an in-place update on 18 November 2026; phone behavior remains untested. Full-screen multimodal hands-free, protected exit, direct new-conversation entry and secondary readback/timing settings are implemented. Main's 412 offline checks, types, contract drift, native build and APK integrity checks pass; independent Sol 6.1 / Extra High review cleared the repaired source. Device, real-child and performance acceptance remain open; native duplex voice remains deferred. No Hermes/Home Dashboard configuration or account/plan changes were made. See the [execution evidence](plans/2026-11-18-fullscreen-handsfree.md) and [short owner checklist](releases/0.3.3.md#short-owner-checklist).
+## What the app supports
 
-## Release
-
-Last recorded successful installation: **[0.3.8 (15)](releases/0.3.8.md)** on the owner's Pixel.
-The installed APK hash matches the reviewed build. Android Back behavior remains an owner check.
-
-Earlier recorded installation: **[0.3.3 (10)](releases/0.3.3.md)** on the owner's Pixel.
-`adb install -r` returned Success and package metadata confirmed version/code. Previous installed
-build: 0.3.2 (9). No app launch or phone behavior tests were performed during this installation.
-
-The retained 0.3.1 baseline includes all eight
-[source-audit repairs](audits/2026-11-17-remediation.md), narrow duplication removal and independent
-Sol/xhigh review. Main's 328 offline checks, types and package integrity passed. Native behavior
-remains owner acceptance.
-
-## Implemented
-
-| Area | Behaviour | Evidence and limits |
+| Area | Current behaviour | Acceptance boundary |
 | --- | --- | --- |
-| Sessions | Shared sessions, switching, metadata actions and filters | Real gateway handoff proved in Milestone 2; current full phone matrix remains open. |
-| Chat | Streaming, Markdown/code, images, requests, queue/steer/stop, message actions and quotes | Host checks pass; current native selection/layout require owner acceptance. |
-| Search | Loaded-session search and Find in loaded visible messages | Stored inventory cap is 200 without pagination; not full-history search. |
-| Recovery | Origin-scoped cache, durable IDs, replay, aliases and unknown delivery | Fake-server and selected real gateway probes pass; physical network-loss matrix remains. |
-| Models | Mobile provider policy, local favourites and Hermes reasoning picker | Policy mutation/reset tested; clamping displayed, not advertised as native per-model support. |
-| Voice | One-tap full-screen hands-free, calibrated activity feedback, image/camera and new-conversation controls, exact final-reply playback | Offline checks and independent source review pass; current microphone, layout and interruption behavior require owner phone acceptance. |
-| Notifications | Local previews/actions/monitor plus PC-to-ntfy | Owner confirmed receipt and improved alerts; closed-app/request-resolution/watch coverage incomplete. |
-| Sharing | Explicit recipient, review, private inbox and durable image drafts | Native compile, JVM and host checks pass; cold/warm intent and URI grants require phone checks. |
+| Sessions | Shared Desktop/Android sessions, pin, rename, archive, delete and local filters. Home combines live and stored inventory, with up to 200 requested per scope. Exact-title lookup can find sessions beyond the loaded stored inventory. | Gateway handoff was exercised in the original [protocol smoke](../PROTOCOL_CONTRACT.md). The handset checklist covers current handoff and concurrent sessions. |
+| Chat | Streamed Markdown/code, requests, queue/steer/stop, message actions, quotes and Find in loaded visible messages. Earlier transcript pages are available when the connected gateway supplies a cursor. Gateway-provided inline user images render in history. Legacy path-only attachments show an unavailable label. | [Verification](verification.md) covers transcript paging and rendering boundaries. Phone selection, scroll anchoring and large text need handset exercise. |
+| Recovery | Cached chats, durable text/image drafts and outbox, retry and replay recovery. Home surfaces saved work outside the loaded inventory. Chat offers text copy while the session is unavailable. | Host and browser fixtures cover reconciliation and recovery UI. Physical network loss and VPN changes remain handset scenarios. |
+| Models and tasks | Gateway model catalogue, provider-aware favourites, Hermes reasoning levels and supported conversation presets. Observed background tasks have scoped transcript, stop and notification controls. | The app displays gateway-reported effective reasoning. Task visibility is limited to children learned from subscribed parent events and restored from local observation. |
+| Voice | Review-first and opt-in foreground hands-free capture, exact final-reply speech, and optional readback of typed replies with compact controls. Speech operations share one owner. | Audio, headset routing, room calibration, accessibility focus and interruption behaviour need Android runtime exercise. |
+| Sharing | Android text/URL/image sharing with recipient selection, editable review and a bounded private inbox. Images become durable draft attachments after import. | JVM tests cover quota and provider work. Cold/warm intents and URI grants need Android runtime exercise. |
+| Settings and alerts | Chats, Connection, Place visits and About tabs. Android local alerts and optional PC-to-ntfy notifications. | Phone-width browser coverage exercises Settings. Locked/closed-app delivery, action routing and Windows logon need end-to-end acceptance. |
+| Place Visits | Opt-in named-place geofences and separately enabled Automatic Stops with capture and upload recovery. Both pair directly with Home Dashboard. | Android JVM tests and browser fixtures cover selected sync policies and UI states. Real arrival/exit, reboot, Doze, battery and end-to-end Dashboard acceptance remain [pilot work](plans/2026-11-27-place-visits.md). |
 
-The owner confirmed basic app operation and notification receipt. Do not infer all acceptance
-checks passed from those reports or installation success.
+## Verification records
 
-## Remaining acceptance and limits
+- [Release records](releases/README.md) record packaging, installation and build-specific checks.
+- The [30 November source audit](audits/2026-11-30-source-audit.md) records host, browser and Android checks against its source baseline. [Verification](verification.md) explains how to reproduce each layer and what it covers.
+- [Earlier audit remediation](audits/2026-11-17-remediation.md) and [protocol observations](../PROTOCOL_CONTRACT.md) retain dated findings and live evidence.
 
-- Phone: selection, Find jumps, keyboard/large text, shared images, quiet/noisy hands-free, headset
-  routing, cleanup, multiple sessions and Desktop handoff.
-- Notifications: closed/locked phone, real request/resolve/clear, overlap between delivery paths,
-  Windows logon startup and automatic-turn noise. The ntfy worker is best-effort.
-- Voice uses complete-file STT, normal agent work and final-reply TTS. No live transcript,
-  provisional-delta speech or background microphone. Room calibration needs brief initial quiet.
-- Abrupt noise may resemble speech; very loud calibrated noise follows bounded no-speech handling.
-- Shared-image provider reads have a 15-second deadline. Two permanently stalled native workers
-  can remain until recovery/process restart. Android can redeliver a reviewable share after process death.
-- Cache previews may be evicted; uploaded draft-image references remain.
-- Dedicated production signing is not configured. Current APKs use debug signing with the retained
-  installed certificate. Signing-key preservation/backup has not been established as complete.
-- Latest recorded npm audit: three moderate build-tool findings; no forced downgrade applied.
-
-## Verification snapshot
-
-0.3.0 has **301 distinct offline checks**: 294 host, two plugin and five JVM checks, from a full
-baseline plus final affected-suite reruns. Strict types, vendor drift, release build and APK
-integrity passed. Independent native and client source reviews cleared their repairs.
-See [verification](verification.md) for precise scope.
-
-The public-repository preparation updates documentation and host-tool configuration, without
-changing app runtime code or the installed APK. It adds explicit gateway/notification origins
-and portable Hermes-home settings. Offline checks and publication scans are separate from the
-historical release evidence; no new phone or live-gateway tests were run for this preparation.
-
-## Future scope
-
-Saved answers, export, full-screen editing, shortcuts, themes, background media, broader files,
-branches and full-history indexing remain research proposals or uncompleted plan items. They were
-not authorized by the six-part 0.3.0 batch. Consult PLAN before starting another batch.
+Use the [owner phone checklist](verification.md#owner-phone-checklist) to record device, build, scenario and result. Dedicated production signing and native duplex voice remain outside the current preview. See [signing](development.md#signing-and-update-identity) and the [duplex voice gate](plans/conversational-phase3-gate.md).

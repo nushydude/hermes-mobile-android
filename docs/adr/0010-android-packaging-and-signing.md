@@ -19,12 +19,14 @@ notification foreground service limited to the declared remote-messaging type. I
 Ionicons font directly rather than bundling the vector-icons barrel. Retain the known compatible
 Markdown dependency boundary documented in the audit.
 
-The currently generated `app/android/app/build.gradle` signs both debug and release variants with
-`signingConfigs.debug`, using `app/android/app/debug.keystore`. The installed preview APKs have shared
-the same certificate and have updated in place. This describes the current build, not an established
-dedicated production-signing key or a verified off-repo key backup. A future long-lived signing-key
-strategy and any migration must be planned separately, including the effect on in-place updates and
-local data. Do not commit a keystore.
+The recorded preview lineage used the generated debug signing configuration for both debug
+and release variants. The installed preview APKs shared the same certificate and updated in place.
+A future long-lived signing-key strategy and any migration need a separate decision that accounts
+for in-place updates and local data. Keep keystores outside Git.
+
+The AUD-401 follow-up stores the existing Preview signer outside the checkout. The generated
+release build reads that signer when supplied by the Preview command, which verifies the staged
+APK against the operator's expected certificate. [Remediation plan](../plans/2026-11-30-preview-signing-safety.md)
 
 ## Alternatives
 
@@ -42,7 +44,7 @@ acceptance must be assessed against the actual candidate, not a past APK.
 
 ## Evidence
 
-The Room crash and repair are described in [NOTIFICATIONS.md](../../NOTIFICATIONS.md); build and
-release evidence is in [PC_SETUP.md](../../PC_SETUP.md). The current rule is in
-[app.json](../../app/app.json), and the build workflow is [build.ps1](../../tools/android/build.ps1).
-Version 0.3.0 (7) installed over the previous app; its new phone behaviour still needs owner testing.
+The Room crash and repair are described in [NOTIFICATIONS.md](../../NOTIFICATIONS.md).
+The current keep rule is in [app.json](../../app/app.json). Use the [development workflow](../development.md)
+for packaging and signing checks. See the [release records](../releases/README.md) for verified
+artifact and installation identities.

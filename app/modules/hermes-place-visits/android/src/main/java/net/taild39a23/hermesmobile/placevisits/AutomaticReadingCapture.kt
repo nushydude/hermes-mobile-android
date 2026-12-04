@@ -76,6 +76,7 @@ internal object AutomaticReadingCapture {
   }
   suspend fun reconcile(context: Context) {
     val generation = AutomaticReadingStore(context).generation() ?: return
+    if (confirmed(generation)) return
     if (PlaceVisitCapture.reason(context) == null) start(context, generation)
   }
   fun isAction(intent: Intent): Boolean = intent.action == action

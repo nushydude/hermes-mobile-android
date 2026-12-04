@@ -1,7 +1,6 @@
 # Architecture
 
-Recorded 17 November 2026. Accepted decisions are indexed in [ADRs](adr/README.md);
-wire observations are in [PROTOCOL_CONTRACT](../PROTOCOL_CONTRACT.md).
+See [ADRs](adr/README.md) for accepted decisions, the [protocol package](../packages/hermes-protocol/README.md) for the current client contract, and [gateway observations](../PROTOCOL_CONTRACT.md) for dated live evidence.
 
 ## System boundary
 
@@ -19,7 +18,8 @@ Mobile. Preserve any unrelated Serve mappings and avoid public Funnel.
 
 | Component | Responsibility | Source |
 | --- | --- | --- |
-| App/screens | Setup, session navigation, required secure input and native UI | [App](../app/App.tsx), [screens](../app/src/screens/ChatScreen.tsx) |
+| Android app | Setup, Home, Chat, Settings and secure input | [App](../app/App.tsx), [screens](../app/src/screens) |
+| Expo Web fixture | Shared Home, Chat and Settings views backed by synthetic in-memory data and platform stubs | [Web entry](../app/App.web.tsx), [fixture state](../app/src/state/index.web.ts) |
 | AppManager singleton | Credentials, origin-scoped cache, drafts/outbox, session lifecycle and UI subscriptions | [state](../app/src/state/index.ts) |
 | CanonicalClient | Ticket dial, authority/capability checks, RPC correlation, revisions/generations, replay and aliases | [client](../packages/hermes-protocol/src/client.ts) |
 | Vendored contract | Hermes generated types/shared transport with provenance | [vendor](../packages/hermes-protocol/src/vendor/provenance.json) |
@@ -27,6 +27,8 @@ Mobile. Preserve any unrelated Serve mappings and avoid public Funnel.
 | Playback owner | Bounded TTS sections, one-next-section prefetch and cancellation-safe resources | [playback](../app/src/components/voicePlayback.ts) |
 | Notifications | Local display/dedup, safe action routing and optional foreground monitor | [adapter](../app/src/notifications.ts) |
 | Native share inbox | Cold/warm Android intents, private copies, type/size checks and bounded provider I/O | [module](../app/modules/hermes-sharing/android/src/main/java/net/taild39a23/hermesmobile/sharing/HermesSharingModule.kt) |
+| Android connectivity | Default-network VPN transport changes used as a reconnect hint for Tailscale origins | [module](../app/modules/hermes-connectivity) |
+| Android location | Saved-place geofence callbacks, Automatic Stops capture, Dashboard enrollment and sync | [module](../app/modules/hermes-place-visits) |
 | Share chooser | Explicit recipient, review, image preparation and durable draft import | [chooser](../app/src/sharing/IncomingShareSheet.tsx) |
 | PC notification plugin | Non-blocking, bounded best-effort generic ntfy publication | [hook](../tools/notifications/plugin/phone-notify/__init__.py) |
 
@@ -61,17 +63,26 @@ Queued and unknown admissions have different controls. A started admission is no
 Alias resolution preserves drafts, queued ordering, imported-share identity and image drafts without
 stealing newer navigation. Images removed by a failed send are restored alongside newer edits.
 
+## Inventory, history and images
+
+Home merges live and stored session lists and overlays local work. Filters query the loaded inventory. Connected exact-title lookup lets users find a stored session beyond the cap. Local recovery rows open saved drafts and failed work when a session is missing from the bounded inventory. Sending waits for an authoritative session match.
+
+Chat loads the newest transcript page first, with a page size of 50. The connected client uses the server cursor to load earlier messages. Find searches loaded visible messages. Desktop pinning is shared session metadata.
+
+Sent user images render when transcript content contains supported inline image data. Legacy attachment markers produce an unavailable placeholder while preserving the caption. Assistant tool images use the authenticated, session-scoped gateway file API.
+
 ## Storage
 
 - SecureStore: versioned gateway origin/token credential pair.
 - Origin-scoped SQLite: session cache, text/image drafts, outbox, local saved text and recovery state.
 - Preferences SQLite: local activity visibility, monitor mode and model favourites.
 - Notification SQLite: bounded replay/display deduplication ledger.
+- Task SQLite: bounded parent-scoped observations with an in-memory fallback.
 - Native `noBackupFilesDir`: pending incoming shares and owned copies, excluded from automatic backup.
+- Native Place Visits storage: backup-excluded databases and an encrypted Dashboard enrollment protected by Android Keystore.
 - Cache: temporary capture/playback files and image previews; Android may evict these.
 
-SQLite is not encrypted by application code. Only credentials use SecureStore; do not describe
-the whole history/cache as Keystore-encrypted. Origin scoping isolates work, not multiple Hermes profiles.
+Chat and location databases are app-private and unencrypted by application code. Gateway credentials use SecureStore. Origin scoping separates saved work across gateway endpoints. The gateway serves one profile.
 
 ## Voice
 
@@ -85,18 +96,43 @@ and quiet duration determine the hands-free endpoint. Missing/stale readings, re
 gaps pause it. Playback/capture do not intentionally overlap. Only natural completion of the current
 automatic reply rearms listening. Provisional deltas may precede more tool work, so they are not spoken.
 
+Optional typed-reply speech uses the same exclusive foreground playback owner. A compact strip
+above the composer controls playback of the exact reply to a local typed submission. Stopping
+speech leaves the gateway turn running.
+
 ## Android sharing
 
 Intents create reviewable inbox items; they do not execute commands or submit prompts. Image source
 types/signatures and byte limits are checked. Provider work has a 15-second whole-share deadline
 and two bounded daemon workers. Timed-out workers cannot commit and clean late staging files.
-Two non-returning providers can occupy those workers until recovery/restart; other inbox/text work remains usable.
+Two non-returning providers can occupy both workers. Further image shares can report busy until
+a worker returns or the app process restarts. Other inbox and text work can continue.
+The inbox budgets 256 MiB, with image intake accounting for retained and staged files against a
+240 MiB threshold. The remaining 16 MiB covers bounded text manifests and metadata. Image writes
+also leave 64 MiB of device storage free. A limit rejection keeps previously saved items available
+to open or discard.
 
 The chooser retains the selected canonical destination, checks navigation/endpoint identity and
 lets the owner edit text. It creates independent preview copies, uploads supported images, and
 checkpoints the combined draft before discarding the native source. Retry uses the import identity
 to avoid appending twice. No automatic send. A freshly redelivered OS intent can still produce
 another reviewable item; identical intentional shares are not collapsed by content.
+
+## Private place visits
+
+The Android Expo module owns opt-in geofencing, an app-private store excluded from Android
+backup, and a bounded native sync queue. Android supplies dwell and exit callbacks. The module
+keeps geofence centres locally and syncs place names, approximate intervals, and known gaps
+directly to the paired Home Dashboard. Its Keystore-backed credential is separate from Hermes
+pairing. The dashboard retains 90 days and exposes an owner-only Weekly Review query.
+See [ADR 0013](adr/0013-private-place-visits.md) and the [wire contract](plans/place-visits-v1-contract.md).
+
+Automatic Stops has separate opt-in, capture registration and upload status. With precise and
+background location granted, Android supplies periodic readings. The app queues timestamped
+coordinates for the paired Dashboard. A failed registration keeps consent and offers a capture
+retry. Terminal TLS failure holds uploads for explicit retry and a current-enrollment 401 requires
+re-pairing. See the [integration handoff](plans/automatic-stops-dashboard-handoff.md) for the mobile
+wire contract and staged Dashboard work.
 
 ## Notification delivery
 
@@ -108,6 +144,9 @@ The PC/ntfy tier is independent and best-effort. It uses generic messages/sessio
 previews, and has filtering/deduplication/worker limitations. The two tiers may overlap. See
 [notification operations](../NOTIFICATIONS.md) and [acceptance](verification.md).
 
-## Conversational preview extension (18 November 2026)
+## Conversation presets and observed tasks
 
-The 0.3.2 preview adds per-session presets, a shared foreground speech lease and bounded observed-task state. The optional `hermes-tasks.db` cache is separate from drafts/outbox and can fail into memory. Child transcripts stay parent-scoped; stopping speech, stopping a child and stopping the parent remain separate operations. See [ADR 0012](adr/0012-shared-conversation-controls-and-observed-tasks.md) and the [release's acceptance limits](releases/0.3.2.md). Native duplex voice and paid API fallback are not enabled.
+Conversation presets apply explicit per-session choices through gateway mutations. Observed tasks
+come from events on subscribed parent sessions, with bounded local storage. Child reads and stops
+retain the parent scope. Speech, child task and parent turn each have separate stop controls.
+See [ADR 0012](adr/0012-shared-conversation-controls-and-observed-tasks.md).

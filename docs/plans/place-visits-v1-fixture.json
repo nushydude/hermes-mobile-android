@@ -1,0 +1,33 @@
+{
+  "origin": "https://dashboard.example.ts.net:8444",
+  "weekStart": "2026-11-23",
+  "batch": {
+    "records": [
+      {
+        "type": "place",
+        "id": "1f5de84a-9ae0-4283-84b7-33fa7a0f21af",
+        "revision": 1,
+        "name": "Work",
+        "kind": "work",
+        "active": true
+      },
+      {
+        "type": "visit",
+        "id": "287e1097-e290-4d8c-b340-1514dbaa1690",
+        "revision": 2,
+        "placeId": "1f5de84a-9ae0-4283-84b7-33fa7a0f21af",
+        "start": 1795644000000,
+        "end": 1795672800000,
+        "state": "complete"
+      },
+      {
+        "type": "gap",
+        "id": "c24b51f0-38d3-435e-b9f2-70981860a6a5",
+        "revision": 1,
+        "start": 1795557600000,
+        "end": 1795557600000
+      }
+    ]
+  },
+  "ack": { "ok": true }
+}

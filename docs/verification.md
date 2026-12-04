@@ -3,7 +3,84 @@
 Host tests, gateway probes, installation and phone acceptance establish different things.
 This distinction is part of the release process; see [current status](STATUS.md).
 
-## Offline checks
+## Automated checks without a phone
+
+With Node.js 24, Python 3, PowerShell 7 and an [Android toolchain](development.md#toolchain), run:
+
+```sh
+npm ci
+npx playwright install chromium
+npm run test:offline
+```
+
+The aggregate runs cleanup-script tests, type and format checks, host suites and the benchmark.
+It then builds and tests the Web export, bundles Android JavaScript and runs native Android checks.
+The [CI workflow](../.github/workflows/ci.yml) splits these steps across host, browser and Android jobs.
+The checks use synthetic data. Initial provisioning may download dependencies, browsers and SDK tools.
+
+| Command | What it verifies |
+| --- | --- |
+| `npm run typecheck` / `npm run format:check` | Check TypeScript workspaces and the configured first-party JavaScript/TypeScript formatting scope. |
+| `npm run test:host` | Run protocol, app, preference, plugin and host-tool suites with fixtures. |
+| `npm run bench` | Measure deterministic cache and state work using a synthetic app manager workload. |
+| `npm run test:android:cleanup` | Exercise emulator and Gradle cleanup commands with test substitutes. |
+| `npm run web` | Serve the Expo browser fixture on localhost with live reload. Stop it with Ctrl+C when finished and verify the server stopped. |
+| `npm run build:web` | Export the browser fixture to `.artifacts/web`. |
+| `npm run test:web` | Build the site into `.artifacts/web`, serve it on loopback and exercise the shared Home, Chat and Settings screens. Failure traces and screenshots are in `.artifacts/web-test-results`. |
+| `npm run build:android:bundle` | Export the Android JavaScript bundle and assets into `.artifacts/bundle`. |
+| `npm run test:android` | Generate or refresh the Android project, compile Connectivity, run the Sharing and Place Visits JVM suites and compile the Place Visits instrumentation sources. |
+| `npm run test:android -- -Offline` | Run the same Android tasks with cached tooling and dependencies. Add `-SkipPrebuild` when using an existing, current generated Android tree. |
+| `npm run android:preview` | Package a standalone arm64 Android Preview APK on Windows. See [signing](development.md#signing-and-update-identity) before building for an existing install. |
+
+Android checks and APK builds use a single-use Gradle JVM and compile Kotlin in-process so
+their JVMs exit after the run. Standard Android checks run without a device. If you started an
+emulator for a test run, pass its exact local adb serial to close it on success or failure.
+
+```powershell
+npm run test:android -- -Offline -EmulatorSerial emulator-5554
+```
+
+For teardown after separate device tests or older Gradle runs, use the appropriate command below.
+Run the Gradle cleanup after all builds sharing the workspace Gradle home have finished.
+
+```powershell
+npm run android:cleanup -- -EmulatorSerial emulator-5554
+npm run android:cleanup
+```
+
+The emulator command targets one local serial and verifies both adb disconnection and console
+shutdown. Gradle cleanup targets matching daemons using the workspace-local `.toolchain/gradle`
+home. In the runner's teardown, confirm the resources it started have exited and record the
+result. Preserve shared processes, the adb server, SDK, AVD data, caches and APKs.
+[Test and build teardown](../AGENTS.md#test-and-build-teardown)
+
+### Browser scenarios
+
+| URL path | Scenario |
+| --- | --- |
+| `/` | Sessions, text and image drafts, and failed work. |
+| `/?scenario=recovery` | Local work outside the loaded session inventory. |
+| `/?scenario=transcript-history` | Sample chats with earlier transcript pages. |
+| `/?scenario=typed-audio` | Typed-reply audio controls backed by synthetic playback. |
+| `/?scenario=places` | Place Visits. Add `&recovery=sync` or set the recovery value to `connection`, `permission`, `pairing`, `capture` or `tls`. |
+
+These scenarios exercise shared screen behaviour with in-memory adapters. The browser suite uses
+a fresh loopback server on port 4173 and fails on unexpected external requests, WebSockets,
+uncaught browser exceptions or console errors. Android runtime acceptance covers location after
+reboot, permissions, native audio, share intents and TalkBack.
+
+The [source audit](audits/2026-11-29-source-audit.md) has checks at these boundaries.
+
+| Finding | Automated verification |
+| --- | --- |
+| AUD-010, AUD-002, AUD-003 | Android capture generation, transport and enrollment checks, plus browser recovery, retry and consent scenarios. |
+| AUD-004 | Host inventory and recovery tests plus a browser journey that opens saved work from Home. |
+| AUD-005, AUD-006 | The benchmark and the native Android job in the verification workflow. |
+| AUD-007 | Host checks of setup credential guidance and the QR command's terminal guard. |
+| AUD-008 | Android JVM tests for aggregate inbox accounting and free-space controls. |
+| AUD-009 | Browser bounds and accessibility state checks at 320 px portrait width. |
+
+## Host checks and contract drift
 
 From the repository root:
 
@@ -21,34 +98,8 @@ source checkout. Set `HERMES_SOURCE` if it is not in the default location; a mis
 not a successful drift check.
 Dependency/bootstrap tools may need network access independently of the test traffic.
 
-### Android teardown
-
-Android checks and APK builds use single-use Gradle processes and compile Kotlin in-process.
-Standard Android checks run without a device. If the runner starts an emulator, it passes the
-exact local adb serial so shutdown runs after either result.
-
-```powershell
-npm run test:android -- -Offline -EmulatorSerial emulator-5554
-```
-
-For a separate device test, the runner calls `npm run android:cleanup -- -EmulatorSerial emulator-5554`
-from its teardown. Cleanup verifies that the emulator has disconnected from adb and closed its
-console. For older Gradle runs, `npm run android:cleanup` stops daemons under the workspace Gradle
-home once all builds sharing it have finished. The SDK, AVD data, Gradle caches and APKs stay available.
-
-Native share-policy and blocked-provider tests:
-
-```powershell
-. tools/android/env.ps1
-Push-Location app/android
-try {
-  .\gradlew.bat :hermes-sharing:testDebugUnitTest --console=plain --no-daemon '-Pkotlin.compiler.execution.strategy=in-process'
-} finally { Pop-Location }
-```
-
-Prebuild/autolinking must exist first. JVM results do not prove Android intent delivery or grant
-lifetime. Historical 0.3.0 evidence combines a full baseline with affected-suite reruns: **294 host
-checks + 2 plugin checks + 5 JVM checks = 301 distinct checks**, not 301 physical phone tests.
+Use `npm run test:android` for the Sharing JVM tests. Use a handset to verify
+intent delivery and URI grant lifetime.
 
 ## Performance capture
 
@@ -56,7 +107,7 @@ checks + 2 plugin checks + 5 JVM checks = 301 distinct checks**, not 301 physica
 state manager; see [the benchmark guide](../tools/bench/README.md). It needs no phone. Phone
 captures add frame times and the app's own timings. They need an owner-authorized Preview install.
 
-1. In Home settings, turn on **Collect response timings**. The switch is remembered across
+1. Open **Settings → About → Diagnostics** and turn on **Collect response timings**. The switch is remembered across
    restarts (the timings are not), so to capture `cache_restore_ms` and the first
    `connect_ready_ms`, force-stop and reopen the app with it on. Changing gateway clears timings
    and pauses collection until the next start or toggle.
@@ -69,8 +120,8 @@ captures add frame times and the app's own timings. They need an owner-authorize
    - **Streaming:** ask for a reply of about 4,000 characters and keep the chat open until it
      completes.
    - **Opening:** from Home, open five different chats in sequence, returning to Home between them.
-4. After each scenario, tap **Copy response timings** and save the clipboard next to the frame
-   file. It holds trace stages, duration samples (`persist_ms` with payload size,
+4. Return to **Settings → About → Diagnostics**, tap **Copy response timings**, and save the
+   clipboard next to the frame file. It holds trace stages, duration samples (`persist_ms` with payload size,
    `session_open_ms`, `connect_ready_ms`, `cache_restore_ms`) and render counts for `ChatScreen`,
    timeline items, the live message and the composer. Turn the switch off and on to clear it
    between scenarios.
@@ -88,7 +139,8 @@ These use the real gateway; read the [smoke guide](../tools/smoke/README.md) bef
 | `npm run probe:package` | Read-only inventory/resume/detach of an idle Desktop session; no submission. |
 | `node tools/smoke/model-options-probe.mjs` | Read-only catalog/metadata checks; compiled protocol runtime must exist. |
 | `node tools/smoke/reasoning-picker.mjs` | Creates/resumes/mutates/archives owned idle fixtures; no LLM turn. |
-| `npm run probe:app` | Creates owned fixtures and real agent/image turns, then archives; native adapters mocked. |
+| `npm run probe:app` | Runs text turns and image upload/readback on owned fixtures, then archives them. Native adapters are mocked. |
+| `npm run probe:rename` | Creates and renames an owned idle fixture. Archives it unless `HERMES_MOBILE_KEEP_RENAME_TEST=1`. |
 | `npm run probe:recovery` | Creates fixtures, deletes one and tests reconnect/receipt behaviour; remaining fixture archived. |
 | `npm run smoke` | Attended protocol exercise, with real prompts/uploads; separate Desktop/approval checks required. |
 
@@ -99,11 +151,41 @@ read auth.json, print raw credential-bearing errors or mutate personal sessions.
 
 ## APK checks
 
-Record source/version identity, build outcome, byte size/SHA256, signing certificate, application
-ID and Android manifest. Verify embedded JavaScript, native module export where relevant, cleartext
-disabled, RECORD_AUDIO present, remoteMessaging-only foreground service and one required icon font.
-Credential scanning must report counts rather than credential values. Local historical evidence
-is under ignored `.artifacts/`; portable release facts belong in [release notes](releases/README.md).
+After the [guarded Preview command](development.md#build-modes) succeeds, inspect the exact APK
+you intend to retain or install. The packaging command verifies the staged signature and expected
+certificate before replacing the previous Preview. The checks below establish the full release identity.
+Use Android SDK Build Tools and Command-line Tools. Replace `<version>` with the installed
+build-tools version.
+
+```powershell
+. tools/android/env.ps1
+$apk = (Resolve-Path .artifacts/hermes-mobile-preview.apk).Path
+$buildTools = Join-Path $env:ANDROID_HOME 'build-tools/<version>'
+Get-Item -LiteralPath $apk | Select-Object Name, Length
+Get-FileHash -LiteralPath $apk -Algorithm SHA256
+& (Join-Path $buildTools 'apksigner.bat') verify --verbose --print-certs $apk
+& (Join-Path $buildTools 'aapt.exe') dump badging $apk
+apkanalyzer manifest print $apk
+apkanalyzer files list $apk
+```
+
+Confirm the signature, expected certificate for in-place updates, application ID, versionName,
+versionCode, ABI and embedded JavaScript. Inspect the packaged manifest for disabled cleartext,
+`RECORD_AUDIO`, the remoteMessaging service and share intent exports. Check the required Ionicons
+font and the native modules relevant to the release. Record source identity, results, APK hash and
+verified teardown. Credential scans should output match counts only. Keep local evidence under
+`.artifacts/` and portable facts in [release records](releases/README.md).
+
+## Place visits pilot
+
+`npm run test:android` runs the Place Visits JVM suites and compiles the instrumentation sources.
+Run the instrumentation tests separately on Android.
+
+On an authorized staging handset, the module's instrumentation tests exercise a private synthetic
+store. The owner's pilot separately checks Android permission changes, real arrival and exit,
+offline catch-up, pause, reboot, Doze, force-stop recovery, and battery use with recording off and
+on. Its staging Dashboard uses a temporary store and the versioned pairing and ingest paths.
+See the [agreed pilot and release order](plans/2026-11-27-place-visits.md).
 
 ## Installation
 
@@ -117,13 +199,17 @@ an update failure. The owner requested to perform device behaviour testing perso
 - Open a chat and use Android Back to return to the sessions list. Check that Back dismisses the
   keyboard or an open sheet first and follows Android's default behavior from the list.
 - Three concurrent sessions; no stream loss while switching; Desktop-phone handoff both directions.
-- Long-press actions, exact selection/quotes, loaded-message Find, history anchors and long-chat scrolling.
+- Long-press actions, exact selection/quotes, loaded-message Find and long-chat scrolling.
+- A chat with earlier history retains its visible messages as rows load. The control disappears
+  at the final page. Check inline sent images and caption preservation for unavailable legacy images.
 - Text/image drafts across navigation/restart; filters/counts including image-only drafts.
 - Growing composer, keyboard, large text, touch targets and TalkBack labels.
 - Camera/gallery and cold/warm Android shares, multiple images, HEIC, offline/cancel recovery and correct recipient.
 - Explicit model/provider/reasoning choices, effective effort, deferred change and favourites after restart.
 - Hands-free calibration, speech/pause feedback, automatic exactly-once send, quiet/noisy rooms and fallback.
 - Review-first long wait, matching reply playback, controls, headset routing and background/navigation cleanup.
+- With **Read typed replies aloud** enabled, check the compact controls, composer focus and TalkBack
+  focus after stopping reply audio. Check that a stopped turn produces no auto-play.
 - Local notifications while backgrounded/locked, safe actions, deep links and channel/watch settings.
 - PC/ntfy with Hermes Mobile closed, request resolution/clear, path overlap and Windows logon startup.
 - Network loss/reconnect, offline outbox, replay gaps and uncertain-delivery recovery.

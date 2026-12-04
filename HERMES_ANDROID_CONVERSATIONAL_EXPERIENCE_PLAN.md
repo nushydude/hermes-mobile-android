@@ -1,5 +1,9 @@
 # Hermes Android conversational experience: architecture and implementation proposal
 
+> Dated proposal and execution context. Use [current architecture](docs/architecture.md),
+> [status](docs/STATUS.md) and the [full-screen hands-free design](docs/designs/handsfree-v2/DESIGN.md)
+> for today's app behaviour and navigation.
+
 **Date:** 17 November 2026, Australia/Sydney  
 **Status:** Subsequent owner authorization implemented the safe preview scope through Phases 0, 1, 2, 4 and 5 with independent review/remediation. Phase 3 is evaluated and deferred. Phase 6 has a built 0.3.2 (9) candidate and host/package evidence; owner device/performance acceptance remains open. See the [execution record](docs/plans/conversational-experience-execution.md) and [release](docs/releases/0.3.2.md). Original research and conditional future gates below remain applicable.
 **Original investigation scope:** Planning only. Preserve ongoing audit repairs, existing shared Hermes sessions, memory, tools, skills, desktop handoff and operator approval boundaries.

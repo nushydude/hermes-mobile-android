@@ -6,9 +6,10 @@ packages/hermes-protocol/src/vendor/
 
 # Generated, installed or local-only trees.
 app/android/
-app/modules/hermes-sharing/android/
+app/modules/*/android/
 node_modules/
 .artifacts/
 .toolchain/
 .codex/
+.hermes/
 .local/

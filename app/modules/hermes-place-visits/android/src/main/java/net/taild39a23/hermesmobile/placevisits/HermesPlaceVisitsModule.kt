@@ -199,16 +199,20 @@ class HermesPlaceVisitsModule : Module() {
       val activity = appContext.currentActivity ?: throw IllegalStateException("activity_unavailable")
       check(PlaceVisitCapture.foreground(activity)) { "foreground_permission_required" }
       activity.runOnUiThread {
-        if (Build.VERSION.SDK_INT == 29) activity.requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION),17307)
-        else if (Build.VERSION.SDK_INT >= 30) activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${activity.packageName}")))
+        try {
+          if (Build.VERSION.SDK_INT == 29) activity.requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION),17307)
+          else if (Build.VERSION.SDK_INT >= 30) activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${activity.packageName}")))
+        } catch (_: Exception) {}
       }
     }
     AsyncFunction("openLocationSettings") {
       val activity = appContext.currentActivity ?: throw IllegalStateException("activity_unavailable")
       activity.runOnUiThread {
-        val enabled = PlaceVisitCapture.locationEnabled(activity)
-        val intent = if (enabled) Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${activity.packageName}")) else Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
-        activity.startActivity(intent)
+        try {
+          val enabled = PlaceVisitCapture.locationEnabled(activity)
+          val intent = if (enabled) Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${activity.packageName}")) else Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+          activity.startActivity(intent)
+        } catch (_: Exception) {}
       }
     }
   }

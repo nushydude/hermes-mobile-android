@@ -248,7 +248,7 @@ try {
     record('delta_reconstruction',{characters:reconstructed.length,completion_characters:finalText.length, matches_completion:reconstructed === finalText});
     if (!reconstructed || reconstructed !== finalText) throw new Error('Replayed deltas do not reconstruct the completed response');
     const version = latestVersion(channel.events,sid,snapshot.revision,snapshot.execution_generation);
-    const mutate = (params:Json) => mutateWithRetry(channel!.call.bind(channel),params,(fresh:Json) => record('mutation_retry',fresh));
+    const mutate = (params:Json) => mutateWithRetry(channel!.call.bind(channel),params,(fresh?:Json) => record('mutation_retry',fresh));
     const renamedTitle = `Hermes Mobile smoke ${randomUUID()}`;
     let mutation = await mutate({session_id:sid,request_id:randomUUID(),expected_revision:version.revision,operation:'rename',payload:{title:renamedTitle}});
     record('rename',{result_shape:shape(mutation), revision:mutation.revision});

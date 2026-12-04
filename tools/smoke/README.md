@@ -1,58 +1,63 @@
-# Gateway protocol smoke probe
+# Gateway smoke checks
 
-Set `HERMES_MOBILE_GATEWAY_URL` to your HTTPS gateway origin, and optionally `HERMES_HOME` to your Hermes home, then run `node tools/smoke/probe.ts`. Node 24 runs this TypeScript directly. These probes contact a live gateway; exercise and handoff modes create or modify their own fixture sessions.
-The script reads the provisioned token directly from the Hermes `.env`, connects only
-to the configured Tailscale HTTPS endpoint, refuses a gateway without session authority,
-and prints shapes and counts rather than stored chat text. It saves the same evidence
-under the ignored `runs/` directory. It never records the token or WebSocket ticket.
+Run from the repository root with Node 24 and workspace dependencies installed. Set
+`HERMES_MOBILE_GATEWAY_URL` to the HTTPS origin of your gateway. Set `HERMES_HOME` if it lives
+outside the default location. The tools read the deployment token from the Hermes home's
+`.env` and require canonical session authority. See [PC setup](../../PC_SETUP.md#provision-the-phone).
 
-`node tools/smoke/probe.ts --resume-desktop` additionally finds an idle desktop-created
-stored session with at least one message, resumes it, reports the shape and count of its messages, then detaches.
-It never submits or edits that session.
+These checks contact the live gateway and some submit prompts or mutate fixture sessions. Use
+synthetic content and only your own deployment. Keep ignored `tools/smoke/runs/` and
+`.artifacts/` evidence private. It can contain fixture titles, session and request identifiers,
+synthetic replies, handoff markers and the command inspected for a handoff approval. Review
+and redact any excerpts before sharing them. [Full verification matrix](../../docs/verification.md)
 
-`node tools/smoke/probe.ts --exercise` creates its own GUI session, submits a test
-prompt, prints every event's type and shape, deliberately disconnects on the first
-streamed delta, mints a new ticket, replays and resumes, renames and archives only its
-own new session, uploads a generated two-colour PNG and submits it. It performs real agent turns
-and leaves a test chat and uploaded image on the gateway. It never automatically
-answers approvals. It prints the answer to the new test image (not old chat text) so
-the operator can judge whether it understood the image. A manual desktop handoff and approval test remain required for
-Milestone 2. An incomplete or failed action exits nonzero.
+## Inventory and shared sessions
 
-The exercise saves a generated 64×64 image with a red left half and blue right half
-in ignored `runs/`, and records its SHA-256 digest for comparison to the uploaded file.
-The response must be a two-key JSON object with left red and right blue; inspect the
-printed answer and fixture as well. It reconnects at a live delta and requires replay
-and live deltas to reconstruct the final response. Revision conflicts and stale
-generations are retried once with fresh fences and the original request ID.
+| Command | Gateway activity |
+| --- | --- |
+| `node tools/smoke/probe.ts` | Checks the handshake, capabilities, runtime metadata, and live and stored inventories. Reports shapes and counts. |
+| `node tools/smoke/probe.ts --resume-desktop` | Resumes a nonempty idle Desktop session in the first 100 stored rows, with an idle nonempty GUI session as fallback. Reports transcript shape and count, then detaches. |
+| `npm run probe:package` | Compiles the protocol package and checks connect, inventory, resume and detach through it. Requires a nonempty idle Desktop session. |
+| `node tools/smoke/probe.ts --exercise` | Runs two real turns in its own GUI fixture, tests replay, renames and archives that fixture, and uploads and submits a generated PNG. |
+| `npm run smoke` | Runs `--resume-desktop` and `--exercise` in sequence. |
 
-`node tools/smoke/probe.ts --handoff` creates and attaches a fresh titled GUI session,
-prints its title and ID, and accepts line-based commands. Open that session on desktop.
-`send <text>` submits from the script; `wait <marker>` watches the session for text;
-`wait-event <type> [prompt_id]` waits for a new named session event, optionally
-matching a specific approval ID; `pending` inspects an approval and prints its ID;
-`approve <choice>` responds only with an exact offered choice. Approval choices are
-never sent automatically. `quit` detaches. Existing user sessions are not mutated.
-Wait checks advance a cursor, and `send` starts a new checkpoint before submission,
-so previously observed events cannot satisfy a later check.
+The exercise disconnects on a nonempty live delta and requires replay plus live deltas to
+reconstruct the exact completed response. Revision and generation conflicts get one retry
+with fresh fences and the original request ID. The ignored evidence includes the 64×64
+red-left and blue-right image, its SHA-256 and the response. The check requires a two-key JSON
+object with those exact color associations. Failures exit nonzero. The archived fixture and
+uploaded image remain on the gateway. A failure before the archive step can leave an open fixture.
 
-Run offline checks with `node --test tools/smoke/core.test.mjs`.
+## Attended Desktop handoff
 
-Read-only model selection check: `npx tsc -p tools/smoke/tsconfig.protocol-probe.json`, then
-`node tools/smoke/model-options-probe.mjs`. Compares global configured and unfiltered model catalogs,
-checks a stored Desktop session's configured catalog without resuming it, and verifies the runtime's
-create-provider support. Prints model/provider names and counts only, never credentials or raw
-transport errors. No sessions are created or modified. Evidence is saved under ignored `.artifacts/`.
+Run `node tools/smoke/probe.ts --handoff` and open the printed fixture title in Desktop.
 
+- `send <text>` submits synthetic text and starts a new event checkpoint.
+- `wait <marker>` waits for matching text after the checkpoint.
+- `wait-event <type> [prompt_id]` waits for a new event and can require the exact approval ID.
+- `pending` inspects the current approval and prints its ID, command and offered choices.
+- `approve <choice>` sends an exact offered choice when the operator enters it.
+- `quit` detaches and leaves the fixture for follow-up or cleanup.
 
-## Later focused probes
+Waits advance the event checkpoint, so an old approval settlement cannot satisfy a later
+check. Archive only the fixture created by this run when you finish. Recorded Desktop and
+approval observations are in the [dated protocol evidence](../../PROTOCOL_CONTRACT.md#approval-tests).
+
+Run offline replay, mutation-retry and handoff parsing checks with
+`node --test tools/smoke/core.test.mjs`.
+
+## Models and reasoning
 
 First compile the protocol runtime with `npx tsc -p tools/smoke/tsconfig.protocol-probe.json`.
-`node tools/smoke/reasoning-picker.mjs` then creates/resumes an owned idle GUI fixture, mutates the
-eight Hermes reasoning policies, tests null reset/invalid rejection, records requested/effective
-levels and archives its fixtures. It makes no prompt/LLM turn and does not change global defaults.
-It is a mutating fixture probe, not read-only. The provider can clamp further; a successful policy
-mutation does not prove native provider support.
+
+- `node tools/smoke/model-options-probe.mjs` reads the global configured and unfiltered model
+  catalogs, reads a Desktop session's configured catalog if a row is available, and checks
+  creation-provider support. It applies the mobile provider policy and records available
+  catalog metadata without opening or changing a chat.
+- `node tools/smoke/reasoning-picker.mjs` creates and resumes an owned idle GUI fixture, changes
+  through the eight Hermes effort levels, tests null reset and invalid rejection, and archives
+  the fixture. The check exercises session metadata without an LLM turn. Provider execution
+  can clamp further than the effective level shown in metadata.
 
 The reasoning and latency probes use a fresh UUID-suffixed title for each fixture. Titled
 `session.create` can resolve an existing chat, so these probes no longer recover or archive chats
@@ -60,10 +65,11 @@ by matching a fixed title. Interrupted runs can leave an owned fixture behind; u
 session ID for deliberate cleanup. Evidence files alone are not permission to mutate a session
 on a different configured gateway.
 
-The model-options probe also applies the mobile OpenAI plus saved custom/local provider policy.
-The gateway's explicit_only flag alone includes borrowed CLI logins on this installation. Neither
-that flag nor a reasoning boolean supplies a complete per-model effort enum. See the later
-corrections in [PROTOCOL_CONTRACT.md](../../PROTOCOL_CONTRACT.md).
+The gateway's `explicit_only` catalog included CLI logins in the observed deployment.
+Use the [model and reasoning ADR](../../docs/adr/0008-model-and-reasoning-controls.md)
+for the mobile provider and effort policy.
+
+## Audio and timing
 
 Audio and latency probes perform real gateway/provider work with bounded synthetic fixtures.
 They are not part of offline `test:host` and do not establish physical microphone/playback quality.
@@ -80,7 +86,8 @@ free-allowance, provider and local-workload prerequisites are verified.
 Offline `node tools/smoke/timing-summary-cli.mjs <result-file> ...` groups labeled
 baseline/candidate files, reporting median, nearest-rank p95, sample counts,
 failed/incomplete runs and missing stages. Include only comparable workloads;
-failures and incomplete stages are not zero-latency samples. The app's "Copy response timings" export is
+failures and incomplete stages are not zero-latency samples. In **Settings → About → Diagnostics**,
+the **Copy response timings** export is
 `{ "events": [...], "samples": [...], "renders": {...} }`. Wrap one trace's events as
 `{ "arm": "baseline", "result": "passed", "events": [...] }` with one trace per file. Wrap a
 whole capture's `samples` and `renders` without `events` to get nearest-rank p50/p90/p95/max

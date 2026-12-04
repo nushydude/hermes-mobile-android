@@ -6,6 +6,7 @@ import * as SQLite from "expo-sqlite";
 import {
   CanonicalClient,
   JsonRpcGatewayError,
+  SessionUnavailableError,
   randomUUID,
   type GatewayEvent,
   type PendingSubmission,
@@ -14,6 +15,7 @@ import type { AppState, ChatState, QueuedEdit, SessionRow } from "../types";
 import {
   compactActivity,
   emptyChat,
+  historyRowKey,
   mergeSessions,
   reduceEvent,
   snapshotChat,
@@ -31,6 +33,17 @@ import { vpnStatus } from "./vpnStatus";
 const BASE = "hermes.baseUrl",
   TOKEN = "hermes.token",
   CONFIG = "hermes.config.v1";
+export const PROVISIONAL_SESSION_PREFIX = "creating:";
+export function isProvisionalSessionId(id: string | null | undefined): boolean {
+  return typeof id === "string" && id.startsWith(PROVISIONAL_SESSION_PREFIX);
+}
+function filterPersistedRecord<T>(record: Record<string, T>): Record<string, T> {
+  const keys = Object.keys(record);
+  if (!keys.some((key) => isProvisionalSessionId(key))) return record;
+  const next: Record<string, T> = {};
+  for (const key of keys) if (!isProvisionalSessionId(key)) next[key] = record[key];
+  return next;
+}
 type Credentials = { version: 1; origin: string; token: string };
 const cacheKey = (origin: string) => `state:${origin}`;
 const usesTailscale = (origin: string) =>
@@ -56,6 +69,17 @@ const mergeDraftImages = (
 ) => [...new Map([...a, ...b].map((image) => [image.path, image])).values()];
 const asObject = (v: unknown): Record<string, any> =>
   v && typeof v === "object" ? (v as Record<string, any>) : {};
+type TranscriptPage = { rows: unknown[]; next_cursor: string | null; reset?: boolean };
+function prependTranscriptRows(older: unknown[], current: unknown[]) {
+  const existing = new Set(current.map(historyRowKey));
+  return [
+    ...older.filter((row) => {
+      const key = historyRowKey(row);
+      return key === undefined || !existing.has(key);
+    }),
+    ...current,
+  ];
+}
 function restorePosition<T extends { submission_id: string; enqueue_order: number }>(
   current: T[],
   item: T,
@@ -130,6 +154,18 @@ export class AppManager {
   private operationVersions = new Map<string, number>();
   private draftVersions = new Map<string, number>();
   private transcriptVersions = new Map<string, number>();
+  private transcriptReads = new Map<string, { navigation?: number }>();
+  private transcriptConnectionRevision = 0;
+  private pendingCreates = new Map<
+    string,
+    {
+      promise: Promise<string>;
+      options: Record<string, unknown>;
+      epoch: number;
+      revision: number;
+    }
+  >();
+  private promotedCreates = new Map<string, string>();
   private inventoryFlight: {
     client: CanonicalClient;
     epoch: number;
@@ -216,8 +252,8 @@ export class AppManager {
             }),
           )
         : this.state.sessions,
-      chats: this.state.chats,
-      drafts: this.state.drafts,
+      chats: filterPersistedRecord(this.state.chats),
+      drafts: filterPersistedRecord(this.state.drafts),
       draftRevision: ++this.draftRevision,
       outbox: this.state.outbox,
       historyTruncated: this.state.historyTruncated,
@@ -272,7 +308,12 @@ export class AppManager {
     const origin = this.baseUrl;
     const revision = ++this.draftRevision,
       epoch = this.endpointEpoch;
-    const data = JSON.stringify({ version: 1, origin, revision, drafts: this.state.drafts });
+    const data = JSON.stringify({
+      version: 1,
+      origin,
+      revision,
+      drafts: filterPersistedRecord(this.state.drafts),
+    });
     const write = this.writes
       .catch(() => {})
       .then(async () => {
@@ -413,6 +454,7 @@ export class AppManager {
       await SecureStore.deleteItemAsync(BASE);
       await SecureStore.deleteItemAsync(TOKEN);
     }
+    if (this.disposed) return;
     this.watchConnectivity();
     if (credentials) {
       this.update({
@@ -486,9 +528,10 @@ export class AppManager {
     const chats = Object.fromEntries(
       Object.entries(c.chats ?? {}).map(([id, value]) => {
         const chat = value as ChatState;
-        return [id, { ...chat, blocks: compactActivity(chat.blocks ?? []) }];
+        return [id, { ...chat, cursor: undefined, blocks: compactActivity(chat.blocks ?? []) }];
       }),
     );
+    this.recent = this.recent.filter((id) => !chats[id]?.sessionUnavailable);
     this.update({
       sessions: (c.sessions ?? []).map((row: SessionRow) => ({
         ...row,
@@ -541,7 +584,7 @@ export class AppManager {
           messages: [],
           blocks: [],
           liveText: "",
-          cursor: null,
+          cursor: undefined,
           usage: null,
           partialUnavailable: false,
         };
@@ -842,6 +885,8 @@ export class AppManager {
         const previous = this.client;
         this.endpointEpoch++;
         this.pinStates.clear();
+        this.pendingCreates.clear();
+        this.promotedCreates.clear();
         this.modelCatalogue = null;
         this.modelCatalogueFlight = null;
         conversationDiagnostics.setEnabled(false);
@@ -856,6 +901,7 @@ export class AppManager {
         this.events = [];
         this.snapshotCutoffs.clear();
         this.transcriptVersions.clear();
+        this.transcriptReads.clear();
         this.secret?.reject(new Error("Gateway changed"));
         this.secret = null;
         if (changing || binding) {
@@ -928,13 +974,22 @@ export class AppManager {
       getToken: async () => credentials.token,
       onState: (connection) => {
         if (this.client !== client || !active) return;
+        let chats = this.state.chats;
+        if (this.state.connection === "ready" && connection !== "ready") {
+          this.transcriptConnectionRevision++;
+          this.transcriptReads.clear();
+          chats = { ...chats };
+          for (const [id, chat] of Object.entries(chats)) {
+            if (chat.cursor != null) chats[id] = { ...chat, cursor: undefined };
+          }
+        }
         if (connection === "connecting" || connection === "reconnecting")
           dialTimer ??= conversationDiagnostics.startTimer();
         else {
           if (connection === "ready") conversationDiagnostics.sample("connect_ready_ms", dialTimer);
           dialTimer = null;
         }
-        this.update({ connection });
+        this.update({ connection, chats });
         if (active && connection === "ready") {
           void this.refreshSessions().catch(() => {});
           void this.reopen().catch(() => {});
@@ -942,6 +997,7 @@ export class AppManager {
       },
       onSnapshot: (sessionId, snapshot, reason) => {
         if (this.client !== client || !active) return;
+        this.transcriptReads.delete(sessionId);
         this.transcriptVersions.set(sessionId, (this.transcriptVersions.get(sessionId) ?? 0) + 1);
         this.flushEvents();
         this.snapshotCutoffs.set(sessionId, {
@@ -955,6 +1011,7 @@ export class AppManager {
         );
         if (this.state.activeSessionId === sessionId && this.state.historyOpenError)
           this.update({ historyOpenError: false });
+        this.confirmTranscript(sessionId);
         void reconcileSnapshot(credentials.origin, sessionId, snapshot).catch(() => {});
       },
       onEvent: (event) => {
@@ -1004,10 +1061,13 @@ export class AppManager {
         if (!this.eventTimer) this.eventTimer = setTimeout(() => this.flushEvents(), 50);
       },
       onSessionUnavailable: (sessionId) => {
-        if (this.client === client && active)
-          void this.forgetSession(sessionId, true).catch(() =>
-            this.update({ error: "Could not save session recovery." }),
-          );
+        if (this.client === client && active) {
+          void this.forgetSession(sessionId, true).catch(() => {
+            if (this.client === client && active)
+              this.update({ error: "Could not save session recovery." });
+          });
+          if (this.inventoryFlight?.client === client) this.inventoryFlight.again = true;
+        }
       },
       onPartialUnavailable: (sessionId) => {
         if (this.client !== client || !active) return;
@@ -1162,15 +1222,26 @@ export class AppManager {
       chats = { ...this.state.chats },
       affected = new Set<string>(),
       unread = new Set<string>();
+    let shouldPersist = false;
     for (const event of events)
       if (event.session_id) {
         affected.add(event.session_id);
         chats[event.session_id] = reduceEvent(chats[event.session_id] ?? emptyChat(), event);
         if (["message.complete", "approval.request", "clarify.request"].includes(event.type))
           unread.add(event.session_id);
+        if (
+          ![
+            "message.delta",
+            "reasoning.delta",
+            "thinking.delta",
+            "tool.delta",
+            "subagent.progress",
+          ].includes(event.type)
+        )
+          shouldPersist = true;
       }
     this.update({ chats, sessions: this.syncRows(chats, affected, unread) });
-    this.scheduleCache();
+    if (shouldPersist) this.scheduleCache();
   }
   private resolveSessionAlias(
     alias: string,
@@ -1275,15 +1346,23 @@ export class AppManager {
     const client = this.client;
     if (!client) return;
     for (const sessionId of this.recent) {
-      if (this.state.chats[sessionId]?.localRecovery) continue;
+      if (this.client !== client) return;
+      if (!this.recent.includes(sessionId)) continue;
+      if (
+        this.state.chats[sessionId]?.localRecovery ||
+        this.state.chats[sessionId]?.sessionUnavailable
+      )
+        continue;
       const revision = this.navigationRevision;
       try {
         const snapshot = await this.openHistory(client, sessionId);
         if (this.client !== client) return;
         await this.resolveSessionAlias(sessionId, snapshot.session_id, client);
         if (this.client !== client) return;
+        this.confirmTranscript(snapshot.session_id);
         void this.recoverReceipts(snapshot.session_id, client);
-      } catch {
+      } catch (error) {
+        if (error instanceof SessionUnavailableError && this.client === client) continue;
         this.reportHistoryOpenFailure(client, sessionId, revision);
         break;
       }
@@ -1375,6 +1454,12 @@ export class AppManager {
             }
           }
         } catch (error) {
+          if (
+            error instanceof SessionUnavailableError &&
+            this.client === client &&
+            this.endpointEpoch === epoch
+          )
+            continue;
           if (!(error instanceof JsonRpcGatewayError)) return;
           for (;;) {
             const barrier = this.mutations;
@@ -1438,34 +1523,116 @@ export class AppManager {
       }
     }
   }
-  private async refreshTranscript(sessionId: string) {
+  private confirmTranscript(sessionId: string) {
+    const chat = this.state.chats[sessionId];
+    const read = this.transcriptReads.get(sessionId);
+    if (
+      this.state.activeSessionId === sessionId &&
+      this.state.connection === "ready" &&
+      chat?.snapshot &&
+      chat.cursor === undefined &&
+      read?.navigation !== this.navigationRevision
+    ) {
+      if (chat.snapshot.message_count === 0 && chat.messages.length === 0) {
+        this.setChat(sessionId, { ...chat, cursor: null });
+        return;
+      }
+      void this.refreshTranscript(sessionId, this.navigationRevision).catch(() => {});
+    }
+  }
+  private requestTranscript(client: CanonicalClient, sessionId: string, cursor?: string) {
+    return client.request<TranscriptPage>("session.transcript", {
+      session_id: sessionId,
+      order: "latest",
+      limit: 50,
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+  }
+  private async refreshTranscript(sessionId: string, navigation?: number) {
     const client = this.requireClient();
-    const version = (this.transcriptVersions.get(sessionId) ?? 0) + 1;
-    this.transcriptVersions.set(sessionId, version);
-    const result = await client.request<{
-      rows: unknown[];
-      reset?: boolean;
-      next_cursor?: string | null;
-    }>("session.transcript", { session_id: sessionId, order: "latest", limit: 50 });
-    if (this.client !== client || this.transcriptVersions.get(sessionId) !== version) return;
-    this.flushEvents();
-    const chat = this.state.chats[sessionId] ?? emptyChat();
-    const incoming = new Set(result.rows.map((x) => asObject(x).row_id).filter((x) => x != null));
-    const retained = chat.messages.filter((x) => {
-      const row = asObject(x);
-      return row.row_id == null || !incoming.has(row.row_id);
-    });
-    this.setChat(sessionId, {
-      ...chat,
-      messages: result.reset ? result.rows : [...retained, ...result.rows],
-      ...(result.reset ? { cursor: result.next_cursor ?? null } : {}),
-      localMessages: (chat.localMessages ?? []).filter(
-        (local) =>
-          !local.row_ids?.some((rowId) => incoming.has(rowId)) &&
-          !result.rows.some((row) => userSubmissionId(row) === local.submission_id),
-      ),
-      liveText: chat.running ? chat.liveText : "",
-    });
+    const version = this.transcriptVersions.get(sessionId);
+    const connection = this.transcriptConnectionRevision;
+    const before = this.state.chats[sessionId] ?? emptyChat();
+    const initial = before.cursor === undefined;
+    const active = this.state.activeSessionId === sessionId;
+    const confirmAvailability = !initial || active;
+    if (active) navigation ??= this.navigationRevision;
+    const read = { navigation };
+    this.transcriptReads.set(sessionId, read);
+    const currentRead = () =>
+      this.client === client &&
+      this.transcriptConnectionRevision === connection &&
+      this.transcriptVersions.get(sessionId) === version &&
+      this.transcriptReads.get(sessionId) === read &&
+      (navigation === undefined || navigation === this.navigationRevision);
+    try {
+      const previousKeys = new Set(before.messages.map(historyRowKey));
+      previousKeys.delete(undefined);
+      const boundary = previousKeys.values().next().value;
+      let cursor: string | undefined;
+      let rows: unknown[] = [];
+      const readCursors = new Set<string>();
+      for (;;) {
+        const page = await this.requestTranscript(client, sessionId, cursor);
+        if (!currentRead() || !Array.isArray(page.rows)) return;
+        const reset = cursor !== undefined && page.reset === true;
+        rows = reset ? page.rows : prependTranscriptRows(page.rows, rows);
+        // Resume can already include several pages. Find its oldest displayed row before
+        // exposing a cursor. A live refresh only needs to reconnect to the existing tail.
+        const reachedHistory = initial
+          ? boundary === undefined || page.rows.some((row) => historyRowKey(row) === boundary)
+          : page.rows.some((row) => previousKeys.has(historyRowKey(row)));
+        if (reset || reachedHistory || page.next_cursor == null) {
+          this.flushEvents();
+          const chat = this.state.chats[sessionId] ?? emptyChat();
+          const incoming = new Set(rows.map(historyRowKey));
+          incoming.delete(undefined);
+          const overlap = chat.messages.findIndex((row) => incoming.has(historyRowKey(row)));
+          const keepBoundary = !initial && !reset && reachedHistory && overlap >= 0;
+          if (keepBoundary) {
+            const anchor = historyRowKey(chat.messages[overlap]);
+            const tail = rows.findIndex((row) => historyRowKey(row) === anchor);
+            rows = [...chat.messages.slice(0, overlap), ...rows.slice(tail)];
+          } else {
+            this.transcriptVersions.set(sessionId, (version ?? 0) + 1);
+          }
+          // Keep the rendered resume projection for matching rows. Paging may omit inline
+          // images or return a shortened version of a large row.
+          const displayed = new Map(chat.messages.map((row) => [historyRowKey(row), row]));
+          displayed.delete(undefined);
+          rows = rows.map((row) => {
+            const existing = displayed.get(historyRowKey(row));
+            if (!existing) return row;
+            if (asObject(row).truncated) return existing;
+            if (
+              initial &&
+              !reset &&
+              (Array.isArray(asObject(existing).content) ||
+                Object.keys(asObject(existing)).length >= Object.keys(asObject(row)).length)
+            )
+              return existing;
+            return row;
+          });
+          this.setChat(sessionId, {
+            ...chat,
+            messages: rows,
+            cursor: keepBoundary || !confirmAvailability ? chat.cursor : (page.next_cursor ?? null),
+            localMessages: chat.localMessages.filter(
+              (local) =>
+                !local.row_ids?.some((id) => incoming.has(`row:${id}`)) &&
+                !rows.some((row) => userSubmissionId(row) === local.submission_id),
+            ),
+            liveText: chat.running ? chat.liveText : "",
+          });
+          return;
+        }
+        if (readCursors.has(page.next_cursor)) return;
+        readCursors.add(page.next_cursor);
+        cursor = page.next_cursor;
+      }
+    } finally {
+      if (this.transcriptReads.get(sessionId) === read) this.transcriptReads.delete(sessionId);
+    }
   }
   private async recoverReceipts(sessionId: string, client: CanonicalClient) {
     for (const local of this.state.chats[sessionId]?.localMessages ?? []) {
@@ -1492,7 +1659,16 @@ export class AppManager {
     }
   }
   goHome = () => {
+    const previous = this.state.activeSessionId;
     this.navigationRevision++;
+    if (isProvisionalSessionId(previous) && previous && !this.pendingCreates.has(previous)) {
+      const chats = { ...this.state.chats };
+      const drafts = { ...this.state.drafts };
+      delete chats[previous];
+      delete drafts[previous];
+      this.update({ activeSessionId: null, historyOpenError: false, chats, drafts });
+      return;
+    }
     this.update({ activeSessionId: null, historyOpenError: false });
   };
   private loadSessions = async (client: CanonicalClient, epoch: number) => {
@@ -1617,7 +1793,8 @@ export class AppManager {
         row.id === sessionId ? { ...row, unread: false } : row,
       ),
     });
-    this.recent = [sessionId, ...this.recent.filter((x) => x !== sessionId)];
+    if (!this.state.chats[sessionId]?.sessionUnavailable)
+      this.recent = [sessionId, ...this.recent.filter((x) => x !== sessionId)];
     while (this.recent.length > 8) {
       const index = this.recent.findLastIndex(
         (x) =>
@@ -1646,6 +1823,7 @@ export class AppManager {
       if (this.client !== client) return;
       await this.resolveSessionAlias(sessionId, snapshot.session_id, client, true);
       if (this.client !== client) return;
+      this.confirmTranscript(snapshot.session_id);
       void this.recoverReceipts(snapshot.session_id, client);
       conversationDiagnostics.sample("session_open_ms", openTimer);
       if (sessionId === snapshot.session_id) await this.persistOpenedHistory();
@@ -1655,6 +1833,195 @@ export class AppManager {
       this.reportHistoryOpenFailure(client, sessionId, revision);
       throw error;
     }
+  };
+  private upsertCreatedSessionRow(
+    sessionId: string,
+    snapshot: { info?: Record<string, unknown> | null; message_count?: number } | null | undefined,
+    options: Record<string, unknown> = {},
+  ): SessionRow[] {
+    if (this.state.sessions.some((row) => row.id === sessionId)) return this.state.sessions;
+    const info = asObject(snapshot?.info);
+    const model =
+      typeof info.model === "string"
+        ? info.model
+        : typeof options.model === "string"
+          ? options.model
+          : null;
+    const cwd =
+      typeof info.cwd === "string"
+        ? info.cwd
+        : typeof options.cwd === "string"
+          ? options.cwd
+          : null;
+    const title = typeof info.title === "string" ? info.title : "";
+    const row: SessionRow = {
+      id: sessionId,
+      session_id: sessionId,
+      title,
+      source: typeof info.source === "string" ? info.source : "gui",
+      model,
+      cwd,
+      workspace: cwd,
+      running: false,
+      message_count: typeof snapshot?.message_count === "number" ? snapshot.message_count : 0,
+      last_active_at: Math.floor(Date.now() / 1000),
+      unread: false,
+      needs_attention: false,
+    };
+    return sortSessionRows([row, ...this.state.sessions]);
+  }
+  private trackRecentSession(sessionId: string) {
+    this.recent = [sessionId, ...this.recent.filter((x) => x !== sessionId)];
+    while (this.recent.length > 8) {
+      const index = this.recent.findLastIndex(
+        (x) =>
+          x !== sessionId &&
+          !this.state.chats[x]?.running &&
+          !this.state.chats[x]?.prompts.length &&
+          !this.state.chats[x]?.pending.length,
+      );
+      if (index < 0) break;
+      const [old] = this.recent.splice(index, 1);
+      void this.client?.detachSession(old).catch(() => {});
+    }
+    this.trimIdleChats();
+  }
+  private launchProvisionalCreate(
+    provisionalId: string,
+    options: Record<string, unknown>,
+    revision: number,
+  ): Promise<string> {
+    const epoch = this.endpointEpoch;
+    const client = this.requireClient();
+    const createOptions = {
+      ...(typeof options.cwd === "string" ? { cwd: options.cwd } : {}),
+      ...(typeof options.model === "string" ? { model: options.model } : {}),
+      ...(typeof options.provider === "string" ? { provider: options.provider } : {}),
+    };
+    let promise!: Promise<string>;
+    promise = (async () => {
+      try {
+        let snapshot = await client.createSession(options);
+        if (this.endpointEpoch !== epoch || this.client !== client)
+          throw new Error("Endpoint changed");
+        let realId = snapshot.session_id;
+        if (!client.getSession(realId) || !this.state.chats[realId]?.snapshot) {
+          snapshot = await this.openHistory(client, realId);
+          if (this.endpointEpoch !== epoch || this.client !== client)
+            throw new Error("Endpoint changed");
+          realId = snapshot.session_id;
+        }
+        const provisionalDraft = this.state.drafts[provisionalId] ?? "";
+        const provisionalAttachments = this.state.chats[provisionalId]?.draftAttachments ?? [];
+        const chats = { ...this.state.chats };
+        delete chats[provisionalId];
+        const baseChat = chats[realId] ?? emptyChat();
+        chats[realId] = {
+          ...baseChat,
+          draftAttachments: provisionalAttachments.length
+            ? mergeDraftImages(baseChat.draftAttachments, provisionalAttachments)
+            : baseChat.draftAttachments,
+          cursor:
+            baseChat.cursor === undefined &&
+            snapshot.message_count === 0 &&
+            baseChat.messages.length === 0
+              ? null
+              : baseChat.cursor,
+        };
+        const drafts = { ...this.state.drafts };
+        delete drafts[provisionalId];
+        if (provisionalDraft) {
+          drafts[realId] = provisionalDraft;
+          this.draftVersions.set(realId, (this.draftVersions.get(realId) ?? 0) + 1);
+        }
+        const sessions = this.upsertCreatedSessionRow(realId, snapshot as any, options);
+        const stillViewingProvisional = this.state.activeSessionId === provisionalId;
+        this.promotedCreates.set(provisionalId, realId);
+        this.update({
+          chats,
+          drafts,
+          sessions,
+          ...(stillViewingProvisional ? { activeSessionId: realId, historyOpenError: false } : {}),
+        });
+        this.trackRecentSession(realId);
+        this.confirmTranscript(realId);
+        void this.persistOpenedHistory();
+        return realId;
+      } catch (error) {
+        if (this.endpointEpoch === epoch && this.state.activeSessionId === provisionalId) {
+          const current = this.state.chats[provisionalId] ?? emptyChat();
+          this.setChat(provisionalId, {
+            ...current,
+            creating: false,
+            createError:
+              error instanceof Error && error.message
+                ? error.message
+                : "Could not start this chat.",
+            createOptions,
+          });
+        } else if (this.endpointEpoch === epoch && this.state.chats[provisionalId]) {
+          const chats = { ...this.state.chats };
+          const drafts = { ...this.state.drafts };
+          delete chats[provisionalId];
+          delete drafts[provisionalId];
+          this.update({ chats, drafts });
+        }
+        throw error;
+      } finally {
+        if (this.pendingCreates.get(provisionalId)?.promise === promise)
+          this.pendingCreates.delete(provisionalId);
+      }
+    })();
+    this.pendingCreates.set(provisionalId, { promise, options, epoch, revision });
+    void promise.catch(() => {});
+    return promise;
+  }
+  beginCreateSession = (options: Record<string, unknown> = {}) => {
+    this.requireClient();
+    this.flushEvents();
+    const provisionalId = `${PROVISIONAL_SESSION_PREFIX}${randomUUID()}`;
+    const revision = ++this.navigationRevision;
+    const createOptions = {
+      ...(typeof options.cwd === "string" ? { cwd: options.cwd } : {}),
+      ...(typeof options.model === "string" ? { model: options.model } : {}),
+      ...(typeof options.provider === "string" ? { provider: options.provider } : {}),
+    };
+    this.update({
+      activeSessionId: provisionalId,
+      historyOpenError: false,
+      chats: {
+        ...this.state.chats,
+        [provisionalId]: {
+          ...emptyChat(),
+          creating: true,
+          createError: null,
+          createOptions,
+        },
+      },
+    });
+    const promise = this.launchProvisionalCreate(provisionalId, options, revision);
+    return { provisionalId, promise };
+  };
+  retryCreateSession = (provisionalId: string) => {
+    if (!isProvisionalSessionId(provisionalId)) return Promise.resolve(provisionalId);
+    const existing = this.pendingCreates.get(provisionalId);
+    if (existing) return existing.promise;
+    const promoted = this.promotedCreates.get(provisionalId);
+    if (promoted) return Promise.resolve(promoted);
+    const chat = this.state.chats[provisionalId];
+    if (!chat) return Promise.reject(new Error("This chat is no longer open."));
+    const options: Record<string, unknown> = { ...(chat.createOptions ?? {}) };
+    this.setChat(provisionalId, { ...chat, creating: true, createError: null });
+    return this.launchProvisionalCreate(provisionalId, options, this.navigationRevision);
+  };
+  resolvePendingCreate = (sessionId: string): Promise<string> => {
+    if (!isProvisionalSessionId(sessionId)) return Promise.resolve(sessionId);
+    const pending = this.pendingCreates.get(sessionId);
+    if (pending) return pending.promise;
+    const promoted = this.promotedCreates.get(sessionId);
+    if (promoted) return Promise.resolve(promoted);
+    const message = this.state.chats[sessionId]?.createError || "Chat could not be created.";
+    return Promise.reject(new Error(message));
   };
   createSession = async (
     options: Record<string, unknown> = {},
@@ -1675,15 +2042,17 @@ export class AppManager {
       valid: control?.valid,
       onActivated: control?.onActivated,
     });
-    try {
-      await this.refreshSessions();
-    } catch {}
-    return resolved ?? snapshot.session_id;
+    const finalId = resolved ?? snapshot.session_id;
+    const sessions = this.upsertCreatedSessionRow(finalId, snapshot as any, options);
+    if (sessions !== this.state.sessions) this.update({ sessions });
+    void this.refreshSessions().catch(() => {});
+    return finalId;
   };
   setDraft = (sessionId: string, text: string) => {
     if (this.state.drafts[sessionId] === text) return;
     this.draftVersions.set(sessionId, (this.draftVersions.get(sessionId) ?? 0) + 1);
     this.update({ drafts: { ...this.state.drafts, [sessionId]: text } });
+    if (isProvisionalSessionId(sessionId)) return;
     void this.checkpointWarning("draft", this.persistDrafts(), "Could not save your draft.").catch(
       () => {},
     );
@@ -1698,6 +2067,7 @@ export class AppManager {
     this.version(`attachments:${sessionId}`);
     const chat = this.state.chats[sessionId] ?? emptyChat();
     this.setChat(sessionId, { ...chat, draftAttachments: attachments });
+    if (isProvisionalSessionId(sessionId)) return Promise.resolve();
     return this.checkpointWarning(
       "images",
       this.persist(),
@@ -2390,14 +2760,49 @@ export class AppManager {
     )
       throw new Error("This session is unavailable.");
     const { error: _error, ...pending } = old;
+    const oldChat = this.state.chats[old.session_id];
+    const hasFailedLocal = oldChat?.localMessages.some(
+      (local) => local.submission_id === submissionId && local.status === "failed",
+    );
+    const nextChats = hasFailedLocal
+      ? {
+          ...this.state.chats,
+          [old.session_id]: {
+            ...oldChat,
+            localMessages: oldChat.localMessages.map((local) =>
+              local.submission_id === submissionId
+                ? { ...local, status: "pending" as const }
+                : local,
+            ),
+          },
+        }
+      : this.state.chats;
     this.update({
+      chats: nextChats,
       outbox: this.state.outbox.map((x) => (x.submission_id === submissionId ? pending : x)),
     });
     try {
       await this.persist();
     } catch (error) {
       if (this.operationVersions.get(key) === version) {
-        this.update({ outbox: this.state.outbox.map((x) => (x === pending ? old : x)) });
+        const currentChat = this.state.chats[old.session_id];
+        this.update({
+          chats:
+            hasFailedLocal && currentChat
+              ? {
+                  ...this.state.chats,
+                  [old.session_id]: {
+                    ...currentChat,
+                    localMessages: currentChat.localMessages.map((local) =>
+                      local.submission_id === submissionId
+                        ? { ...local, status: "failed" as const }
+                        : local,
+                    ),
+                  },
+                }
+              : this.state.chats,
+          outbox: this.state.outbox.map((x) => (x === pending ? old : x)),
+        });
         try {
           await this.persist();
         } catch {}
@@ -2493,39 +2898,34 @@ export class AppManager {
   command = (sessionId: string, name: string, arg = "") =>
     this.request("command.dispatch", { session_id: sessionId, name, arg });
   loadEarlier = async (sessionId: string) => {
-    if (this.state.chats[sessionId]?.localRecovery)
+    const chat = this.state.chats[sessionId];
+    if (chat?.localRecovery)
       throw new Error("This local work is not in the loaded gateway sessions.");
-    const client = this.requireClient(),
-      epoch = this.endpointEpoch;
-    const version = this.transcriptVersions.get(sessionId) ?? 0;
-    const chat = this.state.chats[sessionId] ?? emptyChat();
-    const result = await client.request<{
-      rows: unknown[];
-      next_cursor: string | null;
-      reset?: boolean;
-    }>("session.transcript", {
-      session_id: sessionId,
-      order: "latest",
-      cursor: chat.cursor,
-      limit: 50,
-    });
-    if (
-      this.endpointEpoch !== epoch ||
-      this.client !== client ||
-      (this.transcriptVersions.get(sessionId) ?? 0) !== version
-    )
+    if (chat?.cursor == null || chat.sessionUnavailable || this.state.connection !== "ready")
       return;
-    const current = this.state.chats[sessionId] ?? emptyChat();
-    const existing = current.messages.map(asObject);
-    const older = result.rows.filter((x) => {
-      const row = asObject(x);
-      return !existing.some(
-        (e) => row.row_id != null && e.row_id != null && e.row_id === row.row_id,
-      );
-    });
+    const client = this.requireClient();
+    const version = this.transcriptVersions.get(sessionId);
+    const connection = this.transcriptConnectionRevision;
+    const navigation = this.navigationRevision;
+    const stale = () =>
+      this.client !== client ||
+      this.transcriptConnectionRevision !== connection ||
+      this.navigationRevision !== navigation ||
+      this.transcriptVersions.get(sessionId) !== version ||
+      this.state.chats[sessionId]?.cursor !== chat.cursor;
+    let result: TranscriptPage;
+    try {
+      result = await this.requestTranscript(client, sessionId, chat.cursor);
+    } catch (error) {
+      if (stale()) return;
+      throw error;
+    }
+    if (stale()) return;
+    const current = this.state.chats[sessionId];
+    if (result.reset) this.transcriptVersions.set(sessionId, (version ?? 0) + 1);
     this.setChat(sessionId, {
       ...current,
-      messages: result.reset ? result.rows : [...older, ...current.messages],
+      messages: result.reset ? result.rows : prependTranscriptRows(result.rows, current.messages),
       cursor: result.next_cursor,
     });
   };
@@ -2700,6 +3100,8 @@ export class AppManager {
   dispose = () => {
     this.disposed = true;
     this.endpointEpoch++;
+    this.pendingCreates.clear();
+    this.promotedCreates.clear();
     conversationDiagnostics.setEnabled(false);
     this.diagnosticSubmissions.clear();
     this.imageReads.clear();
@@ -2708,6 +3110,10 @@ export class AppManager {
     this.eventTimer = null;
     this.cacheTimer = null;
     this.events = [];
+    this.operationVersions.clear();
+    this.draftVersions.clear();
+    this.transcriptVersions.clear();
+    this.snapshotCutoffs.clear();
     this.cleanup.splice(0).forEach((fn) => fn());
     this.secret?.reject(new Error("Manager disposed"));
     this.secret = null;

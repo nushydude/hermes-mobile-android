@@ -37,7 +37,25 @@ export function appendActivity(blocks: GatewayEvent[], event: GatewayEvent): Gat
   return [...blocks, event];
 }
 export function compactActivity(events: GatewayEvent[]): GatewayEvent[] {
-  return events.reduce(appendActivity, [] as GatewayEvent[]);
+  const result: GatewayEvent[] = [];
+  const positions = new Map<string, number>();
+  for (const event of events) {
+    const key = activityKey(event);
+    if (key !== null) {
+      const index = positions.get(key);
+      if (index !== undefined) {
+        const previous = result[index];
+        const payload = { ...obj(previous.payload), ...obj(event.payload) };
+        if (key.startsWith("reasoning:"))
+          payload.text = activityText(previous.payload) + activityText(event.payload);
+        result[index] = { ...previous, ...event, payload };
+        continue;
+      }
+      positions.set(key, result.length);
+    }
+    result.push(event);
+  }
+  return result;
 }
 export const emptyChat = (): ChatState => ({
   snapshot: null,
@@ -50,7 +68,7 @@ export const emptyChat = (): ChatState => ({
   running: false,
   localMessages: [],
   partialUnavailable: false,
-  cursor: null,
+  cursor: undefined,
 });
 
 export function userSubmissionId(value: unknown): unknown {
@@ -58,6 +76,11 @@ export function userSubmissionId(value: unknown): unknown {
   return (
     row.submission_id ?? (row.role === "user" ? obj(row.display_metadata).submission_id : undefined)
   );
+}
+export function historyRowKey(value: unknown): string | undefined {
+  const row = obj(value);
+  if (row.row_id == null) return undefined;
+  return `${row.row_kind === "compaction" ? "compaction" : "row"}:${row.row_id}`;
 }
 
 export function snapshotChat(
@@ -76,22 +99,27 @@ export function snapshotChat(
     : Array.isArray(s.messages)
       ? s.messages
       : [];
+  // Transcript rows live in `chat.messages`; avoid duplicating them inside `chat.snapshot`
+  // so SQLite persistence and memory stay ~2x smaller.
+  const { display_messages: _dm, messages: _m, ...leanSnapshot } = s;
+  const submissionIds = new Set<unknown>();
+  const rowIds = new Set<unknown>();
+  for (const row of rows) {
+    const r = obj(row);
+    const sub = userSubmissionId(r);
+    if (sub !== undefined) submissionIds.add(sub);
+    if (r.row_id != null) rowIds.add(r.row_id);
+  }
   const localMessages = (previous.localMessages ?? []).filter(
     (local) =>
-      !rows.some((row: unknown) => {
-        const r = obj(row);
-        return (
-          userSubmissionId(r) === local.submission_id ||
-          (r.row_id != null && local.row_ids?.includes(r.row_id))
-        );
-      }),
+      !submissionIds.has(local.submission_id) && !local.row_ids?.some((rowId) => rowIds.has(rowId)),
   );
   return {
     ...previous,
     sessionUnavailable: false,
-    cursor: null,
+    cursor: undefined,
     localMessages,
-    snapshot,
+    snapshot: leanSnapshot as Snapshot,
     messages: rows,
     pending: Array.isArray(s.pending) ? s.pending : [],
     prompts: Array.isArray(s.prompts) ? s.prompts : [],
@@ -104,10 +132,14 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
   const p = obj(event.payload),
     type = event.type as string;
   let next = { ...chat };
-  if (next.snapshot && typeof event.execution_generation === "number")
-    next.snapshot = { ...next.snapshot, execution_generation: event.execution_generation };
-  if (next.snapshot && typeof p.execution_generation === "number")
-    next.snapshot = { ...next.snapshot, execution_generation: p.execution_generation };
+  const nextGen =
+    typeof p.execution_generation === "number"
+      ? p.execution_generation
+      : typeof event.execution_generation === "number"
+        ? event.execution_generation
+        : undefined;
+  if (next.snapshot && nextGen !== undefined && next.snapshot.execution_generation !== nextGen)
+    next.snapshot = { ...next.snapshot, execution_generation: nextGen };
   if (type === "message.start")
     next = { ...next, running: true, liveText: "", blocks: [], partialUnavailable: false };
   else if (type === "message.delta" && typeof p.text === "string") next.liveText += p.text;
@@ -187,11 +219,14 @@ export function mergeSessions(live: SessionRow[], stored: SessionRow[]): Session
   return sortSessionRows([...rows.values()]);
 }
 export function sortSessionRows(rows: SessionRow[]): SessionRow[] {
-  return [...rows].sort(
-    (a, b) =>
-      Number(!!b.is_live) - Number(!!a.is_live) ||
-      Number(!!b.pinned) - Number(!!a.pinned) ||
-      Number(!!b.running) - Number(!!a.running) ||
-      time(b.last_active_at) - time(a.last_active_at),
-  );
+  return rows
+    .map((row) => ({ row, activeAt: time(row.last_active_at) }))
+    .sort(
+      (a, b) =>
+        Number(!!b.row.is_live) - Number(!!a.row.is_live) ||
+        Number(!!b.row.pinned) - Number(!!a.row.pinned) ||
+        Number(!!b.row.running) - Number(!!a.row.running) ||
+        b.activeAt - a.activeAt,
+    )
+    .map((entry) => entry.row);
 }
