@@ -1,7 +1,8 @@
 # Release records
 
-The latest recorded handset installation is [0.3.14 (21)](0.3.14.md) on 30 November 2026.
-The same APK is available from the [GitHub prerelease](https://github.com/nushydude/hermes-mobile-android/releases/tag/v0.3.14).
+The latest handset installation is [0.3.16 (23)](0.3.16.md), reported by the owner. It was built
+from uncommitted source on 2 December 2026 and lacks the 0.3.15 session recovery fix.
+The latest public download is the 0.3.14 [GitHub prerelease](https://github.com/nushydude/hermes-mobile-android/releases/tag/v0.3.14).
 
 Release records describe the source, artifact, verification and installation for each build.
 The current checkout can carry different version metadata or uncommitted code. See
@@ -9,7 +10,8 @@ The current checkout can carry different version metadata or uncommitted code. S
 
 | Version | Android code | Main change | Recorded installation |
 | --- | --- | --- | --- |
-| [0.3.15](0.3.15.md) | 22 | Isolate unavailable sessions during reconnect and queue delivery | APK prepared |
+| [0.3.16](0.3.16.md) | 23 | Optimistic new chats, model availability and memory reductions; recorded afterwards | Owner-reported |
+| [0.3.15](0.3.15.md) | 22 | Isolate unavailable sessions during reconnect and queue delivery | Not installed; superseded by 0.3.16 |
 | [0.3.14](0.3.14.md) | 21 | Protected Preview signing and staged certificate verification | Success |
 | [0.3.13](0.3.13.md) | 20 | Gateway-confirmed older history and scroll anchoring | Success |
 | [0.3.12](0.3.12.md) | 19 | Compact typed reply audio and TalkBack focus recovery | Success |

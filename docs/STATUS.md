@@ -1,8 +1,8 @@
 # Current implementation and acceptance
 
-Updated 30 November 2026, Australia/Sydney.
+Updated 5 December 2026, Australia/Sydney.
 
-The latest recorded handset update is [0.3.14 (21)](releases/0.3.14.md) on the owner's Pixel. The installed APK hash matched the build. Android preserved the app ID, both data directory inodes and the original first-install time. The same APK is published as the GitHub prerelease `v0.3.14`. See the [release index](releases/README.md) for each build's provenance and evidence.
+The owner reports that [0.3.16 (23)](releases/0.3.16.md) is installed. That build came from uncommitted source and does not include the 0.3.15 session recovery fix. `main` now contains both. The last handset update with a verified hash is [0.3.14 (21)](releases/0.3.14.md), which is also published as the GitHub prerelease `v0.3.14`. See the [release index](releases/README.md) for each build's provenance and evidence.
 
 ## What the app supports
 
