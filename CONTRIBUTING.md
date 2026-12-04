@@ -41,7 +41,7 @@ gateway without its operator's approval.
 ## Pull requests
 
 - Keep changes focused and preserve session/model/reasoning continuity.
-- After merging, close out any temporary worktree created for the change. See [post-merge worktree cleanup](AGENTS.md#post-merge-worktree-cleanup).
+- Close any temporary worktree created for the change when it is released or merged, whichever comes first. Check with `npm run worktree:list`. See [worktree cleanup](AGENTS.md#worktree-cleanup).
 - Include meaningful checks for behavior you change and describe what you could
   not verify on a phone or real gateway.
 - Update relevant guides, the changelog and protocol observations. Record enduring

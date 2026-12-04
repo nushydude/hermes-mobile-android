@@ -86,7 +86,7 @@ test("keeps unmerged checkouts and merged checkouts with local evidence", (t) =>
   const { git, main, worktree } = fixture(t);
   const unmerged = close(main, worktree);
   assert.equal(unmerged.status, 1);
-  assert.match(unmerged.stderr, /origin\/main contains/);
+  assert.match(unmerged.stderr, /origin\/main or the branch on origin contains/);
   git(main, "merge", "--ff-only", "feature");
   git(main, "update-ref", "refs/remotes/origin/main", "HEAD");
   mkdirSync(join(worktree, ".artifacts"));
@@ -103,4 +103,80 @@ test("refuses the primary checkout and the checkout executing closeout", (t) => 
   assert.match(close(worktree, worktree).stderr, /different checkout/);
   assert.equal(existsSync(main), true);
   assert.equal(existsSync(worktree), true);
+});
+
+function withOrigin(t) {
+  const fixed = fixture(t);
+  const origin = join(dirname(fixed.main), "origin.git");
+  execFileSync("git", ["init", "--bare", "-b", "main", origin], { stdio: "ignore" });
+  fixed.git(fixed.main, "remote", "add", "origin", origin);
+  fixed.git(fixed.main, "push", "origin", "main");
+  return { ...fixed, origin };
+}
+
+function list(cwd) {
+  const result = spawnSync(process.execPath, [command, "--list"], { cwd, encoding: "utf8" });
+  if (result.error) throw result.error;
+  return result;
+}
+
+test("closes an unmerged release worktree once origin holds its branch", (t) => {
+  const { git, main, worktree } = withOrigin(t);
+  git(worktree, "push", "-u", "origin", "feature");
+  const result = close(main, worktree);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(worktree), false);
+  assert.equal(git(main, "rev-parse", "--verify", "feature").length > 0, true);
+});
+
+test("keeps a pushed worktree with later local commits", (t) => {
+  const { git, main, worktree } = withOrigin(t);
+  git(worktree, "push", "-u", "origin", "feature");
+  writeFileSync(join(worktree, "later"), "not pushed");
+  git(worktree, "add", "later");
+  git(worktree, "commit", "-m", "later");
+  const result = close(main, worktree);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /branch on origin contains/);
+  assert.equal(existsSync(worktree), true);
+});
+
+test("does not trust a remote-tracking ref for a branch deleted from origin", (t) => {
+  const { git, main, worktree } = withOrigin(t);
+  git(worktree, "push", "-u", "origin", "feature");
+  git(main, "push", "origin", "--delete", "feature");
+  git(main, "update-ref", "refs/remotes/origin/feature", "feature");
+  const result = close(main, worktree);
+  assert.equal(result.status, 1);
+  assert.equal(existsSync(worktree), true);
+});
+
+test("lists each linked worktree with its closeout state", (t) => {
+  const { git, main, worktree } = withOrigin(t);
+  const other = join(dirname(main), "pushed checkout");
+  git(main, "worktree", "add", "-b", "pushed", other);
+  writeFileSync(join(other, "pushed"), "pushed");
+  git(other, "add", "pushed");
+  git(other, "commit", "-m", "pushed");
+  git(other, "push", "-u", "origin", "pushed");
+  const gone = join(dirname(main), "gone checkout");
+  git(main, "worktree", "add", "-b", "gone", gone);
+  rmSync(gone, { recursive: true, force: true });
+
+  const result = list(main);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /feature checkout \[feature\]\n {2}unpublished commits\. Keep/);
+  assert.match(result.stdout, /pushed checkout \[pushed\]\n {2}on an origin branch\. Close: /);
+  assert.match(result.stdout, /gone checkout \[gone\]\n {2}stale registration/);
+  assert.match(result.stdout, /3 linked worktree\(s\) remain\./);
+  assert.equal(existsSync(worktree), true);
+  assert.equal(existsSync(other), true);
+});
+
+test("reports when no linked worktrees remain", (t) => {
+  const { git, main, worktree } = fixture(t);
+  git(main, "worktree", "remove", "--force", worktree);
+  const result = list(main);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "No linked worktrees.");
 });
