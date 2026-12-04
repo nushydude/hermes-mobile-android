@@ -117,9 +117,12 @@ Keep local agent planning drafts in ignored `.hermes/plans/`. Save agreed plans 
 the project in [docs/plans](plans/).
 
 For a release, update app.json version/versionCode, app/package.json version and lockfile
-metadata together. Record source and artifact identity, verification and remaining owner
+metadata together. Commit, push and merge the release source into `main`. Record source and
+artifact identity, verification, worktree closeout (`npm run worktree:list`) and remaining owner
 acceptance. Update status, changelog, release record and relevant ADR. Install only within
-owner authorization. Follow [release and worktree closeout](../AGENTS.md#release-closeout).
+owner authorization. Follow [release and worktree closeout](../AGENTS.md#release-closeout) and
+[worktree cleanup](../AGENTS.md#worktree-cleanup). A release is not complete while its source is
+unmerged or its temporary worktree remains.
 
 After a Hermes update, point `HERMES_SOURCE` at the matching source checkout and run
 `npm run check:contract`. If updating the vendor snapshot, run `npm run sync:contract`, review the

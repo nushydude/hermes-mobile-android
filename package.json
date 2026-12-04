@@ -29,6 +29,7 @@
     "android:build": "pwsh -NoProfile -File tools/android/build.ps1",
     "android:cleanup": "pwsh -NoProfile -File tools/android/cleanup.ps1",
     "worktree:close": "node tools/close-worktree.mjs",
+    "worktree:list": "node tools/close-worktree.mjs --list",
     "test:app": "vitest run --config app/vitest.config.ts && node --test \"app/src/**/*.test.mjs\"",
     "probe:app": "vitest run --config tools/smoke/vitest.app-live.config.ts",
     "android:preview": "pwsh -NoProfile -File tools/android/build.ps1 -Variant Preview",

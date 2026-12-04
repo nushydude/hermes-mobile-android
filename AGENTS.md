@@ -19,15 +19,19 @@ and commits. Run live gateway probes, service changes and device changes only wi
 - Verify shutdown and record it with the check results. Report any failed or unverified cleanup
   as incomplete. Preserve pre-existing or shared resources, caches, SDKs and device data.
 
-## Post-merge worktree cleanup
+## Worktree cleanup
 
-After merge, confirm your temporary worktree is idle. From another checkout with current
-`origin/main`, run `npm run worktree:close -- "<worktree path>"`. Resolve guard failures without
-discarding unpublished work, then retry. Prune stale registrations with `git worktree prune`
-only after verifying their directories are gone. Record verified removal or the blocker.
+If you create a temporary worktree, you own removing it. Close it when its work is released or merged, whichever comes first. Do not leave it for a later merge to clean up.
+
+- Confirm no active session or process is using the worktree. Move any evidence you need to keep into the main checkout's `.artifacts/`. From another checkout, run `git fetch --prune origin` and then `npm run worktree:close -- "<worktree path>"`. The command removes the worktree only when `origin/main` contains its changes or origin's copy of its branch contains its commits. It refuses worktrees with local changes or retained files, and it verifies the removal. The local branch remains. If the command blocks removal, resolve the reported condition and rerun it.
+- Run `npm run worktree:list` to see every linked worktree, whether it can be closed, and the exact close command. Use `git worktree prune` for stale registrations after verifying their directories are gone. Record completed removal or the outstanding blockage in the closeout result.
 
 ## Release closeout
 
-Build a standalone Preview with `npm run android:preview`. Complete [APK validation](docs/verification.md#apk-checks),
-verify teardown, and record the artifact and results in [release records](docs/releases/README.md).
-Apply worktree closeout after merge.
+Build a standalone Preview with `npm run android:preview`. A release is complete only when all of these are done:
+
+- Complete [APK validation](docs/verification.md#apk-checks) and verify teardown.
+- Commit, push and merge the release source into `main`, and record the artifact and results in [release records](docs/releases/README.md).
+- Close every temporary worktree used for the release after pushing its branch, and confirm `npm run worktree:list` reports no worktrees from the release. Any remaining worktree must be listed in the release record with its owner and reason.
+
+A release built from uncommitted code or whose release record says a worktree "stays until merge" is incomplete.

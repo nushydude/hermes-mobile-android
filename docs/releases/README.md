@@ -40,5 +40,8 @@ individual record for any published download. These previews use debug signing.
 
 Future records should include app version and versionCode, build date, source identity, artifact
 size and SHA-256, certificate fingerprint, checks, installation result, remaining acceptance and
-[release closeout](../verification.md#apk-checks). Keep secrets, private QR content, signing
+[release closeout](../verification.md#apk-checks). They should also record the merged `main`
+commit, verified removal of each temporary worktree, and the final `npm run worktree:list` result.
+A release built from uncommitted code or whose worktree is left until merge is not complete.
+[Worktree cleanup](../../AGENTS.md#worktree-cleanup) Keep secrets, private QR content, signing
 material and personal transcripts out of release records.
