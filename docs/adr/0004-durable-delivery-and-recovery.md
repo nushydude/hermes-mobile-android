@@ -21,7 +21,8 @@ retain recoverable drafts, image attachments and accepted text rather than disca
 
 Keep a bounded set of recently opened subscriptions and replaceable idle history; protect running
 sessions, requests and local work. Queue controls apply only to genuinely queued admissions;
-unknown delivery has an explicit recovery path. Current inventory search covers the loaded sessions.
+unknown delivery has an explicit recovery path. Home keeps local work reachable when a session falls
+outside the loaded gateway inventory. A missing row in that inventory does not establish deletion.
 
 ## Alternatives
 
@@ -32,8 +33,10 @@ new ID could duplicate work. Treating every pending admission as queued misrepre
 
 Local state is ordinary app SQLite, not a claim of end-to-end encrypted history. A server snapshot
 wins for remote state, while locally recoverable work is retained separately. Changing gateway origin
-is blocked while unresolved drafts or pending messages need attention. Search is not a full-history
-index; the observed list endpoint caps each inventory call at 200 rows.
+is blocked while unresolved drafts or pending messages need attention. Home search covers the
+loaded inventory and local work, with a separate exact-title lookup on the gateway. The observed
+stored-session list caps each call at 200 rows. Transcript paging is a separate operation. Find
+in a chat searches its currently loaded visible messages.
 
 ## Evidence
 

@@ -1,9 +1,13 @@
 import MarkdownIt from "markdown-it";
 
-const markdown = new MarkdownIt({ html: true, linkify: true });
+let markdown: MarkdownIt | null = null;
+function getMarkdown(): MarkdownIt {
+  if (!markdown) markdown = new MarkdownIt({ html: true, linkify: true });
+  return markdown;
+}
 /** Convert only assistant output for speech. Canonical chat text is never changed. */
 export function speechText(text: string): string {
-  const tokens = markdown.parse(text, {});
+  const tokens = getMarkdown().parse(text, {});
   const words: string[] = [];
   const inline = (children: typeof tokens) => {
     for (const token of children) {

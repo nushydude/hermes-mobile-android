@@ -10,18 +10,25 @@ Android/app/gateway versions. Redact addresses, transcripts and credentials.
 
 ## Local checks
 
-Use Node.js 24 and Python 3. From the repository root:
+Use Node.js 24 and Python 3. On Windows, make sure `python --version` resolves to an installed
+interpreter. From the repository root:
 
 ```sh
 npm ci
+npm run verify:provenance
 npm run typecheck
+npm run format:check
+npm run test:android:cleanup
 npm run test:host
 ```
 
-These checks do not contact a gateway. Android native checks and APK build
-instructions are in [development](docs/development.md) and
-[verification](docs/verification.md). `npm run check:contract` requires a separate
-Hermes source checkout; it is not a clean-clone offline check.
+These checks use fixtures. See [verification](docs/verification.md) for the browser, benchmark,
+Android and complete offline workflows. APK packaging and signing are in
+[development](docs/development.md). Run `npm run check:contract` separately with a matching Hermes
+source checkout.
+
+Test and build runners own teardown and verify it before reporting completion.
+See [test and build teardown](AGENTS.md#test-and-build-teardown).
 
 Live probes can create sessions, submit prompts, execute commands or trigger
 approval requests. Read [the smoke guide](tools/smoke/README.md) and use your own
@@ -31,6 +38,7 @@ gateway without its operator's approval.
 ## Pull requests
 
 - Keep changes focused and preserve session/model/reasoning continuity.
+- After merging, close out any temporary worktree created for the change. See [post-merge worktree cleanup](AGENTS.md#post-merge-worktree-cleanup).
 - Include meaningful checks for behavior you change and describe what you could
   not verify on a phone or real gateway.
 - Update relevant guides, the changelog and protocol observations. Record enduring

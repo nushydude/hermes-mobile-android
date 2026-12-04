@@ -2,7 +2,7 @@
   "expo": {
     "name": "Hermes Mobile",
     "slug": "hermes-mobile",
-    "version": "0.3.14",
+    "version": "0.3.16",
     "scheme": "hermesmobile",
     "platforms": [
       "android",
@@ -13,7 +13,7 @@
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "net.taild39a23.hermesmobile",
-      "versionCode": 21,
+      "versionCode": 23,
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -29,6 +29,8 @@
           "android": {
             "usesCleartextTraffic": false,
             "networkInspector": false,
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
             "extraProguardRules": "# Room 2.5 (Notifee/WorkManager) constructs generated databases by reflection.\n# Its consumer rule keeps class names but omits constructors under R8 full mode.\n-keep class * extends androidx.room.RoomDatabase {\n    public <init>();\n}"
           }
         }

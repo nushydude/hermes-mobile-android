@@ -99,3 +99,100 @@ test("workspace labels use actual Windows and POSIX basenames", () => {
   assert.equal(workspaceName("/srv/projects/app/"), "app");
   assert.equal(workspaceName(null), "");
 });
+
+test("mobile catalog includes the gateway default model when resuming a session on another model", () => {
+  const sessionCatalogue = {
+    model: "gpt-6-luna",
+    provider: "openai-codex",
+    providers: [
+      {
+        slug: "openrouter",
+        name: "OpenRouter",
+        source: "hermes",
+        authenticated: true,
+        is_user_defined: false,
+        is_current: false,
+        models: ["nvidia/nemotron-3.5-super-vl:free", "other/model"],
+      },
+      {
+        slug: "anthropic",
+        source: "hermes",
+        authenticated: true,
+        is_user_defined: false,
+        models: ["claude-example"],
+      },
+      {
+        slug: "openai-codex",
+        name: "OpenAI Codex",
+        source: "hermes",
+        authenticated: true,
+        is_current: true,
+        models: ["gpt-6-luna"],
+      },
+    ],
+  };
+  const gatewayDefault = {
+    model: "nvidia/nemotron-3.5-super-vl:free",
+    provider: "openrouter",
+    providers: sessionCatalogue.providers,
+  };
+  const choices = mobileModelChoices(sessionCatalogue, gatewayDefault);
+  assert.deepEqual(choices, [
+    {
+      provider: "openrouter",
+      providerName: "OpenRouter",
+      model: "nvidia/nemotron-3.5-super-vl:free",
+      disabled: false,
+    },
+    {
+      provider: "openai-codex",
+      providerName: "OpenAI Codex",
+      model: "gpt-6-luna",
+      disabled: false,
+    },
+  ]);
+
+  // Does not duplicate when the gateway default is already in the allowed catalog.
+  assert.deepEqual(
+    mobileModelChoices(sessionCatalogue, {
+      model: "gpt-6-luna",
+      provider: "openai-codex",
+      providers: sessionCatalogue.providers,
+    }),
+    [
+      {
+        provider: "openai-codex",
+        providerName: "OpenAI Codex",
+        model: "gpt-6-luna",
+        disabled: false,
+      },
+    ],
+  );
+
+  // Still includes the gateway default even if omitted from provider.models, and preserves disabled state.
+  const unavailableDefault = mobileModelChoices(
+    { providers: [] },
+    {
+      model: "nvidia/nemotron-3.5-super-vl:free",
+      provider: "openrouter",
+      providers: [
+        {
+          slug: "openrouter",
+          name: "OpenRouter",
+          authenticated: true,
+          models: [],
+          unavailable_models: ["nvidia/nemotron-3.5-super-vl:free"],
+        },
+      ],
+    },
+  );
+  assert.deepEqual(unavailableDefault, [
+    {
+      provider: "openrouter",
+      providerName: "OpenRouter",
+      model: "nvidia/nemotron-3.5-super-vl:free",
+      disabled: true,
+      reason: "Model unavailable",
+    },
+  ]);
+});

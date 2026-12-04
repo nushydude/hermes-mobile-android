@@ -17,8 +17,10 @@ Vendor the relevant Hermes shared TypeScript contract and transport modules, ret
 and build a transport-independent canonical session layer around them. Check for session authority
 and advertised capabilities, use the verified RPC shapes, and decline unsupported desktop bridges
 with 4404 or unknown server requests with -32601. Approvals are events followed by response RPCs.
-Compare vendored files after a Hermes update and rerun the attended live smoke procedure before
-assuming compatibility. Never modify the Hermes source checkout to patch the app.
+Use `npm run check:contract` to compare the vendored files and license with a separate Hermes
+source checkout. If they differ, use `npm run sync:contract` and review the resulting app-side
+changes. Verify running-gateway behavior independently with the attended smoke procedure.
+Keep app-specific protocol adaptation in the mobile repository.
 
 ## Alternatives
 

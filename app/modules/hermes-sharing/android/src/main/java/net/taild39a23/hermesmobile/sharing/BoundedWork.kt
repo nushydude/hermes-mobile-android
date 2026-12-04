@@ -18,10 +18,10 @@ internal class ShareWorkUnavailable : Exception()
  */
 internal class BoundedWork(parallelism: Int = 2) {
   private val executor = ThreadPoolExecutor(
-    parallelism, parallelism, 0L, TimeUnit.MILLISECONDS, SynchronousQueue(),
+    parallelism, parallelism, 30L, TimeUnit.SECONDS, SynchronousQueue(),
     { runnable -> Thread(runnable, "HermesShareProvider").apply { isDaemon = true } },
     ThreadPoolExecutor.AbortPolicy()
-  )
+  ).apply { allowCoreThreadTimeOut(true) }
 
   private val cleanupExecutor = ThreadPoolExecutor(
     0, 2, 10L, TimeUnit.SECONDS, SynchronousQueue(),

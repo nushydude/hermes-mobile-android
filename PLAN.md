@@ -1,8 +1,13 @@
-# Hermes Mobile: execution plan
+# Hermes Mobile: original execution plan and approved follow-ups
 
-> This remains the governing scope/constraints document. Section 2 is the original 15 November baseline; later owner-authorized follow-ups supersede earlier exclusions and checkpoints. For the current installed build and acceptance gaps, see [status](docs/STATUS.md), [setup](PC_SETUP.md), and [ADRs](docs/adr/README.md).
+This record preserves the original 15 November 2026 scope, protocol research, implementation gates
+and subsequent owner-approved changes. Read the milestones as dated execution history. Later
+follow-ups record changes to the original scope.
 
-Supersedes `spec.md` (the Gemini draft). Read this whole file before doing anything.
+Use [PC setup](PC_SETUP.md) for provisioning, [development](docs/development.md) for build and
+maintenance, and [verification](docs/verification.md) for current checks. See
+[architecture and ADRs](docs/README.md), [protocol observations](PROTOCOL_CONTRACT.md) and
+[current status](docs/STATUS.md) before relying on a design or deployment assumption from this record.
 
 ## 1. What is being built
 
@@ -105,7 +110,10 @@ messaging platform like Telegram (its own channel per device) and does not share
    it; when reality differs, the running gateway wins and `PROTOCOL_CONTRACT.md` records the truth.
 8. Stop at each gate and report to the owner.
 
-## 5. Protocol reference (from source; verify in Milestone 2)
+## 5. Historical protocol research before Milestone 2
+
+Use [the protocol package](packages/hermes-protocol/README.md) and
+[dated gateway observations](PROTOCOL_CONTRACT.md) for implementation and compatibility checks.
 
 ### Connect
 

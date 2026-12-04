@@ -2,9 +2,10 @@
 
 Written 18 November 2026 against branch `codex/fullscreen-handsfree` at `fa59f96` (app 0.3.3, versionCode 10).
 
-This is a source review plus an implementation plan. Nothing here has been implemented, and nothing
-was measured on a phone. Every finding comes from reading the code; each one says what to measure
-before and after.
+This is the source review and work proposal as of 18 November. The recommendations were pending
+at that checkpoint, and the review used no phone measurements. Use the [architecture guide](../architecture.md)
+for the current implementation, the [benchmark guide](../../tools/bench/README.md) for host workloads,
+and [verification](../verification.md) for current test commands and device measurements.
 
 Line numbers refer to `fa59f96`. The Prettier reformat (`d8043b6`) moved every one of them, so in
 the current tree find the code by the function or symbol named next to each reference. To see the

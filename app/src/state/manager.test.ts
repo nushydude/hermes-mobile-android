@@ -273,9 +273,8 @@ const cachePayload = (value: string) => {
   const parsed = JSON.parse(value);
   return parsed.payload ?? parsed;
 };
-const flush = async () => {
-  for (let n = 0; n < 10; n++) await new Promise((r) => setTimeout(r, 0));
-};
+// Let pending promise continuations from the mocks settle before checking state.
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 beforeEach(() => {
   mocks.saved = "";
   mocks.fail = false;
@@ -3914,5 +3913,131 @@ it("recovers a known create by opening its exact id without creating again", asy
       manager.getNavigationRevision(),
     ),
   ).toBe(true);
+  manager.dispose();
+});
+
+it("opens a provisional chat immediately and migrates drafts cleanly when session.create finishes", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  let releaseCreate!: (snapshot: any) => void;
+  const fullSnapshot = {
+    session_id: "created-live",
+    subscription_id: "sub-live",
+    replay_epoch: "ep-1",
+    last_sequence: 0,
+    revision: 0,
+    execution_generation: 0,
+    running: false,
+    messages: [],
+    message_count: 0,
+    pending: [],
+    prompts: [],
+    info: { model: "gpt-5", cwd: "/repo" },
+  };
+  client.createSession = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        releaseCreate = (snap) => {
+          client.opts.onSnapshot(snap.session_id, snap, "resume");
+          resolve(snap);
+        };
+      }),
+  );
+  client.getSession = vi.fn((id: string) => (id === "created-live" ? fullSnapshot : undefined));
+  const openSpy = vi.spyOn(client, "openSession");
+  const requestOrig = client.request.bind(client);
+  const transcriptSpy = vi.fn();
+  client.request = (method: string, params: any) => {
+    if (method === "session.transcript") transcriptSpy(params);
+    return requestOrig(method, params);
+  };
+
+  const { provisionalId, promise } = manager.beginCreateSession({ cwd: "/repo" });
+  const revisionBefore = manager.getNavigationRevision();
+  expect(provisionalId.startsWith("creating:")).toBe(true);
+  expect(manager.getState().activeSessionId).toBe(provisionalId);
+  expect(manager.getState().chats[provisionalId]?.creating).toBe(true);
+
+  manager.setDraft(provisionalId, "hello before create");
+  expect(manager.getState().drafts[provisionalId]).toBe("hello before create");
+
+  const resolvedPromise = manager.resolvePendingCreate(provisionalId);
+  releaseCreate(fullSnapshot);
+  const realId = await Promise.all([promise, resolvedPromise]).then(([a]) => a);
+
+  expect(realId).toBe("created-live");
+  expect(manager.getState().activeSessionId).toBe("created-live");
+  expect(manager.getNavigationRevision()).toBe(revisionBefore);
+  expect(manager.getState().drafts["created-live"]).toBe("hello before create");
+  expect(manager.getState().drafts[provisionalId]).toBeUndefined();
+  expect(manager.getState().chats[provisionalId]).toBeUndefined();
+  expect(manager.getState().chats["created-live"]?.cursor).toBeNull();
+  expect(manager.getState().sessions.some((s) => s.id === "created-live")).toBe(true);
+  expect(openSpy).not.toHaveBeenCalled();
+  expect(transcriptSpy).not.toHaveBeenCalled();
+  expect(await manager.resolvePendingCreate(provisionalId)).toBe("created-live");
+  manager.dispose();
+});
+
+it("does not yank navigation back if user leaves before background creation finishes", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  let releaseCreate!: (snapshot: any) => void;
+  client.createSession = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        releaseCreate = resolve;
+      }),
+  );
+  const { provisionalId, promise } = manager.beginCreateSession({});
+  expect(manager.getState().activeSessionId).toBe(provisionalId);
+  manager.goHome();
+  expect(manager.getState().activeSessionId).toBeNull();
+  releaseCreate({
+    session_id: "created-bg",
+    messages: [],
+    message_count: 0,
+    pending: [],
+    prompts: [],
+  });
+  await promise;
+  expect(manager.getState().activeSessionId).toBeNull();
+  expect(manager.getState().chats[provisionalId]).toBeUndefined();
+  expect(manager.getState().sessions.some((s) => s.id === "created-bg")).toBe(true);
+  manager.dispose();
+});
+
+it("preserves draft on background create failure and supports in-place retry", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  let attempt = 0;
+  client.createSession = vi.fn(async () => {
+    attempt++;
+    if (attempt === 1) throw new Error("Gateway busy");
+    return { session_id: "retried-id", messages: [], message_count: 0, pending: [], prompts: [] };
+  });
+  const { provisionalId, promise } = manager.beginCreateSession({ cwd: "/work" });
+  manager.setDraft(provisionalId, "keep my draft");
+  await expect(promise).rejects.toThrow("Gateway busy");
+  expect(manager.getState().activeSessionId).toBe(provisionalId);
+  expect(manager.getState().chats[provisionalId]?.createError).toBe("Gateway busy");
+  expect(manager.getState().drafts[provisionalId]).toBe("keep my draft");
+
+  const realId = await manager.retryCreateSession(provisionalId);
+  expect(realId).toBe("retried-id");
+  expect(manager.getState().activeSessionId).toBe("retried-id");
+  expect(manager.getState().drafts["retried-id"]).toBe("keep my draft");
   manager.dispose();
 });

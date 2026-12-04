@@ -29,6 +29,7 @@ private const val FREE_SPACE_RESERVE_BYTES = 64L * 1024 * 1024
 private const val PROVIDER_DEADLINE_MS = 15_000L
 private const val EVENT = "onSharesChanged"
 private const val MARKER = "net.taild39a23.hermesmobile.PRIVATE_SHARE_MARKER"
+private val ORPHAN_PATTERN = Regex("^([0-9a-f-]{36})(?:-[0-9]\\.(?:bin|part)|\\.json\\.tmp)$")
 private val SAFE_SHARE_ERRORS = setOf(
   "Shared text is too long (limit 100,000 characters).",
   "A share can include up to 10 images.",
@@ -336,7 +337,7 @@ class HermesSharingModule : Module() {
     val live = manifestFiles(directory).map { it.name.removeSuffix(".json") }.toSet()
     for (file in directory.listFiles() ?: emptyArray()) {
       if (!file.isFile) continue
-      val match = Regex("^([0-9a-f-]{36})(?:-[0-9]\\.(?:bin|part)|\\.json\\.tmp)$").matchEntire(file.name) ?: continue
+      val match = ORPHAN_PATTERN.matchEntire(file.name) ?: continue
       val id = match.groupValues[1]
       if (SharePolicy.validId(id) && id !in live) {
         val quota = ShareLock.quota ?: ShareQuota(directory, MAX_INBOX_COPY_BYTES, FREE_SPACE_RESERVE_BYTES).also { ShareLock.quota = it }

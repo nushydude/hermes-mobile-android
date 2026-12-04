@@ -1,5 +1,8 @@
 # Voice refinement v2
 
+This design describes the original voice-panel refinements. See the later
+[full-screen design](../handsfree-v2/DESIGN.md) for changes to voice entry and controls.
+
 Owner authorized this batch after the independent codebase cleanup: cleaner spoken prose,
 playback controls and a friendlier voice panel. Keep the approved Warm forest palette and shapes.
 This is a refinement of existing-session voice, not a new chat or model route.

@@ -1,6 +1,8 @@
 # Conversational experience: investigation evidence
 
-Recorded 17 November 2026, Australia/Sydney. Companion to the [primary proposal](../../HERMES_ANDROID_CONVERSATIONAL_EXPERIENCE_PLAN.md). Planning only; implementation approval is pending.
+Recorded 17 November 2026, Australia/Sydney, before implementation approval. This investigation
+supports the [primary proposal](../../HERMES_ANDROID_CONVERSATIONAL_EXPERIENCE_PLAN.md).
+See the [execution record](conversational-experience-execution.md) for later authorization and outcomes.
 
 **Subsequent owner clarification:** no new paid plans; use existing OpenAI Pro benefits. The owner confirmed included API credits are available and is happy to use them, but must not go beyond the free allowance. This is owner-supplied evidence of available credits, not an inspection of tier, balance, expiry, organization linkage or billing fallback. Primary-plan section 14.0 adds a hard included-credit-only admission/exhaustion requirement; no billing, account, application or runtime configuration was changed and no API call was made for this update.
 

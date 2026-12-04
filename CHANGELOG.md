@@ -1,27 +1,27 @@
 # Changelog
 
-User-facing history updated 30 November 2026. Version numbers identify the app, not the root
-npm workspace. Artifact identity and acceptance are in [release records](docs/releases/README.md).
+Version numbers identify the Android app. Artifact identity and acceptance are in the
+[release records](docs/releases/README.md).
 
-## 0.3.14 (21) - 30 November 2026 local preview
+## Unreleased
 
-- Preserve the generated Android project during ordinary builds and verify the expected Preview signing certificate before replacing the prior APK.
+- Guard Android prebuild and verify the expected Preview signing certificate before replacing the previous APK.
 
 ## 0.3.13 (20) - 30 November 2026 local preview
 
-- Show Load earlier only when the gateway confirms there is older history.
+- Show **Load earlier** only when the gateway confirms there is older history.
 - Keep the current messages in place when older history loads on Android.
 
 ## 0.3.12 (19) - 30 November 2026 local preview
 
 - Place compact typed-reply playback controls above the composer.
-- Return TalkBack focus to Add image when Stop reply audio is activated.
+- Return TalkBack focus to **Add image** when **Stop reply audio** is activated.
 
-## 0.3.11 (18) - 30 November 2026 preview
+## 0.3.11 (18) - 30 November 2026 public preview
 
-- Carry forward Desktop chat history repair, pin updates, and New Chat model catalogue caching from the installed preview.
-- Render sent images when the gateway includes the image bytes in history.
-- Show Image unavailable for legacy attachments without exposing host paths in chat or Copy. Existing legacy screenshots still require gateway support.
+- Carry forward Desktop chat history repair, pin updates and New Chat model catalogue caching.
+- Render supported sent images when the gateway includes image bytes in the transcript.
+- Show **Image unavailable** for recognized legacy attachments without exposing their staging paths in chat or copied text.
 
 ## 0.3.10 (17) - 29 November 2026 preview
 

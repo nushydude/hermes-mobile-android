@@ -1,6 +1,10 @@
 # Full-screen hands-free conversation
 
-18 November 2026, Australia/Sydney. **Agreed; implementation authorized and in progress.** Baseline `1df5ee3`; branch `codex/fullscreen-handsfree`. The owner approved the revised multimodal preview and requested implementation, independent GPT-6.1 Sol / Extra High review, remediation, then **owner approval before commit/APK build**. Installation is a later separately authorized step when the phone is connected.
+18 November 2026, Australia/Sydney. The owner approved the revised multimodal preview on baseline
+`1df5ee3` and authorized implementation and independent GPT-6.1 Sol / Extra High review, with
+separate approval for packaging and installation. The resulting version was
+[0.3.3 (10)](../releases/0.3.3.md). This plan preserves the approved design and candidate checkpoints.
+See [current status](../STATUS.md) for release and phone acceptance.
 
 ## Outcome and design contract
 

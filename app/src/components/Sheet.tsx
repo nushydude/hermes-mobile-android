@@ -21,6 +21,7 @@ export function Sheet({
   children: React.ReactNode;
 }) {
   const insets = useSafeAreaInsets();
+  if (!visible) return null;
   const close = () => {
     if (!closeDisabled) onClose();
   };

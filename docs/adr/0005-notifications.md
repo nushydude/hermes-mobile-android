@@ -38,6 +38,9 @@ background limits make delivery best effort. Notification sound, watch and lock-
 also depend on Android and owner settings. Local notification previews may expose reply text according
 to those settings; the ntfy alert remains generic.
 
+The local path also reports explicitly observed child-task completions with generic copy. The
+observed task scope is recorded in [ADR 0012](0012-shared-conversation-controls-and-observed-tasks.md).
+
 ## Evidence
 
 [NOTIFICATIONS.md](../../NOTIFICATIONS.md) and the [hook contract](../../tools/notifications/HOOK_CONTRACT.md)

@@ -21,9 +21,11 @@ images first use the existing gateway image-upload route.
 
 Validate content URIs, MIME types and image signatures. Bound text to 100,000 characters, each image
 to 25 MiB, a share to 10 images and 100 MiB, and committed inbox entries to 20. Use a 15-second
-whole-share provider deadline and at most two daemon provider workers. Only the caller can commit
-staged images; timed-out work cannot publish a manifest. Persist the shared draft and import identity
-before deleting the original inbox item. Preserve draft-image references through alias and cache
+whole-share provider deadline and at most two daemon provider workers. The aggregate native inbox
+image-copy budget is 240 MiB, including retained and in-progress copies. Writes leave a 64 MiB
+free-space reserve. A timed-out provider's reservation remains charged until it closes staging
+files. Only the caller can commit staged images. Persist the shared draft and import identity before
+deleting the original inbox item. Preserve draft-image references through alias and cache
 reconciliation, and require an oversized merged draft to be reduced before sending.
 
 ## Alternatives
@@ -34,10 +36,11 @@ Pretending that PDF or arbitrary file uploads work would exceed the verified ima
 
 ## Consequences
 
-Independent preview copies are cached and Android may evict them; uploaded attachment references
-remain in the saved draft. A permanently stalled provider can occupy up to two bounded workers until
-the process restarts, after which further image shares show a busy error while the inbox and text
-shares remain usable. An Android intent redelivered after process recreation can appear as another
+Independent draft preview copies use the app cache and are outside the native inbox budget.
+Android may evict those copies. Uploaded attachment references remain in the saved draft.
+A permanently stalled provider can occupy up to two bounded workers until the process restarts.
+If both workers are occupied, further image shares show a busy error and text shares remain usable.
+An Android intent redelivered after process recreation can appear as another
 reviewable item, but it does not automatically send a prompt. One extra share can wait only in memory
 when the inbox is full, so it may need to be shared again.
 

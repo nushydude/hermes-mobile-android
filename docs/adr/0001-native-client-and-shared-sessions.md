@@ -32,6 +32,9 @@ history and desktop-only requests. Expo Go is insufficient for the native module
 Multi-profile management and Desktop management surfaces were outside the initial scope. The owner
 later authorized voice; [ADR 0006](0006-continuity-first-voice.md) records that addition.
 
+The repository also has an [Expo Web fixture](../verification.md) for testing shared screens.
+It uses synthetic data and browser adapters. Android remains the client that connects to Hermes.
+
 ## Evidence
 
 [PLAN.md](../../PLAN.md) records the decision and owner constraints. The real gateway smoke and

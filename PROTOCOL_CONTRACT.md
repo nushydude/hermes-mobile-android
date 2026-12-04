@@ -1,8 +1,10 @@
-> Historical observations from one installation. Hostnames and session titles have been generalized; validate behavior against your own gateway version.
-
 # Observed Hermes gateway protocol
 
-> Observations are dated; later corrections supersede earlier interpretations. In particular, the 17 November mobile provider-policy and reasoning sections refine the initial configured-model catalog claim. Current implementation/acceptance: [status](docs/STATUS.md).
+This is a dated record of gateway behavior observed on one installation. Later observations
+refine earlier ones, especially for the mobile model catalog and reasoning controls.
+For current request and result types, use the [vendored canonical contract](packages/hermes-protocol/src/vendor/gateway-contract.generated.ts).
+Verify compatibility on your deployment with the [smoke guide](tools/smoke/README.md).
+See [current implementation and acceptance](docs/STATUS.md) for release evidence.
 
 ## Configured model catalog follow-up (16 November 2026)
 
@@ -18,7 +20,8 @@ choices come from session inventory `cwd`, as PLAN specifies; they are not a dir
 
 **Gate 2 passed:** the automated exercise, bidirectional desktop handoff, and both approval response
 paths were verified against the real gateway. No app scaffolding had been created at that gate.
-The owner later authorized Milestone 3; its setup/build results are in `PC_SETUP.md`.
+See the [setup journal](docs/history/PC_SETUP_HISTORY.md#milestone-3-local-android-environment)
+for the subsequent Milestone 3 work.
 Observations below came from this PC's running gateway through
 `https://desktop.example-tailnet.ts.net:9120`, not loopback. Credentials are omitted.
 
@@ -98,10 +101,9 @@ RPC session.mutate failed (code 4001): revision_conflict;
 data shape: {"reason":"string","revision":"number","execution_generation":"number"}
 ```
 
-This confirms the failure was a stale revision in rename, not an unrecognized RPC parameter.
-The script used the mid-turn resume's revision after waiting for completion, without applying the
-intervening `session.info` revision updates or PLAN.md's one-retry conflict handling. Repair is in
-complete. This was a smoke-client bug; no Hermes checkout change or gateway restart was needed.
+The script renamed the session with the mid-turn resume's stale revision after completion.
+The repair used intervening `session.info` revision updates and retried the conflict once with
+current fences. The fix landed in the smoke client.
 
 ## Repaired exercise and handoff results
 
@@ -163,9 +165,9 @@ The owner explicitly approved temporary Manual mode. Before changing it, backed 
 Ran `hermes config set approvals.mode manual`, without restarting the gateway.
 
 1. Script response, evidence `tools/smoke/runs/probe-1794740213313.json`:
-   - Session `local-129bd2da7ea9c2416c297d0a3f990960168fccbb669d735845fa1977886a447c`.
+   - Session `<owned-fixture-session-id>`.
    - `approval.request`, sequence 16, generation 1, offered `once`, `deny`, `session`, `always`.
-   - Prompt ID `6e0a2f3ca48a42d4a05e5c5bb3af31ce`; command targeted only the first fixture with
+   - Prompt ID `<prompt-id>`; command targeted only the first fixture with
      `-WhatIf`.
    - Main sent `approval.respond` through the script with `choice:"deny"`; the RPC succeeded and
      `approval.settled` arrived at sequence 17 on the same session/generation/admission.
@@ -176,11 +178,11 @@ Ran `hermes config set approvals.mode manual`, without restarting the gateway.
      invocation exited 1. This operator error is not a missing settlement: the saved event stream
      records the successful response and settlement before the timeout.
 2. Desktop response, evidence `tools/smoke/runs/probe-1794740293670.json` (exit 0):
-   - Session `local-d2ef40001e622d526bd1c0933cca6a1d183f2b5a7b717b893ccff4b2f46beec9`, title
+   - Session `<owned-fixture-session-id>`, title
      `example handoff session`.
    - Submitted a separate `-WhatIf` dry run against `approval-fixture-desktop`.
    - Observed `approval.request` at sequence 17 and `approval.settled` at sequence 18, generation 1,
-     admission `0b79bd0ab5284648a671dfaf7a8b5ee5`.
+     admission `<admission-id>`.
    - The script sent **no approval response** in this session. The owner explicitly confirmed
      answering that approval in Hermes Desktop. `pending` subsequently reported no open approval.
    - No other request was present in that session. The fixture remains intact.
@@ -199,7 +201,7 @@ includes exact reconstruction and the corresponding offline regression checks.
 
 ## Open questions from PLAN.md
 
-| Question | Current observed answer |
+| Question | Observed answer during Milestone 2 |
 | --- | --- |
 | 1. Bearer ws-ticket on this listener? | Yes: HTTP 200 and successful canonical dial. No fallback needed or tested. |
 | 2. Stored history and old-session continuation? | Stored inventory visible after adoption; an old desktop transcript resumed (62 messages). New submission into that old chat was not tested. Adoption necessity unknown. |
@@ -224,11 +226,10 @@ includes exact reconstruction and the corresponding offline regression checks.
   steer is safe to resubmit only when `delivered:false` is explicit. A plain `rejected` can follow
   delivery with an ACK timeout. Do not implement unconditional fallback submission from PLAN.md.
 
-## Remaining required checks
+## Milestone 2 acceptance and limits
 
-Milestone 2's required live checks are covered by the evidence above. The proof is an attended
-multi-phase smoke run, including the real desktop UI and the owner's approval response, rather than
-a single unattended command. Stop at Gate 2 before starting Milestone 3.
+Milestone 2 used an attended, multi-phase smoke run that included the Desktop UI and the owner's
+approval response. The automated probe covers only part of that evidence.
 
 Remaining limits: adoption happened before the history check, so its necessity was not tested;
 Windows logon through the scheduled task was not separately retested; desktop-bridge observations

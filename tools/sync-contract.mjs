@@ -10,10 +10,34 @@ const source = join(home, 'apps', 'shared', 'src');
 const target = join(root, 'packages', 'hermes-protocol', 'src', 'vendor');
 const names = ['gateway-contract.generated.ts', 'gateway-events.ts', 'gateway-canonical.ts', 'gateway-text.ts', 'reconnect-backoff.ts', 'json-rpc-channel.ts', 'json-rpc-gateway.ts'];
 const check = process.argv.includes('--check');
+const verifyProvenance = process.argv.includes('--verify-provenance');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const licensePath = join(root, 'packages', 'hermes-protocol', 'LICENSE.hermes');
+
+if (verifyProvenance) {
+  const provenance = JSON.parse(await readFile(join(target, 'provenance.json'), 'utf8'));
+  const expected = provenance?.sha256 ?? {};
+  let mismatch = false;
+  for (const name of names) {
+    const existing = await readFile(join(target, name)).catch(() => null);
+    if (!existing || hash(existing) !== expected[name]) {
+      console.error(`Provenance mismatch: ${name}`);
+      mismatch = true;
+    }
+  }
+  const existingLicense = await readFile(licensePath).catch(() => null);
+  if (!existingLicense || hash(existingLicense) !== expected.LICENSE) {
+    console.error('Provenance mismatch: LICENSE.hermes');
+    mismatch = true;
+  }
+  if (mismatch) process.exitCode = 1;
+  else console.log('Hermes vendor files match provenance.json.');
+  process.exit();
+}
+
 const hashes = {};
 let different = false;
-await mkdir(target, { recursive: true });
+if (!check) await mkdir(target, { recursive: true });
 for (const name of names) {
   const bytes = await readFile(join(source, name));
   hashes[name] = hash(bytes);
@@ -24,7 +48,6 @@ for (const name of names) {
 }
 const license = await readFile(join(home, 'LICENSE'));
 hashes.LICENSE = hash(license);
-const licensePath = join(root, 'packages', 'hermes-protocol', 'LICENSE.hermes');
 if (check) {
   const existing = await readFile(licensePath).catch(() => null);
   if (!existing || !existing.equals(license)) { console.error('Vendor drift: LICENSE'); different = true; }

@@ -1,14 +1,15 @@
 # Development and release workflow
 
-Commands assume PowerShell at the repository root. See [setup](../PC_SETUP.md) for machine rules.
+Run commands from the repository root. Windows APK packaging uses PowerShell 7 (`pwsh`).
+See [PC setup](../PC_SETUP.md) for gateway setup and [verification](verification.md) for test selection.
 
 ## Toolchain
 
-The app uses Expo SDK 58, React Native 0.88.1 and React 19.3.0 with TypeScript, Node 24 and npm workspaces.
-Python 3 runs the PC notification-hook tests. Android Studio, an Expo account and cloud builds are
-not required. The recorded local toolchain is JDK 17, Android platform 37/build-tools 37.0.0,
-NDK 27.1.12297006, CMake 3.22.1 and Gradle 9.4.1. Target SDK is 36; compile platform is 37.
-These are this installation's recorded versions, not a recommendation to update blindly.
+The app uses Expo SDK 58, React Native 0.88.1 and React 19.3.0 with TypeScript and npm workspaces.
+Use Node.js 24 and Python 3 (CI uses 3.12). The Android checks use JDK 17. The React Native Gradle
+catalog at `node_modules/react-native/gradle/libs.versions.toml` defines the required compile
+platform, build tools and NDK. CI also provisions CMake 3.22.1. See the [CI workflow](../.github/workflows/ci.yml)
+for SDK setup without a phone. Android Studio, an Expo account and cloud builds are optional.
 
 First-time setup:
 
@@ -19,9 +20,10 @@ npm ci
 & tools/android/install-sdk.ps1
 ```
 
-Bootstrap checksum-verifies downloads and installs under ignored `.toolchain/`. It accepts SDK
-licences and changes environment variables only in its process. `install-sdk.ps1` reads the phone
-API and React Native requirements. For existing tooling:
+Bootstrap checksum-verifies downloads, installs command-line tools under ignored `.toolchain/`
+and accepts SDK licences. `install-sdk.ps1` requires exactly one authorized device and installs
+both its platform and the React Native requirements. With an existing local toolchain, load the
+environment in the current PowerShell session:
 
 ```powershell
 . tools/android/env.ps1
@@ -32,56 +34,65 @@ adb devices
 
 | Path | Purpose |
 | --- | --- |
-| `app/App.tsx`, `app/src/screens/` | Native navigation and screens |
+| `app/App.tsx`, `app/src/screens/` | Android entry, setup, sessions, chat and Settings |
+| `app/App.web.tsx`, `app/src/**/*.web.ts` | Synthetic browser entry and platform substitutes for shared screens |
 | `app/src/state/` | Canonical session manager, reducers, cache/outbox and HTTP adapters |
 | `app/src/components/` | UI, voice/search/filter helpers and tests |
 | `app/src/sharing/` | Native bridge and reviewed incoming-share flow |
-| `app/modules/hermes-sharing/` | Local Expo Android module and JVM tests |
+| `app/modules/` | Android Expo modules for connectivity, sharing and Place Visits, with native tests |
 | `app/plugins/` | Durable native-prebuild customizations; generated Android files are not authoritative |
 | `packages/hermes-protocol/` | Authenticated transport, canonical session layer and vendored contract |
-| `tools/android/`, `tools/smoke/`, `tools/notifications/` | Local build, gateway checks and PC notification tooling |
+| `tools/android/`, `tools/web/` | Android build/check/cleanup and browser fixture/test tooling |
+| `tools/smoke/`, `tools/bench/`, `tools/notifications/` | Gateway probes, host benchmark and PC notification tooling |
 | `docs/adr/`, `docs/designs/`, `docs/releases/` | Decisions, approved UI references and release evidence |
 
 ## Build modes
 
+For an existing install, recover and secure the retained signing key before preparing a Preview.
+Keep the matching key and its recoverable backup outside the checkout. [Signing and update identity](#signing-and-update-identity)
+
 ```powershell
-npm run android:build
-npm run android:preview
+npm run android:preview -- -PreviewKeystorePath '<protected-keystore-path>' -ExpectedPreviewSignerSha256 '<trusted-certificate-sha256>'
 ```
 
-The first creates a debug development client at `.artifacts/hermes-mobile-development.apk`.
-Interactive Metro use needs trusted HTTPS; cleartext is disabled and no Metro Serve mapping has
-been configured. The second creates the standalone release-variant Preview APK with embedded JS
-at `.artifacts/hermes-mobile-preview.apk`; this is the sideload workflow used so far.
-Build output is captured in `.artifacts/android-build.log`.
+The preview command assembles an arm64 release variant with embedded JavaScript for sideloading
+at `.artifacts/hermes-mobile-preview.apk`. For a debug development client, run
+`npm run android:build` to produce `.artifacts/hermes-mobile-development.apk`. Interactive Metro
+use needs trusted HTTPS because Android cleartext is disabled. The Gradle log is
+`.artifacts/android-build.log`. A failed build can leave a previous APK at the fixed path, so
+check the build result and verify artifact identity before copying or installing it.
 
-Default builds prebuild the ignored `app/android/` tree. The local share module is discovered by
-Expo autolinking. Manifest changes belong in config plugins; shared native code belongs in the
-local module. Do not modify the Hermes checkout or treat generated native files as durable source.
+Default APK builds run guarded Expo prebuild for the ignored `app/android/` tree. A missing tree
+is generated, a valid tree is refreshed in place, and a malformed tree is rejected. Use a fresh
+checkout when you need to regenerate from the template. Expo discovers the local modules by
+autolinking. Keep manifest changes in config plugins and Android implementations in local modules.
+Treat the separate Hermes source checkout as read-only when updating the contract.
 
-`tools/android/build.ps1 -Variant Preview -SkipPrebuild` is only suitable when the existing native
-project already matches app config, dependency/autolinking and version metadata. Use full prebuild
-after changing those inputs. Preserve the installed signing identity before any regeneration.
+Add `-SkipPrebuild` to the Preview command only when the generated tree already matches the app
+config, dependencies, autolinking and version metadata and includes the Preview signing plugin.
+Use the app's guarded npm scripts for prebuild and development runs.
 
 ## Signing and update identity
 
-Current generated Gradle configuration signs **both debug and release variants with
-`signingConfigs.debug`**, using `app/android/app/debug.keystore`. Release shrinking does not imply
-production signing. The installed preview lineage has retained certificate SHA256:
+Debug uses the generated development configuration. Preview takes the existing debug-format
+signing key from the protected location you supply and uses the expected certificate fingerprint
+to verify the staged APK before publishing it locally. A failed verification leaves the prior
+Preview at its existing path. The installed preview lineage has retained certificate SHA256:
 
 ```text
 fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c
 ```
 
-That fingerprint is public metadata, not key material. No dedicated production keystore or verified
-private key backup has been established. Keep keys out of Git and do not regenerate/change the
-identity as a documentation or routine build task. A signing migration needs a separate decision
-that accounts for in-place updates and retained local data. See [ADR 0010](adr/0010-android-packaging-and-signing.md).
+That fingerprint identifies the owner's preview lineage. Use the installed lineage's certificate
+as the comparison for an update. A fresh checkout or a different machine may generate a different
+key. Store signing material securely outside Git and keep it outside directories that prebuild or
+cleanup can remove. Dedicated production signing would need a migration decision covering in-place
+updates and retained local data. [ADR 0010](adr/0010-android-packaging-and-signing.md)
 
 Before installation, verify APK signature/certificate, application ID/versionCode/versionName,
 embedded JS, TLS settings, permissions, native share export and the single required icon font.
 Use `adb install -r`; never uninstall/clear data to force an update. Wait for Success after any
-owner-side Play Protect step. See [verification](verification.md) and [release record](releases/0.3.0.md).
+owner-side Play Protect step. [APK verification](verification.md#apk-checks) · [Release records](releases/README.md)
 
 ## Compatibility constraints
 
@@ -90,18 +101,26 @@ owner-side Play Protect step. See [verification](verification.md) and [release r
 - Voice background recording/playback remain disabled; only remoteMessaging is declared as a foreground service.
 - Import Ionicons directly; the vector-icons barrel previously bundled unnecessary fonts.
 - Preserve MarkdownIt/linkify compatibility; do not force an incompatible transitive major version.
-- Existing moderate dependency advisories need assessment, not `npm audit fix --force` downgrades.
+- Review dependency advisories against the lockfile and the affected runtime or build path before
+  changing dependency versions.
 
 ## Change workflow
 
-1. Read PLAN, the relevant ADR/design and protocol observations.
+1. Read the applicable [ADRs](adr/README.md), design and protocol observations.
 2. Keep changes scoped; verify internal gateway assumptions with an owned fixture before relying on them.
-3. Run affected checks, strict types and required contract/native checks. Obtain independent review
-   for consequential changes and repair demonstrated failures.
-4. Update app.json version/versionCode, app/package.json version and lockfile metadata together.
-5. Freeze source/artifact identity and record actual evidence and remaining owner acceptance.
-6. Update status, changelog, release record and relevant ADR. Install only within owner authorization.
+3. Run the checks that cover the change and record what they establish. Use independent review for
+   consequential changes.
+4. For packaging a new version, update `app/app.json` version and Android versionCode,
+   `app/package.json` version and its lockfile entries together.
+5. Build with the Preview command and signing inputs above. Verify APK identity, permissions and signer before an
+   owner-authorized in-place install.
+6. Record the commit and any build patch, artifact digest, checks, installation, teardown and open
+   acceptance in the [release record](releases/README.md). Update the changelog and affected guides.
+7. After merge, close any temporary worktree made for the change from another checkout with a
+   current `origin/main` using `npm run worktree:close -- "<worktree path>"`. Record either verified
+   removal or the specific blockage. [Worktree closeout](../AGENTS.md#post-merge-worktree-cleanup)
 
-After a Hermes update, run `npm run check:contract` against a separate local Hermes source checkout. This check requires that checkout and is not part of a clean-clone offline quickstart; set `HERMES_HOME` when the Hermes home is nonstandard or `HERMES_SOURCE` to the source checkout. If it differs, use `npm run sync:contract`,
-inspect changes, typecheck/test and run the attended smoke procedure. Sync only copies from Hermes.
-See the [protocol package guide](../packages/hermes-protocol/README.md).
+After a Hermes update, point `HERMES_SOURCE` at the matching source checkout and run
+`npm run check:contract`. If updating the vendor snapshot, run `npm run sync:contract`, review the
+diff and provenance, typecheck, test and use the attended smoke procedure against the intended
+gateway. [Protocol package guide](../packages/hermes-protocol/README.md)

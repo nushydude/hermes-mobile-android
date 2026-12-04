@@ -393,18 +393,7 @@ export class VoiceController {
         this.pause("Conversation paused because the chat needs attention.");
     }, 400);
   }
-  mute = () => {
-    if (this.state.phase !== "playing") return;
-    if (this.automatic) {
-      this.pause();
-      return;
-    }
-    this.generation++;
-    this.controller?.abort();
-    this.controller = null;
-    this.adapter.stopPlayback();
-    this.set({ phase: "idle", error: null });
-  };
+  mute = () => this.stopSpeaking();
   reply = async (text: string) => {
     if (this.state.phase === "sending") {
       this.earlyReply = text;

@@ -20,4 +20,4 @@ The launcher uses an explicit `HERMES_MOBILE_GATEWAY_URL` when set, otherwise th
 
 The QR contains a credential. Do not run `show-setup-qr.mjs` directly in a captured terminal, screenshot the QR, paste it or the token into chat, or save/send its payload. Report only launcher success or its sanitized error. This action does not rotate credentials, restart Hermes, change profiles/MCP/Tailscale, clear app data or start inference.
 
-If the launcher reports missing configuration, use `tools\show-setup-qr.ps1 -CheckOnly` for a check without a QR. Verify the repository location and HTTPS endpoint with the owner if needed. Stop on failure; do not dump `.env` or `config.yaml`, invent an endpoint, or alter the Home Dashboard profiles to fix pairing.
+If the launcher reports missing configuration, use `tools\show-setup-qr.ps1 -CheckOnly` to validate the local HTTPS origin and credential configuration without displaying a QR. That check is local. The phone's **Test connection** verifies gateway reachability and authentication. Verify the repository location and HTTPS endpoint with the owner if needed. Stop on failure and keep `.env` and `config.yaml` private.

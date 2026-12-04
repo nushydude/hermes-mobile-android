@@ -32,8 +32,10 @@ catalog's boolean capability would overstate what the gateway reports.
 ## Consequences
 
 This is an owner-specific mobile filter, not a general definition of configured Hermes providers.
-Individual OpenAI models still come from the provider's returned catalog. The gateway does not
-forward a complete supported-effort list; displayed Hermes policy values may be clamped by routing.
+Advanced model choices come from the returned catalog. The separate Fast, Balanced and Deep
+presets map to specific OpenAI Codex model and reasoning pairs, and each requires its model to be
+available in that catalog. See [ADR 0012](0012-shared-conversation-controls-and-observed-tasks.md).
+The gateway exposes Hermes policy values, and routing may clamp the effective effort.
 Favourites are phone-local. The reasoning test did not prove provider execution for every model.
 
 ## Evidence

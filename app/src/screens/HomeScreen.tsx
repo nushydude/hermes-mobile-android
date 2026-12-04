@@ -101,7 +101,7 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
   const [model, setModel] = useState<ModelChoice | null>(null);
   const [modelSearch, setModelSearch] = useState("");
   const [catalogue, setCatalogue] = useState<unknown>(null);
-  const modelOptions = useMemo(() => mobileModelChoices(catalogue), [catalogue]);
+  const modelOptions = useMemo(() => mobileModelChoices(catalogue, catalogue), [catalogue]);
   const defaults = catalogue as { model?: unknown; provider?: unknown } | null;
   const modelDefault =
     typeof defaults?.model === "string"
@@ -111,7 +111,7 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
   const [modelRetry, setModelRetry] = useState(0);
   const [createBusy, setCreateBusy] = useState(false);
   const createFlight = useRef<object | null>(null);
-  const createUncertain = useRef(false);
+  const [createUncertain, setCreateUncertain] = useState(false);
   const createScope = useRef<number | null>(null);
   const createModelScope = useRef<string | null>(null);
   const endpointEpoch = appManager.getEndpointEpoch();
@@ -126,7 +126,7 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
   }, [endpointEpoch]);
   const workspaces = useMemo(() => recentWorkspaces(state.sessions), [state.sessions]);
   useEffect(() => {
-    if (!creatingHere) return;
+    if (!creatingHere || createPanel !== "model") return;
     let live = true;
     const refresh = () => {
       const cached = appManager.getNewChatModelCatalogue();
@@ -156,7 +156,7 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
       live = false;
       foreground.remove();
     };
-  }, [creatingHere, modelScope, modelRetry, state.connection === "ready"]);
+  }, [creatingHere, createPanel, modelScope, modelRetry, state.connection === "ready"]);
   function openCreate() {
     if (createFlight.current) return;
     const cached = appManager.getNewChatModelCatalogue();
@@ -169,12 +169,13 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
     setWorkspaceSearch("");
     setModel(null);
     setModelSearch("");
+    setCreateUncertain(false);
     setCreating(true);
   }
   function startCreate(voice: boolean) {
     if (
       createFlight.current ||
-      createUncertain.current ||
+      createUncertain ||
       createScope.current !== appManager.getEndpointEpoch() ||
       createModelScope.current !== appManager.getNewChatModelScope() ||
       appManager.getNavigationRevision() !== navigationRevision ||
@@ -182,6 +183,24 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
     )
       return;
     actionHaptic();
+    const options = {
+      ...(workspace ? { cwd: workspace } : {}),
+      ...(model
+        ? { model: model.model, ...(model.provider ? { provider: model.provider } : {}) }
+        : {}),
+    };
+    if (!voice) {
+      try {
+        appManager.beginCreateSession(options);
+        setCreating(false);
+      } catch (error) {
+        Alert.alert(
+          "Could not start chat",
+          error instanceof Error ? error.message : "Gateway is not ready.",
+        );
+      }
+      return;
+    }
     const flight = {};
     createFlight.current = flight;
     setCreateBusy(true);
@@ -196,19 +215,13 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
     }));
     const valid = () => transaction.owns() && appManager.getState().activeSessionId === null;
     void appManager
-      .createSession(
-        {
-          ...(workspace ? { cwd: workspace } : {}),
-          ...(model ? { model: model.model, provider: model.provider } : {}),
+      .createSession(options, {
+        valid,
+        onCreated: (id) => {
+          knownId = id;
         },
-        {
-          valid,
-          onCreated: (id) => {
-            knownId = id;
-          },
-          onActivated: transaction.activated,
-        },
-      )
+        onActivated: transaction.activated,
+      })
       .then((id) => {
         if (voice) transaction.publish(id);
         else transaction.cancel();
@@ -252,7 +265,7 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
           ]);
           void appManager.refreshSessions().catch(() => {});
         } else {
-          createUncertain.current = true;
+          setCreateUncertain(true);
           Alert.alert(
             "Creation status unknown",
             "Review the refreshed chat list before starting another conversation. A chat may already have been created.",
@@ -270,6 +283,7 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
   function closeCreate() {
     if (!createFlight.current) {
       createScope.current = null;
+      setCreateUncertain(false);
       setCreating(false);
     }
   }
@@ -843,15 +857,15 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
               <View style={{ flex: 1 }}>
                 <Button
                   label={createBusy ? "Starting…" : "Start chat"}
-                  disabled={createBusy || createUncertain.current}
+                  disabled={createBusy || createUncertain}
                   onPress={() => startCreate(false)}
                 />
               </View>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Start voice conversation"
-                accessibilityState={{ disabled: createBusy || createUncertain.current }}
-                disabled={createBusy || createUncertain.current}
+                accessibilityState={{ disabled: createBusy || createUncertain }}
+                disabled={createBusy || createUncertain}
                 onPress={() => startCreate(true)}
                 style={{
                   width: 48,
@@ -860,18 +874,18 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
                   alignItems: "center",
                   justifyContent: "center",
                   backgroundColor: colors.raised,
-                  opacity: createBusy || createUncertain.current ? 0.5 : 1,
+                  opacity: createBusy || createUncertain ? 0.5 : 1,
                 }}
               >
                 <Ionicons name="pulse-outline" size={23} color={colors.accent} />
               </Pressable>
             </View>
-            {createUncertain.current && (
+            {createUncertain && (
               <Button
                 secondary
                 label="Review chat list"
                 onPress={() => {
-                  createUncertain.current = false;
+                  setCreateUncertain(false);
                   setCreating(false);
                 }}
               />
@@ -1202,36 +1216,29 @@ function ChoiceCard({
 }
 function ChoiceOption({
   label,
-  detail,
   checked,
-  disabled,
   onPress,
 }: {
   label: string;
-  detail?: string;
   checked: boolean;
-  disabled?: boolean;
   onPress: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole="radio"
-      accessibilityState={{ checked, disabled: !!disabled }}
-      disabled={disabled}
+      accessibilityState={{ checked }}
       onPress={onPress}
       style={{
         minHeight: 48,
         paddingVertical: 12,
         borderBottomWidth: 1,
         borderColor: colors.border,
-        opacity: disabled ? 0.5 : 1,
       }}
     >
       <Text style={{ color: checked ? colors.accent : colors.text }}>
         {checked ? "✓ " : ""}
         {label}
       </Text>
-      {!!detail && <Text style={ui.muted}>{detail}</Text>}
     </Pressable>
   );
 }

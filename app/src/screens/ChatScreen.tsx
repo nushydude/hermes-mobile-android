@@ -50,7 +50,7 @@ import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
 import Markdown from "react-native-markdown-display";
-import { appManager, useAppStore } from "../state";
+import { appManager, isProvisionalSessionId, useAppStore } from "../state";
 import { historyRowKey } from "../state/reducer";
 import { colors } from "../theme";
 import { Button, Card, ui } from "../components/UI";
@@ -106,10 +106,12 @@ const text = (x: unknown): string =>
         ? text(obj(x).text ?? obj(x).content ?? obj(x).message ?? "")
         : "";
 const pretty = (x: unknown) => (typeof x === "string" ? x : (JSON.stringify(x, null, 2) ?? ""));
-function Code({ value, light = false }: { value: string; light?: boolean }) {
-  const tokens = value.split(
-    /(\b(?:const|let|var|function|return|if|else|class|import|from|def|for|while|true|false|null|None)\b|"[^"\n]*"|'[^'\n]*'|\b\d+\b)/g,
-  );
+const CODE_SPLIT_RE =
+  /(\b(?:const|let|var|function|return|if|else|class|import|from|def|for|while|true|false|null|None)\b|"[^"\n]*"|'[^'\n]*'|\b\d+\b)/g;
+const CODE_KEYWORD_RE =
+  /^(const|let|var|function|return|if|else|class|import|from|def|for|while|true|false|null|None)$/;
+const Code = memo(function Code({ value, light = false }: { value: string; light?: boolean }) {
+  const tokens = useMemo(() => value.split(CODE_SPLIT_RE), [value]);
   return (
     <View
       style={{ backgroundColor: light ? "#B8D7C2" : colors.raised, padding: 12, borderRadius: 10 }}
@@ -121,9 +123,7 @@ function Code({ value, light = false }: { value: string; light?: boolean }) {
             style={{
               color: light
                 ? colors.ink
-                : /^(const|let|var|function|return|if|else|class|import|from|def|for|while|true|false|null|None)$/.test(
-                      t,
-                    )
+                : CODE_KEYWORD_RE.test(t)
                   ? "#c9a7ec"
                   : /^['"]/.test(t)
                     ? colors.accent
@@ -145,7 +145,19 @@ function Code({ value, light = false }: { value: string; light?: boolean }) {
       </Pressable>
     </View>
   );
-}
+});
+const markdownStylesUser = {
+  body: { color: colors.ink, fontSize: 16, lineHeight: 24 },
+  text: { color: colors.ink },
+  link: { color: "#245743" },
+  code_inline: { color: colors.ink, backgroundColor: "#B8D7C2" },
+};
+const markdownStylesAssistant = {
+  body: { color: colors.text, fontSize: 16, lineHeight: 24 },
+  text: { color: colors.text },
+  link: { color: colors.accent },
+  code_inline: { color: colors.accent, backgroundColor: colors.raised },
+};
 function historyImages(message: Obj, showActivity: boolean) {
   const content = historyMessageContent(message, showActivity);
   return message.role === "user" ? extractUserImages(content) : extractImages(content);
@@ -255,40 +267,36 @@ const Message = memo(function Message({
         {!!content && (
           <Markdown
             rules={{
-              text: (
-                node: any,
-                _children: any,
-                _parent: any,
-                styles: any,
-                inheritedStyles: any = {},
-              ) => (
-                <Text key={node.key} style={[inheritedStyles, styles.text]}>
-                  {highlightParts(node.content, searchQuery).map((part, index) => (
-                    <Text
-                      key={index}
-                      style={
-                        part.match
-                          ? { backgroundColor: colors.warning, color: colors.ink }
-                          : undefined
-                      }
-                    >
-                      {part.text}
-                    </Text>
-                  ))}
-                </Text>
-              ),
+              ...(searchQuery
+                ? {
+                    text: (
+                      node: any,
+                      _children: any,
+                      _parent: any,
+                      styles: any,
+                      inheritedStyles: any = {},
+                    ) => (
+                      <Text key={node.key} style={[inheritedStyles, styles.text]}>
+                        {highlightParts(node.content, searchQuery).map((part, index) => (
+                          <Text
+                            key={index}
+                            style={
+                              part.match
+                                ? { backgroundColor: colors.warning, color: colors.ink }
+                                : undefined
+                            }
+                          >
+                            {part.text}
+                          </Text>
+                        ))}
+                      </Text>
+                    ),
+                  }
+                : {}),
               fence: (node: any) => <Code key={node.key} value={node.content} light={user} />,
               code_block: (node: any) => <Code key={node.key} value={node.content} light={user} />,
             }}
-            style={{
-              body: { color: user ? colors.ink : colors.text, fontSize: 16, lineHeight: 24 },
-              text: { color: user ? colors.ink : colors.text },
-              link: { color: user ? "#245743" : colors.accent },
-              code_inline: {
-                color: user ? colors.ink : colors.accent,
-                backgroundColor: user ? "#B8D7C2" : colors.raised,
-              },
-            }}
+            style={user ? markdownStylesUser : markdownStylesAssistant}
           >
             {content}
           </Markdown>
@@ -826,7 +834,7 @@ export function ChatScreen() {
       setVoice((current) => (current?.lease === lease ? null : current));
     }
   };
-  function watchTypedSend() {
+  function watchTypedSend(targetId = id) {
     if (getSpeakReplies() !== true) return null;
     const valid = () =>
       getSpeakReplies() === true &&
@@ -834,7 +842,7 @@ export function ChatScreen() {
       AppState.currentState === "active" &&
       appManager.getEndpointEpoch() === endpointEpoch &&
       appManager.getConfiguredOrigin() === origin &&
-      appManager.getState().activeSessionId === id;
+      appManager.getState().activeSessionId === targetId;
     let unsubEvent = () => {},
       unsubState = () => {},
       timer: ReturnType<typeof setTimeout> | undefined,
@@ -849,10 +857,11 @@ export function ChatScreen() {
       speechWatches.current.delete(close);
     };
     const watcher = new TypedSpeechWatcher(
-      id,
+      targetId,
       (submission) =>
-        appManager.getState().chats[id]?.localMessages.find((x) => x.submission_id === submission)
-          ?.admission_id,
+        appManager
+          .getState()
+          .chats[targetId]?.localMessages.find((x) => x.submission_id === submission)?.admission_id,
       valid,
       (text) => {
         close();
@@ -896,7 +905,21 @@ export function ChatScreen() {
   const modeConfirmation = useRef(new ModeConfirmationOwner());
   const reasoningBusy = useRef(false);
   const settingsScope = useRef(0);
+  const previousScope = useRef<{ id: string; epoch: number; revision: number }>({
+    id,
+    epoch: endpointEpoch,
+    revision: navigationRevision,
+  });
   useEffect(() => {
+    const previous = previousScope.current;
+    previousScope.current = { id, epoch: endpointEpoch, revision: navigationRevision };
+    if (
+      isProvisionalSessionId(previous.id) &&
+      !isProvisionalSessionId(id) &&
+      previous.epoch === endpointEpoch &&
+      previous.revision === navigationRevision
+    )
+      return;
     setUploading(false);
     setVoiceImages(null);
     submitFlight.current = null;
@@ -928,28 +951,31 @@ export function ChatScreen() {
     return unsub;
   }, [id, endpointEpoch, origin, navigationRevision, speechOwner]);
   useEffect(() => {
-    if (!settings) return;
+    if (!settings || isProvisionalSessionId(id)) return;
     let live = true;
     setModelLoad("loading");
     setOptions([]);
     setModel(null);
     setCurrentModel("");
-    void appManager
-      .modelOptions(id)
-      .then((result) => {
+    void Promise.all([
+      appManager.modelOptions(id),
+      appManager.modelOptions().catch(() => appManager.getNewChatModelCatalogue()),
+    ])
+      .then(([result, gatewayDefault]) => {
         if (
           !live ||
           appManager.getEndpointEpoch() !== endpointEpoch ||
           appManager.getState().activeSessionId !== id
         )
           return;
-        const values = mobileModelChoices(result),
+        const values = mobileModelChoices(result, gatewayDefault),
           info = result as { model?: unknown; provider?: unknown };
         setOptions(values);
+        const infoProvider = typeof info.provider === "string" ? info.provider : "";
         const current =
           values.find(
             (value) =>
-              !value.disabled && value.model === info.model && value.provider === info.provider,
+              !value.disabled && value.model === info.model && value.provider === infoProvider,
           ) ?? null;
         setModel(current);
         setCurrentModel(
@@ -994,7 +1020,7 @@ export function ChatScreen() {
       throw new Error("Chat changed. Select the image again in the current chat.");
   }
   useEffect(() => {
-    if (!draft.startsWith("/")) {
+    if (!draft.startsWith("/") || isProvisionalSessionId(id)) {
       setSuggestions([]);
       return;
     }
@@ -1004,7 +1030,7 @@ export function ChatScreen() {
         .request("complete.slash", { text: draft, session_id: id })
         .then((r: any) => {
           const entries = Array.isArray(r) ? r : (r?.items ?? r?.matches ?? r?.commands ?? []);
-          if (live && Array.isArray(entries))
+          if (live && appManager.getEndpointEpoch() === endpointEpoch && Array.isArray(entries))
             setSuggestions(
               entries
                 .map((x: any) => (typeof x === "string" ? x : (x.name ?? x.text ?? "")))
@@ -1018,34 +1044,48 @@ export function ChatScreen() {
       live = false;
       clearTimeout(timer);
     };
-  }, [draft, id]);
+  }, [draft, endpointEpoch, id]);
   async function attach(camera: boolean) {
-    assertAttachmentScope();
+    try {
+      assertAttachmentScope();
+    } catch {
+      return [];
+    }
     if (attachments.length >= 10) {
       Alert.alert("Attachment limit", "A prompt can include up to 10 images.");
-      return;
+      return [];
     }
     const permission = camera
       ? await ImagePicker.requestCameraPermissionsAsync()
       : await ImagePicker.requestMediaLibraryPermissionsAsync();
-    assertAttachmentScope();
+    try {
+      assertAttachmentScope();
+    } catch {
+      return [];
+    }
     if (!permission.granted) {
       Alert.alert("Permission needed", "Allow access to attach an image.");
-      return;
+      return [];
     }
+    // Avoid loading up to 10 full-resolution base64 strings into JS heap at once;
+    // decode/convert each image sequentially inside the upload loop.
     const result = camera
       ? await ImagePicker.launchCameraAsync({
           mediaTypes: ["images"],
-          base64: true,
+          base64: false,
         })
       : await ImagePicker.launchImageLibraryAsync({
           mediaTypes: ["images"],
-          base64: true,
+          base64: false,
           allowsMultipleSelection: true,
           selectionLimit: 10 - attachments.length,
         });
-    assertAttachmentScope();
-    if (result.canceled) return;
+    try {
+      assertAttachmentScope();
+    } catch {
+      return [];
+    }
+    if (result.canceled) return [];
     setUploading(true);
     try {
       const added: Attachment[] = [];
@@ -1079,7 +1119,11 @@ export function ChatScreen() {
       setAttachments((old) => [...old, ...added]);
       return added;
     } catch (e) {
-      Alert.alert("Image upload failed", String(e));
+      if (
+        appManager.getEndpointEpoch() === endpointEpoch &&
+        appManager.getState().activeSessionId === id
+      )
+        Alert.alert("Image upload failed", String(e));
       return [];
     } finally {
       if (
@@ -1435,6 +1479,13 @@ export function ChatScreen() {
     if (chat?.sessionUnavailable || chat?.localRecovery)
       throw new Error("Copy your saved text into an available session to send it.");
     if (!draft.trim() && !attachments.length) return;
+    const targetId = await appManager.resolvePendingCreate(id);
+    assertEndpoint();
+    if (
+      appManager.getNavigationRevision() !== navigationRevision ||
+      appManager.getState().activeSessionId !== targetId
+    )
+      return;
     const parsed = !attachments.length ? parseSlash(draft) : null;
     if (parsed && parsed.name) {
       const { name: rawName, arg } = parsed;
@@ -1447,14 +1498,14 @@ export function ChatScreen() {
         await changeModel(payload);
       } else if (rawName === "model") {
         const result: any = await appManager.request("slash.exec", {
-          session_id: id,
+          session_id: targetId,
           command: draft,
         });
         assertEndpoint();
         Alert.alert("Command", result.output ?? result.warning ?? "Done");
       } else if (rawName === "branch" || rawName === "compress") {
         const result: any = await appManager.mutate(
-          id,
+          targetId,
           rawName,
           arg ? { [rawName === "branch" ? "title" : "focus"]: arg } : {},
         );
@@ -1466,12 +1517,12 @@ export function ChatScreen() {
             Array.isArray(result.lines) ? result.lines.join("\n") : String(result.lines),
           );
       } else {
-        const directive: any = await appManager.command(id, rawName, arg);
+        const directive: any = await appManager.command(targetId, rawName, arg);
         assertEndpoint();
         if (directive.type === "send" || directive.type === "skill") {
-          const watch = watchTypedSend();
+          const watch = watchTypedSend(targetId);
           try {
-            const submission = await appManager.send(id, directive.message ?? draft);
+            const submission = await appManager.send(targetId, directive.message ?? draft);
             if (submission) watch?.bind(submission);
             else watch?.close();
           } catch (error) {
@@ -1479,23 +1530,27 @@ export function ChatScreen() {
             throw error;
           }
         } else if (directive.type === "prefill") {
-          appManager.replaceDraftIfUnchanged(id, draft, directive.message ?? "");
+          appManager.replaceDraftIfUnchanged(targetId, draft, directive.message ?? "");
           return;
         } else if (directive.type === "exec" || directive.type === "plugin")
           Alert.alert("Command", directive.output ?? directive.notice ?? "Done");
         else if (directive.type === "alias") {
-          appManager.replaceDraftIfUnchanged(id, draft, `/${directive.target ?? ""} ${arg}`.trim());
+          appManager.replaceDraftIfUnchanged(
+            targetId,
+            draft,
+            `/${directive.target ?? ""} ${arg}`.trim(),
+          );
           return;
         }
       }
       assertEndpoint();
-      appManager.replaceDraftIfUnchanged(id, draft, "");
+      appManager.replaceDraftIfUnchanged(targetId, draft, "");
       return;
     }
-    const watch = watchTypedSend();
+    const watch = watchTypedSend(targetId);
     try {
       const submission = await appManager.send(
-        id,
+        targetId,
         draft,
         attachments.map(({ path, mime }) => ({ path, mime })),
       );
@@ -1506,10 +1561,17 @@ export function ChatScreen() {
       throw error;
     }
     assertEndpoint();
-    if (appManager.getState().activeSessionId === id)
-      setAttachments((current) =>
-        current.filter((item) => !attachments.some((sent) => sent.path === item.path)),
-      );
+    if (appManager.getState().activeSessionId === targetId)
+      void appManager
+        .setDraftAttachments(
+          targetId,
+          (appManager.getState().chats[targetId]?.draftAttachments ?? []).filter(
+            (item) => !attachments.some((sent) => sent.path === item.path),
+          ),
+        )
+        .catch(() =>
+          Alert.alert("Could not save draft images", "Keep the app open and try again."),
+        );
   }
   async function changeModel(
     payload: { model: string; provider?: string },
@@ -1822,6 +1884,26 @@ export function ChatScreen() {
           <Text style={{ color: colors.warning }}>{state.error}</Text>
         </Card>
       )}
+      {!!chat?.createError && (
+        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+          <Text accessibilityRole="alert" style={{ color: colors.warning }}>
+            Could not start this chat: {chat.createError}
+          </Text>
+          <Button
+            label="Retry starting chat"
+            secondary
+            disabled={state.connection !== "ready"}
+            onPress={() => void appManager.retryCreateSession(id).catch(() => {})}
+          />
+          {!!draft.trim() && (
+            <Button
+              label="Copy draft"
+              secondary
+              onPress={() => void Clipboard.setStringAsync(draft)}
+            />
+          )}
+        </Card>
+      )}
       {state.historyOpenError && !(chat?.sessionUnavailable || chat?.localRecovery) && (
         <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
           <Text accessibilityRole="alert" style={{ color: colors.warning }}>
@@ -1895,30 +1977,33 @@ export function ChatScreen() {
           ListHeaderComponentStyle={items.length ? timelineHeaderStyle : undefined}
           renderItem={renderTimelineItem}
         />
-        {!items.length && !!chat?.snapshot && !state.historyOpenError && (
-          <View
-            pointerEvents="none"
-            style={{
-              position: "absolute",
-              top: 0,
-              bottom: 0,
-              left: 0,
-              right: 0,
-              alignItems: "center",
-              justifyContent: "center",
-              padding: 24,
-              gap: 8,
-            }}
-          >
-            <Ionicons name="chatbubble-ellipses-outline" size={32} color={colors.accent} />
-            <Text style={[ui.heading, { fontSize: 22, textAlign: "center" }]}>
-              What shall we work on?
-            </Text>
-            <Text style={[ui.muted, { textAlign: "center" }]}>
-              Send a message to start the conversation.
-            </Text>
-          </View>
-        )}
+        {!items.length &&
+          (!!chat?.snapshot || !!chat?.creating) &&
+          !state.historyOpenError &&
+          !chat?.createError && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: "absolute",
+                top: 0,
+                bottom: 0,
+                left: 0,
+                right: 0,
+                alignItems: "center",
+                justifyContent: "center",
+                padding: 24,
+                gap: 8,
+              }}
+            >
+              <Ionicons name="chatbubble-ellipses-outline" size={32} color={colors.accent} />
+              <Text style={[ui.heading, { fontSize: 22, textAlign: "center" }]}>
+                What shall we work on?
+              </Text>
+              <Text style={[ui.muted, { textAlign: "center" }]}>
+                Send a message to start the conversation.
+              </Text>
+            </View>
+          )}
         {!bottom && !findOpen && (
           <Pressable
             onPress={() => {
@@ -2678,7 +2763,10 @@ export function ChatScreen() {
                 scope = settingsScope.current;
               if (!flight) return;
               setModelBusy(true);
-              void changeModel({ model: model.model, provider: model.provider })
+              void changeModel({
+                model: model.model,
+                ...(model.provider ? { provider: model.provider } : {}),
+              })
                 .catch(() => {
                   if (
                     settingsScope.current === scope &&

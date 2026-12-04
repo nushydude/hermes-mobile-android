@@ -4,12 +4,11 @@ module.exports = function withNotifications(config) {
     const manifest = config.modResults.manifest;
     manifest.$ = manifest.$ || {};
     manifest.$["xmlns:tools"] = "http://schemas.android.com/tools";
-    for (const name of [
+    AndroidConfig.Permissions.ensurePermissions(config.modResults, [
       "android.permission.POST_NOTIFICATIONS",
       "android.permission.FOREGROUND_SERVICE",
       "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
-    ])
-      AndroidConfig.Permissions.addPermission(config.modResults, name);
+    ]);
     const app = AndroidConfig.Manifest.getMainApplicationOrThrow(config.modResults);
     app.service = app.service || [];
     const name = "app.notifee.core.ForegroundService";

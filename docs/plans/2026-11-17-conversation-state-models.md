@@ -1,6 +1,10 @@
 # Proposed unified conversation state and sequences
 
-17 November 2026, Australia/Sydney. Proposed design revision 1; implementation not started. Companion to [sections 7–10 of the primary plan](../../HERMES_ANDROID_CONVERSATIONAL_EXPERIENCE_PLAN.md). This specifies intended behavior, not APIs already implemented. Existing invariants come from AppManager, CanonicalClient, VoiceController, VoiceCorrelation and VoicePlayback, listed in the [evidence inventory](2026-11-17-conversational-experience-evidence.md).
+17 November 2026, Australia/Sydney. Proposed design revision 1, recorded before implementation.
+See the [execution record](conversational-experience-execution.md), [ADR 0012](../adr/0012-shared-conversation-controls-and-observed-tasks.md)
+and [full-screen voice design](../designs/handsfree-v2/DESIGN.md) for subsequent decisions. This
+proposal accompanies [sections 7–10 of the primary plan](../../HERMES_ANDROID_CONVERSATIONAL_EXPERIENCE_PLAN.md)
+and uses the source baseline in the [evidence inventory](2026-11-17-conversational-experience-evidence.md).
 
 The [wireframe](conversational-experience-v1/wireframe.png) is an illustrative planning reference with synthetic content. It extends the current Warm Forest hierarchy without defining final visual assets. Existing [approved Warm Forest](../designs/warm-forest-v1/DESIGN.md) and [foreground voice](../designs/handsfree-v1/DESIGN.md) behavior remain the baseline unless a later accepted plan explicitly changes them.
 

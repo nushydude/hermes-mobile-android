@@ -30,6 +30,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
+      - run: npm run test:android:cleanup
+      - run: npm run verify:provenance
       - run: npm run typecheck
       - run: npm run format:check
       - run: npm run test:host

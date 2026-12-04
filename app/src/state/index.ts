@@ -32,6 +32,17 @@ import { vpnStatus } from "./vpnStatus";
 const BASE = "hermes.baseUrl",
   TOKEN = "hermes.token",
   CONFIG = "hermes.config.v1";
+export const PROVISIONAL_SESSION_PREFIX = "creating:";
+export function isProvisionalSessionId(id: string | null | undefined): boolean {
+  return typeof id === "string" && id.startsWith(PROVISIONAL_SESSION_PREFIX);
+}
+function filterPersistedRecord<T>(record: Record<string, T>): Record<string, T> {
+  const keys = Object.keys(record);
+  if (!keys.some((key) => isProvisionalSessionId(key))) return record;
+  const next: Record<string, T> = {};
+  for (const key of keys) if (!isProvisionalSessionId(key)) next[key] = record[key];
+  return next;
+}
 type Credentials = { version: 1; origin: string; token: string };
 const cacheKey = (origin: string) => `state:${origin}`;
 const usesTailscale = (origin: string) =>
@@ -144,6 +155,16 @@ export class AppManager {
   private transcriptVersions = new Map<string, number>();
   private transcriptReads = new Map<string, { navigation?: number }>();
   private transcriptConnectionRevision = 0;
+  private pendingCreates = new Map<
+    string,
+    {
+      promise: Promise<string>;
+      options: Record<string, unknown>;
+      epoch: number;
+      revision: number;
+    }
+  >();
+  private promotedCreates = new Map<string, string>();
   private inventoryFlight: {
     client: CanonicalClient;
     epoch: number;
@@ -230,8 +251,8 @@ export class AppManager {
             }),
           )
         : this.state.sessions,
-      chats: this.state.chats,
-      drafts: this.state.drafts,
+      chats: filterPersistedRecord(this.state.chats),
+      drafts: filterPersistedRecord(this.state.drafts),
       draftRevision: ++this.draftRevision,
       outbox: this.state.outbox,
       historyTruncated: this.state.historyTruncated,
@@ -286,7 +307,12 @@ export class AppManager {
     const origin = this.baseUrl;
     const revision = ++this.draftRevision,
       epoch = this.endpointEpoch;
-    const data = JSON.stringify({ version: 1, origin, revision, drafts: this.state.drafts });
+    const data = JSON.stringify({
+      version: 1,
+      origin,
+      revision,
+      drafts: filterPersistedRecord(this.state.drafts),
+    });
     const write = this.writes
       .catch(() => {})
       .then(async () => {
@@ -427,6 +453,7 @@ export class AppManager {
       await SecureStore.deleteItemAsync(BASE);
       await SecureStore.deleteItemAsync(TOKEN);
     }
+    if (this.disposed) return;
     this.watchConnectivity();
     if (credentials) {
       this.update({
@@ -856,6 +883,8 @@ export class AppManager {
         const previous = this.client;
         this.endpointEpoch++;
         this.pinStates.clear();
+        this.pendingCreates.clear();
+        this.promotedCreates.clear();
         this.modelCatalogue = null;
         this.modelCatalogueFlight = null;
         conversationDiagnostics.setEnabled(false);
@@ -1188,15 +1217,26 @@ export class AppManager {
       chats = { ...this.state.chats },
       affected = new Set<string>(),
       unread = new Set<string>();
+    let shouldPersist = false;
     for (const event of events)
       if (event.session_id) {
         affected.add(event.session_id);
         chats[event.session_id] = reduceEvent(chats[event.session_id] ?? emptyChat(), event);
         if (["message.complete", "approval.request", "clarify.request"].includes(event.type))
           unread.add(event.session_id);
+        if (
+          ![
+            "message.delta",
+            "reasoning.delta",
+            "thinking.delta",
+            "tool.delta",
+            "subagent.progress",
+          ].includes(event.type)
+        )
+          shouldPersist = true;
       }
     this.update({ chats, sessions: this.syncRows(chats, affected, unread) });
-    this.scheduleCache();
+    if (shouldPersist) this.scheduleCache();
   }
   private resolveSessionAlias(
     alias: string,
@@ -1474,8 +1514,13 @@ export class AppManager {
       chat?.snapshot &&
       chat.cursor === undefined &&
       read?.navigation !== this.navigationRevision
-    )
+    ) {
+      if (chat.snapshot.message_count === 0 && chat.messages.length === 0) {
+        this.setChat(sessionId, { ...chat, cursor: null });
+        return;
+      }
       void this.refreshTranscript(sessionId, this.navigationRevision).catch(() => {});
+    }
   }
   private requestTranscript(client: CanonicalClient, sessionId: string, cursor?: string) {
     return client.request<TranscriptPage>("session.transcript", {
@@ -1537,11 +1582,19 @@ export class AppManager {
           // images or return a shortened version of a large row.
           const displayed = new Map(chat.messages.map((row) => [historyRowKey(row), row]));
           displayed.delete(undefined);
-          rows = rows.map((row) =>
-            (initial && !reset) || asObject(row).truncated
-              ? (displayed.get(historyRowKey(row)) ?? row)
-              : row,
-          );
+          rows = rows.map((row) => {
+            const existing = displayed.get(historyRowKey(row));
+            if (!existing) return row;
+            if (asObject(row).truncated) return existing;
+            if (
+              initial &&
+              !reset &&
+              (Array.isArray(asObject(existing).content) ||
+                Object.keys(asObject(existing)).length >= Object.keys(asObject(row)).length)
+            )
+              return existing;
+            return row;
+          });
           this.setChat(sessionId, {
             ...chat,
             messages: rows,
@@ -1588,7 +1641,16 @@ export class AppManager {
     }
   }
   goHome = () => {
+    const previous = this.state.activeSessionId;
     this.navigationRevision++;
+    if (isProvisionalSessionId(previous) && previous && !this.pendingCreates.has(previous)) {
+      const chats = { ...this.state.chats };
+      const drafts = { ...this.state.drafts };
+      delete chats[previous];
+      delete drafts[previous];
+      this.update({ activeSessionId: null, historyOpenError: false, chats, drafts });
+      return;
+    }
     this.update({ activeSessionId: null, historyOpenError: false });
   };
   private loadSessions = async (client: CanonicalClient, epoch: number) => {
@@ -1753,6 +1815,195 @@ export class AppManager {
       throw error;
     }
   };
+  private upsertCreatedSessionRow(
+    sessionId: string,
+    snapshot: { info?: Record<string, unknown> | null; message_count?: number } | null | undefined,
+    options: Record<string, unknown> = {},
+  ): SessionRow[] {
+    if (this.state.sessions.some((row) => row.id === sessionId)) return this.state.sessions;
+    const info = asObject(snapshot?.info);
+    const model =
+      typeof info.model === "string"
+        ? info.model
+        : typeof options.model === "string"
+          ? options.model
+          : null;
+    const cwd =
+      typeof info.cwd === "string"
+        ? info.cwd
+        : typeof options.cwd === "string"
+          ? options.cwd
+          : null;
+    const title = typeof info.title === "string" ? info.title : "";
+    const row: SessionRow = {
+      id: sessionId,
+      session_id: sessionId,
+      title,
+      source: typeof info.source === "string" ? info.source : "gui",
+      model,
+      cwd,
+      workspace: cwd,
+      running: false,
+      message_count: typeof snapshot?.message_count === "number" ? snapshot.message_count : 0,
+      last_active_at: Math.floor(Date.now() / 1000),
+      unread: false,
+      needs_attention: false,
+    };
+    return sortSessionRows([row, ...this.state.sessions]);
+  }
+  private trackRecentSession(sessionId: string) {
+    this.recent = [sessionId, ...this.recent.filter((x) => x !== sessionId)];
+    while (this.recent.length > 8) {
+      const index = this.recent.findLastIndex(
+        (x) =>
+          x !== sessionId &&
+          !this.state.chats[x]?.running &&
+          !this.state.chats[x]?.prompts.length &&
+          !this.state.chats[x]?.pending.length,
+      );
+      if (index < 0) break;
+      const [old] = this.recent.splice(index, 1);
+      void this.client?.detachSession(old).catch(() => {});
+    }
+    this.trimIdleChats();
+  }
+  private launchProvisionalCreate(
+    provisionalId: string,
+    options: Record<string, unknown>,
+    revision: number,
+  ): Promise<string> {
+    const epoch = this.endpointEpoch;
+    const client = this.requireClient();
+    const createOptions = {
+      ...(typeof options.cwd === "string" ? { cwd: options.cwd } : {}),
+      ...(typeof options.model === "string" ? { model: options.model } : {}),
+      ...(typeof options.provider === "string" ? { provider: options.provider } : {}),
+    };
+    let promise!: Promise<string>;
+    promise = (async () => {
+      try {
+        let snapshot = await client.createSession(options);
+        if (this.endpointEpoch !== epoch || this.client !== client)
+          throw new Error("Endpoint changed");
+        let realId = snapshot.session_id;
+        if (!client.getSession(realId) || !this.state.chats[realId]?.snapshot) {
+          snapshot = await this.openHistory(client, realId);
+          if (this.endpointEpoch !== epoch || this.client !== client)
+            throw new Error("Endpoint changed");
+          realId = snapshot.session_id;
+        }
+        const provisionalDraft = this.state.drafts[provisionalId] ?? "";
+        const provisionalAttachments = this.state.chats[provisionalId]?.draftAttachments ?? [];
+        const chats = { ...this.state.chats };
+        delete chats[provisionalId];
+        const baseChat = chats[realId] ?? emptyChat();
+        chats[realId] = {
+          ...baseChat,
+          draftAttachments: provisionalAttachments.length
+            ? mergeDraftImages(baseChat.draftAttachments, provisionalAttachments)
+            : baseChat.draftAttachments,
+          cursor:
+            baseChat.cursor === undefined &&
+            snapshot.message_count === 0 &&
+            baseChat.messages.length === 0
+              ? null
+              : baseChat.cursor,
+        };
+        const drafts = { ...this.state.drafts };
+        delete drafts[provisionalId];
+        if (provisionalDraft) {
+          drafts[realId] = provisionalDraft;
+          this.draftVersions.set(realId, (this.draftVersions.get(realId) ?? 0) + 1);
+        }
+        const sessions = this.upsertCreatedSessionRow(realId, snapshot as any, options);
+        const stillViewingProvisional = this.state.activeSessionId === provisionalId;
+        this.promotedCreates.set(provisionalId, realId);
+        this.update({
+          chats,
+          drafts,
+          sessions,
+          ...(stillViewingProvisional ? { activeSessionId: realId, historyOpenError: false } : {}),
+        });
+        this.trackRecentSession(realId);
+        this.confirmTranscript(realId);
+        void this.persistOpenedHistory();
+        return realId;
+      } catch (error) {
+        if (this.endpointEpoch === epoch && this.state.activeSessionId === provisionalId) {
+          const current = this.state.chats[provisionalId] ?? emptyChat();
+          this.setChat(provisionalId, {
+            ...current,
+            creating: false,
+            createError:
+              error instanceof Error && error.message
+                ? error.message
+                : "Could not start this chat.",
+            createOptions,
+          });
+        } else if (this.endpointEpoch === epoch && this.state.chats[provisionalId]) {
+          const chats = { ...this.state.chats };
+          const drafts = { ...this.state.drafts };
+          delete chats[provisionalId];
+          delete drafts[provisionalId];
+          this.update({ chats, drafts });
+        }
+        throw error;
+      } finally {
+        if (this.pendingCreates.get(provisionalId)?.promise === promise)
+          this.pendingCreates.delete(provisionalId);
+      }
+    })();
+    this.pendingCreates.set(provisionalId, { promise, options, epoch, revision });
+    void promise.catch(() => {});
+    return promise;
+  }
+  beginCreateSession = (options: Record<string, unknown> = {}) => {
+    this.requireClient();
+    this.flushEvents();
+    const provisionalId = `${PROVISIONAL_SESSION_PREFIX}${randomUUID()}`;
+    const revision = ++this.navigationRevision;
+    const createOptions = {
+      ...(typeof options.cwd === "string" ? { cwd: options.cwd } : {}),
+      ...(typeof options.model === "string" ? { model: options.model } : {}),
+      ...(typeof options.provider === "string" ? { provider: options.provider } : {}),
+    };
+    this.update({
+      activeSessionId: provisionalId,
+      historyOpenError: false,
+      chats: {
+        ...this.state.chats,
+        [provisionalId]: {
+          ...emptyChat(),
+          creating: true,
+          createError: null,
+          createOptions,
+        },
+      },
+    });
+    const promise = this.launchProvisionalCreate(provisionalId, options, revision);
+    return { provisionalId, promise };
+  };
+  retryCreateSession = (provisionalId: string) => {
+    if (!isProvisionalSessionId(provisionalId)) return Promise.resolve(provisionalId);
+    const existing = this.pendingCreates.get(provisionalId);
+    if (existing) return existing.promise;
+    const promoted = this.promotedCreates.get(provisionalId);
+    if (promoted) return Promise.resolve(promoted);
+    const chat = this.state.chats[provisionalId];
+    if (!chat) return Promise.reject(new Error("This chat is no longer open."));
+    const options: Record<string, unknown> = { ...(chat.createOptions ?? {}) };
+    this.setChat(provisionalId, { ...chat, creating: true, createError: null });
+    return this.launchProvisionalCreate(provisionalId, options, this.navigationRevision);
+  };
+  resolvePendingCreate = (sessionId: string): Promise<string> => {
+    if (!isProvisionalSessionId(sessionId)) return Promise.resolve(sessionId);
+    const pending = this.pendingCreates.get(sessionId);
+    if (pending) return pending.promise;
+    const promoted = this.promotedCreates.get(sessionId);
+    if (promoted) return Promise.resolve(promoted);
+    const message = this.state.chats[sessionId]?.createError || "Chat could not be created.";
+    return Promise.reject(new Error(message));
+  };
   createSession = async (
     options: Record<string, unknown> = {},
     control?: {
@@ -1772,15 +2023,17 @@ export class AppManager {
       valid: control?.valid,
       onActivated: control?.onActivated,
     });
-    try {
-      await this.refreshSessions();
-    } catch {}
-    return resolved ?? snapshot.session_id;
+    const finalId = resolved ?? snapshot.session_id;
+    const sessions = this.upsertCreatedSessionRow(finalId, snapshot as any, options);
+    if (sessions !== this.state.sessions) this.update({ sessions });
+    void this.refreshSessions().catch(() => {});
+    return finalId;
   };
   setDraft = (sessionId: string, text: string) => {
     if (this.state.drafts[sessionId] === text) return;
     this.draftVersions.set(sessionId, (this.draftVersions.get(sessionId) ?? 0) + 1);
     this.update({ drafts: { ...this.state.drafts, [sessionId]: text } });
+    if (isProvisionalSessionId(sessionId)) return;
     void this.checkpointWarning("draft", this.persistDrafts(), "Could not save your draft.").catch(
       () => {},
     );
@@ -1795,6 +2048,7 @@ export class AppManager {
     this.version(`attachments:${sessionId}`);
     const chat = this.state.chats[sessionId] ?? emptyChat();
     this.setChat(sessionId, { ...chat, draftAttachments: attachments });
+    if (isProvisionalSessionId(sessionId)) return Promise.resolve();
     return this.checkpointWarning(
       "images",
       this.persist(),
@@ -2487,14 +2741,49 @@ export class AppManager {
     )
       throw new Error("This session is unavailable.");
     const { error: _error, ...pending } = old;
+    const oldChat = this.state.chats[old.session_id];
+    const hasFailedLocal = oldChat?.localMessages.some(
+      (local) => local.submission_id === submissionId && local.status === "failed",
+    );
+    const nextChats = hasFailedLocal
+      ? {
+          ...this.state.chats,
+          [old.session_id]: {
+            ...oldChat,
+            localMessages: oldChat.localMessages.map((local) =>
+              local.submission_id === submissionId
+                ? { ...local, status: "pending" as const }
+                : local,
+            ),
+          },
+        }
+      : this.state.chats;
     this.update({
+      chats: nextChats,
       outbox: this.state.outbox.map((x) => (x.submission_id === submissionId ? pending : x)),
     });
     try {
       await this.persist();
     } catch (error) {
       if (this.operationVersions.get(key) === version) {
-        this.update({ outbox: this.state.outbox.map((x) => (x === pending ? old : x)) });
+        const currentChat = this.state.chats[old.session_id];
+        this.update({
+          chats:
+            hasFailedLocal && currentChat
+              ? {
+                  ...this.state.chats,
+                  [old.session_id]: {
+                    ...currentChat,
+                    localMessages: currentChat.localMessages.map((local) =>
+                      local.submission_id === submissionId
+                        ? { ...local, status: "failed" as const }
+                        : local,
+                    ),
+                  },
+                }
+              : this.state.chats,
+          outbox: this.state.outbox.map((x) => (x === pending ? old : x)),
+        });
         try {
           await this.persist();
         } catch {}
@@ -2792,6 +3081,8 @@ export class AppManager {
   dispose = () => {
     this.disposed = true;
     this.endpointEpoch++;
+    this.pendingCreates.clear();
+    this.promotedCreates.clear();
     conversationDiagnostics.setEnabled(false);
     this.diagnosticSubmissions.clear();
     this.imageReads.clear();
@@ -2800,6 +3091,10 @@ export class AppManager {
     this.eventTimer = null;
     this.cacheTimer = null;
     this.events = [];
+    this.operationVersions.clear();
+    this.draftVersions.clear();
+    this.transcriptVersions.clear();
+    this.snapshotCutoffs.clear();
     this.cleanup.splice(0).forEach((fn) => fn());
     this.secret?.reject(new Error("Manager disposed"));
     this.secret = null;

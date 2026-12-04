@@ -26,6 +26,7 @@ internal class AutomaticReadingStore(context: Context, private val clock: () -> 
       }
       db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
       db.execSQL("CREATE TABLE IF NOT EXISTS readings (id TEXT PRIMARY KEY, captured INTEGER NOT NULL, payload TEXT NOT NULL)")
+      db.execSQL("CREATE INDEX IF NOT EXISTS idx_readings_captured ON readings(captured)")
       db.beginTransaction()
       try { val value = block(); db.setTransactionSuccessful(); value }
       finally { db.endTransaction() }
@@ -54,7 +55,10 @@ internal class AutomaticReadingStore(context: Context, private val clock: () -> 
     }
   }
   private fun prune(now: Long) {
-    val expired = db.compileStatement("DELETE FROM readings WHERE captured < ?").apply { bindLong(1, now - RETENTION) }.executeUpdateDelete()
+    val expired = db.compileStatement("DELETE FROM readings WHERE captured < ?").use {
+      it.bindLong(1, now - RETENTION)
+      it.executeUpdateDelete()
+    }
     if (expired > 0) put("expired", get("expired", "0").toLong() + expired)
   }
   fun enable(credential: CredentialStore.Credential): Long = transaction {
@@ -106,7 +110,9 @@ internal class AutomaticReadingStore(context: Context, private val clock: () -> 
       val last = get("lastCapture").toLongOrNull() ?: 0L
       if (timestamp > last) put("lastCapture", timestamp)
     }
-    val excess = db.compileStatement("DELETE FROM readings WHERE rowid IN (SELECT rowid FROM readings ORDER BY captured DESC, rowid DESC LIMIT -1 OFFSET 2160)").executeUpdateDelete()
+    val excess = db.compileStatement("DELETE FROM readings WHERE rowid IN (SELECT rowid FROM readings ORDER BY captured DESC, rowid DESC LIMIT -1 OFFSET 2160)").use {
+      it.executeUpdateDelete()
+    }
     if (excess > 0) put("expired", get("expired", "0").toLong() + excess)
   }
   fun batch(expectedGeneration: Long): AutomaticBatch? = transaction {
