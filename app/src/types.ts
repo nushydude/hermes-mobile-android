@@ -36,7 +36,8 @@ export interface ChatState {
     row_ids?: number[];
   }>;
   partialUnavailable: boolean;
-  cursor: string | null;
+  /** Undefined until checked; null once the visible history reaches the oldest page. */
+  cursor: string | null | undefined;
   draftAlternatives?: string[];
   sessionUnavailable?: boolean;
   /** Local work whose session has not been established by the bounded inventory. */

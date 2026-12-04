@@ -34,6 +34,10 @@ Current approved implementation: [full-screen hands-free redesign](plans/2026-11
 - [Adversarial review](../ADVERSARIAL_REVIEW.md), [stability audit](../CODEBASE_AUDIT.md) and
   [performance audit](../PERFORMANCE_AUDIT.md): dated findings and measurement limits.
 
+## Current plans
+
+- [AUD-515 session recovery plan](plans/2026-11-30-aud-515-session-recovery.md) documents the approved reconnect correction.
+
 ## Approved designs
 
 - [Warm Forest](designs/warm-forest-v1/DESIGN.md).

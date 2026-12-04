@@ -1,5 +1,6 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { AppState, ChatState } from "../types";
+import type { CompletionEvent } from "../components/voiceCorrelation";
 import { emptyChat } from "./reducer";
 
 const image = {
@@ -59,7 +60,8 @@ let state: AppState = {
   outbox: [],
   queuedEdits: [],
 };
-if (new URLSearchParams(globalThis.location?.search ?? "").get("scenario") === "recovery") {
+const scenario = new URLSearchParams(globalThis.location?.search ?? "").get("scenario");
+if (scenario === "recovery") {
   state = {
     ...state,
     drafts: { ...state.drafts, "local-text": "A saved local draft" },
@@ -80,7 +82,20 @@ if (new URLSearchParams(globalThis.location?.search ?? "").get("scenario") === "
     },
   };
 }
+if (scenario === "transcript-history") {
+  state = {
+    ...state,
+    chats: {
+      ...state.chats,
+      design: { ...state.chats.design, cursor: "older" },
+      travel: { ...state.chats.travel, partialUnavailable: true },
+    },
+  };
+}
 const listeners = new Set<() => void>();
+const voiceListeners = new Set<(event: CompletionEvent) => void>();
+const typedAudioFixture = scenario === "typed-audio";
+let nextSubmission = 0;
 let revision = 0;
 const draftVersions = new Map<string, number>();
 const update = (next: Partial<AppState>) => {
@@ -96,7 +111,10 @@ export const appManager = {
     listeners.add(listener);
     return () => listeners.delete(listener);
   },
-  subscribeVoiceEvents: () => () => {},
+  subscribeVoiceEvents: (listener: (event: CompletionEvent) => void) => {
+    voiceListeners.add(listener);
+    return () => voiceListeners.delete(listener);
+  },
   getEndpointEpoch: () => 0,
   getNavigationRevision: () => revision,
   getConfiguredOrigin: () => "https://preview.invalid",
@@ -187,7 +205,23 @@ export const appManager = {
   loadNewChatModelCatalogue: unavailable,
   request: unavailable,
   mutate: unavailable,
-  send: unavailable,
+  send: async (id: string, text: string, _attachments?: { path: string; mime: string }[]) => {
+    if (!typedAudioFixture) return unavailable();
+    const submission = `fixture-${++nextSubmission}`;
+    appManager.setDraft(id, "");
+    for (const listener of voiceListeners) {
+      listener({
+        type: "message.complete",
+        session_id: id,
+        payload: {
+          status: "complete",
+          text: `Synthetic reply to ${text}.`,
+          persisted_turn: { submission_id: submission },
+        },
+      });
+    }
+    return submission;
+  },
   createSession: unavailable,
   command: unavailable,
   stop: unavailable,
@@ -200,7 +234,21 @@ export const appManager = {
   discardOutbox: unavailable,
   discardQueuedEdit: unavailable,
   findByTitle: unavailable,
-  loadEarlier: unavailable,
+  loadEarlier: async (id: string) => {
+    if (scenario !== "transcript-history") return unavailable();
+    const chat = state.chats[id];
+    if (id !== "design" || chat.cursor !== "older") return;
+    update({
+      chats: {
+        ...state.chats,
+        [id]: {
+          ...chat,
+          cursor: null,
+          messages: [{ role: "user", text: "The original brief.", row_id: 0 }, ...chat.messages],
+        },
+      },
+    });
+  },
   readImage: unavailable,
   replaceQueued: unavailable,
   retryOutbox: unavailable,

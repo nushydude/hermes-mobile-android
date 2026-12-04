@@ -50,7 +50,7 @@ export const emptyChat = (): ChatState => ({
   running: false,
   localMessages: [],
   partialUnavailable: false,
-  cursor: null,
+  cursor: undefined,
 });
 
 export function userSubmissionId(value: unknown): unknown {
@@ -58,6 +58,11 @@ export function userSubmissionId(value: unknown): unknown {
   return (
     row.submission_id ?? (row.role === "user" ? obj(row.display_metadata).submission_id : undefined)
   );
+}
+export function historyRowKey(value: unknown): string | undefined {
+  const row = obj(value);
+  if (row.row_id == null) return undefined;
+  return `${row.row_kind === "compaction" ? "compaction" : "row"}:${row.row_id}`;
 }
 
 export function snapshotChat(
@@ -89,7 +94,7 @@ export function snapshotChat(
   return {
     ...previous,
     sessionUnavailable: false,
-    cursor: null,
+    cursor: undefined,
     localMessages,
     snapshot,
     messages: rows,

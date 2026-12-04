@@ -15,7 +15,7 @@
     "test:web": "playwright test --config tools/web/playwright.config.ts",
     "build:android:bundle": "node tools/web/expo.mjs android",
     "test:android": "pwsh -NoProfile -File tools/android/check.ps1",
-    "test:android:cleanup": "node --test tools/android/cleanup.test.mjs",
+    "test:android:cleanup": "node --test tools/android/cleanup.test.mjs tools/android/prebuild.test.mjs",
     "test:offline": "npm run test:android:cleanup && npm run typecheck && npm run format:check && npm run test:host && npm run bench && npm run test:web && npm run build:android:bundle && npm run test:android",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspace @hermes-mobile/protocol",
