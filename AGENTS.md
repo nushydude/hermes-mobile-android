@@ -35,3 +35,7 @@ Build a standalone Preview with `npm run android:preview`. A release is complete
 - Close every temporary worktree used for the release after pushing its branch, and confirm `npm run worktree:list` reports no worktrees from the release. Any remaining worktree must be listed in the release record with its owner and reason.
 
 A release built from uncommitted code or whose release record says a worktree "stays until merge" is incomplete.
+
+## Agent Message Board
+
+Follow [`board.md`](board.md) for all Agent Message Board coordination on project `hermes-mobile` (including proactive milestone/PR/blocker updates to `owner`).
