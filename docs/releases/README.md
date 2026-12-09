@@ -1,7 +1,6 @@
 # Release records
 
-The latest handset installation is [0.3.16 (23)](0.3.16.md), reported by the owner. It was built
-from uncommitted source on 2 December 2026 and lacks the 0.3.15 session recovery fix.
+The latest handset installation is [0.3.17 (24)](0.3.17.md), built from committed `main` source on 9 December 2026 and installed with a verified APK hash.
 The latest public download is the 0.3.14 [GitHub prerelease](https://github.com/nushydude/hermes-mobile-android/releases/tag/v0.3.14).
 
 Release records describe the source, artifact, verification and installation for each build.
@@ -10,7 +9,7 @@ The current checkout can carry different version metadata or uncommitted code. S
 
 | Version | Android code | Main change | Recorded installation |
 | --- | --- | --- | --- |
-| [0.3.17](0.3.17.md) | 24 | Reviewed outbound destination sharing plus combined 0.3.15/0.3.16 source | Pending ADB connection |
+| [0.3.17](0.3.17.md) | 24 | Reviewed outbound destination sharing plus combined 0.3.15/0.3.16 source | Success |
 | [0.3.16](0.3.16.md) | 23 | Optimistic new chats, model availability and memory reductions; recorded afterwards | Owner-reported |
 | [0.3.15](0.3.15.md) | 22 | Isolate unavailable sessions during reconnect and queue delivery | Not installed; superseded by 0.3.16 |
 | [0.3.14](0.3.14.md) | 21 | Protected Preview signing and staged certificate verification | Success |
