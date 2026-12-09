@@ -5,6 +5,7 @@ import {
   highlightParts,
   measuredSearchHop,
   nextMatchKey,
+  sliceSelection,
 } from "./chatActions";
 
 describe("quoting a message", () => {
@@ -25,6 +26,10 @@ describe("quoting a message", () => {
     expect(appendQuote("", "a😀b", 1, 2)).toBe("> 😀\n\n");
     expect(appendQuote("", "abc", Number.NaN, 2)).toBeNull();
     expect(appendQuote("", "hello", 5, 0)).toBe("> hello\n\n");
+    expect(sliceSelection("a😀b", 1, 2)).toBe("😀");
+    expect(sliceSelection("a😀b", 2, 3)).toBe("😀");
+    expect(sliceSelection("hello", 5, 0)).toBe("hello");
+    expect(sliceSelection("hello", Number.NaN, 2)).toBe("");
   });
 });
 

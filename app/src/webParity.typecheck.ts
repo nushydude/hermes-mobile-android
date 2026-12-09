@@ -12,6 +12,8 @@ import type * as NativeTaskStore from "./state/taskStore";
 import type * as WebTaskStore from "./state/taskStore.web";
 import type * as NativeState from "./state/index";
 import type * as WebState from "./state/index.web";
+import type * as NativeOutboundShare from "./sharing/outboundShare";
+import type * as WebOutboundShare from "./sharing/outboundShare.web";
 
 type AssertAssignable<_Target, _Source extends _Target> = true;
 
@@ -49,4 +51,8 @@ export type _TaskStoreParity = AssertAssignable<typeof NativeTaskStore, typeof W
 export type _UseAppStoreParity = AssertAssignable<
   typeof NativeState.useAppStore,
   typeof WebState.useAppStore
+>;
+export type _OutboundShareParity = AssertAssignable<
+  typeof NativeOutboundShare,
+  typeof WebOutboundShare
 >;

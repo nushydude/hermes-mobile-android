@@ -1,14 +1,9 @@
-/** Preserve the current draft while quoting the exact selected range as Markdown. */
-export function appendQuote(
-  draft: string,
-  content: string,
-  start: number,
-  end: number,
-): string | null {
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+/** Slice a UTF-16 selection range without splitting an emoji or other surrogate pair. */
+export function sliceSelection(content: string, start: number, end: number): string {
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return "";
   let from = Math.max(0, Math.min(content.length, Math.floor(Math.min(start, end))));
   let to = Math.max(0, Math.min(content.length, Math.floor(Math.max(start, end))));
-  if (from === to) return null;
+  if (from === to) return "";
   // Android selection offsets are UTF-16. Never split an emoji or other surrogate pair.
   if (
     from > 0 &&
@@ -18,7 +13,19 @@ export function appendQuote(
     from--;
   if (to > 0 && /[\uD800-\uDBFF]/.test(content[to - 1]) && /[\uDC00-\uDFFF]/.test(content[to]))
     to++;
-  const selected = content.slice(from, to).replace(/\r\n?/g, "\n");
+  return content.slice(from, to);
+}
+
+/** Preserve the current draft while quoting the exact selected range as Markdown. */
+export function appendQuote(
+  draft: string,
+  content: string,
+  start: number,
+  end: number,
+): string | null {
+  const raw = sliceSelection(content, start, end);
+  if (!raw) return null;
+  const selected = raw.replace(/\r\n?/g, "\n");
   if (!selected.trim()) return null;
   const quote = selected
     .split("\n")

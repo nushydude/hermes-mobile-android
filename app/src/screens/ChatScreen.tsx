@@ -1310,8 +1310,9 @@ export function ChatScreen() {
   const isCurrentChat = useCallback(
     () =>
       appManager.getEndpointEpoch() === endpointEpoch &&
+      appManager.getNavigationRevision() === navigationRevision &&
       appManager.getState().activeSessionId === id,
-    [id, endpointEpoch],
+    [id, endpointEpoch, navigationRevision],
   );
   const moveToMatch = useCallback(
     (key: string) => {
@@ -2408,7 +2409,7 @@ export function ChatScreen() {
         </View>
       </View>
       <MessageActionSheet
-        key={`${endpointEpoch}:${id}`}
+        key={`${endpointEpoch}:${id}:${navigationRevision}`}
         target={actionTarget}
         onClose={() => setActionTarget(null)}
         onQuote={onQuote}

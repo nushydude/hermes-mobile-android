@@ -97,11 +97,46 @@ if (scenario === "transcript-history") {
     },
   };
 }
+if (scenario === "destination-share") {
+  state = {
+    ...state,
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        messages: [
+          {
+            role: "assistant",
+            text: "Great coffee spot: Café de Flore, 172 Bd Saint-Germain, 75006 Paris before our review!",
+            row_id: 1,
+          },
+          {
+            role: "assistant",
+            text: "Two options for dinner: [Opera House](https://maps.app.goo.gl/opera123) or -33.8568, 151.2153 tonight.",
+            row_id: 2,
+          },
+          {
+            role: "assistant",
+            text: "Direct link: https://maps.app.goo.gl/direct999 see you there!",
+            row_id: 3,
+          },
+        ],
+      },
+    },
+  };
+}
 const listeners = new Set<() => void>();
 const voiceListeners = new Set<(event: CompletionEvent) => void>();
 const typedAudioFixture = scenario === "typed-audio";
 let nextSubmission = 0;
 let revision = 0;
+if (scenario === "destination-share" && typeof globalThis.addEventListener === "function") {
+  globalThis.addEventListener("hermes-fixture-switch-session", (event) => {
+    const target = (event as CustomEvent<string | null>).detail;
+    revision++;
+    update({ activeSessionId: target });
+  });
+}
 const draftVersions = new Map<string, number>();
 const update = (next: Partial<AppState>) => {
   state = { ...state, ...next };

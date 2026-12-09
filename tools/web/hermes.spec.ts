@@ -367,3 +367,195 @@ test("keeps Settings touch targets at least 48 pixels at a narrow phone width", 
     await expect(control).toHaveAttribute("aria-checked", "true");
   }
 });
+
+async function longPress(
+  page: import("@playwright/test").Page,
+  locator: import("@playwright/test").Locator,
+) {
+  const box = (await locator.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(600);
+  await page.mouse.up();
+}
+
+test("shares a selected destination without surrounding commentary and keeps edits temporary", async ({
+  page,
+}) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/?scenario=destination-share");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(composer).toHaveValue("Review the proposed layout");
+
+  // Long-press the prose message and select only the address substring.
+  const proseMessage = page.getByText(/Great coffee spot: Café de Flore/);
+  await longPress(page, proseMessage);
+  await expect(page.getByRole("heading", { name: "Message" })).toBeVisible();
+
+  // Existing message Share still works unchanged.
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { __hermesOutboundShares?: unknown[] }).__hermesOutboundShares,
+      ),
+    )
+    .toEqual([
+      {
+        kind: "share",
+        payload:
+          "Great coffee spot: Café de Flore, 172 Bd Saint-Germain, 75006 Paris before our review!",
+      },
+    ]);
+
+  // Reopen, go to Select text, highlight only the address, and open Share destination…
+  await longPress(page, proseMessage);
+  await page.getByRole("button", { name: "Select text", exact: true }).click();
+  const selectBox = page.getByRole("textbox", { name: "Message text to select" });
+  const address = "Café de Flore, 172 Bd Saint-Germain, 75006 Paris";
+  await selectBox.focus();
+  await selectBox.evaluate((el, target) => {
+    const input = el as HTMLTextAreaElement;
+    const start = input.value.indexOf(target);
+    input.setSelectionRange(start, start + target.length);
+    document.dispatchEvent(new Event("selectionchange"));
+  }, address);
+
+  await page.getByRole("button", { name: "Share destination…" }).click();
+  await expect(page.getByRole("heading", { name: "Share destination" })).toBeVisible();
+
+  const expectedMapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
+  const preview = page.getByTestId("destination-share-preview");
+  await expect(preview).toHaveText(expectedMapUrl);
+
+  // Confirm narrow-width fit and 48px touch targets.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  for (const label of ["Share", "Copy", "Open in Maps", "Cancel"]) {
+    const bounds = (await page.getByRole("button", { name: label, exact: true }).boundingBox())!;
+    expect(bounds.height).toBeGreaterThanOrEqual(48);
+  }
+
+  // Copy copies the exact preview.
+  await page.getByRole("button", { name: "Copy", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expectedMapUrl);
+
+  // Switch to Address text and edit temporarily; preview updates byte-for-byte.
+  await page.getByRole("radio", { name: "Address text" }).click();
+  await expect(preview).toHaveText(address);
+  await page.getByRole("textbox", { name: "Destination to share" }).fill(`${address}, France`);
+  await expect(preview).toHaveText(`${address}, France`);
+
+  // Simulate dismissal (user cancelled share sheet) -> stays open, no error, no false delivery claim.
+  await page.evaluate(() => {
+    (
+      window as unknown as {
+        __hermesOutboundShareStub?: { shareText: () => Promise<{ outcome: "dismissed" }> };
+      }
+    ).__hermesOutboundShareStub = {
+      shareText: async () => ({ outcome: "dismissed" }),
+    };
+  });
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Share destination" })).toBeVisible();
+  await expect(page.getByTestId("destination-share-error")).toHaveCount(0);
+
+  // Wait past the rapid-tap cooldown, then verify rapid double-tap only launches once.
+  await page.waitForTimeout(650);
+  await page.evaluate(() => {
+    let resolveShare!: (value: { outcome: "shared" }) => void;
+    (
+      window as unknown as {
+        __resolveTestShare?: () => void;
+        __hermesOutboundShareStub?: { shareText: () => Promise<{ outcome: "shared" }> };
+      }
+    ).__hermesOutboundShareStub = {
+      shareText: () =>
+        new Promise((resolve) => {
+          resolveShare = resolve;
+        }),
+    };
+    (window as unknown as { __resolveTestShare?: () => void }).__resolveTestShare = () =>
+      resolveShare({ outcome: "shared" });
+  });
+
+  const shareButton = page.getByRole("button", { name: "Share", exact: true });
+  await shareButton.click();
+  await shareButton.click({ force: true }).catch(() => {});
+  await page.evaluate(() =>
+    (window as unknown as { __resolveTestShare?: () => void }).__resolveTestShare?.(),
+  );
+  await expect(page.getByRole("heading", { name: "Share destination" })).toHaveCount(0);
+
+  const shares = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __hermesOutboundShares?: Array<{ kind: string; payload: string; dialogTitle?: string }>;
+        }
+      ).__hermesOutboundShares ?? [],
+  );
+  // 1 existing Share + 1 dismissed Share destination + 1 completed Share destination (rapid second tap ignored).
+  expect(shares).toHaveLength(3);
+  expect(shares[2]).toEqual({
+    kind: "share",
+    payload: `${address}, France`,
+    dialogTitle: "Share destination",
+  });
+
+  // Composer draft and original message remain untouched.
+  await expect(composer).toHaveValue("Review the proposed layout");
+  await expect(proseMessage).toBeVisible();
+});
+
+test("requires choosing among multiple locations, supports Open in Maps, and blocks stale shares on chat switch", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=destination-share");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+
+  const multiMessage = page.getByText(/Two options for dinner:/);
+  await longPress(page, multiMessage);
+  await page.getByRole("button", { name: "Share destination…" }).click();
+
+  // Share is disabled until one of the multiple locations is explicitly chosen.
+  await expect(page.getByRole("button", { name: "Share", exact: true })).toBeDisabled();
+  await expect(page.getByTestId("destination-share-error")).toContainText(
+    "Choose one of the detected locations",
+  );
+
+  // Choosing the supplied public map link shares it as-is without a format toggle.
+  await page.getByRole("radio", { name: /Opera House/ }).click();
+  await expect(page.getByTestId("destination-share-preview")).toHaveText(
+    "https://maps.app.goo.gl/opera123",
+  );
+  await expect(page.getByText("Public map link — shared as-is.")).toBeVisible();
+
+  // Choosing explicit coordinates restores the format toggle and supports Open in Maps.
+  await page.getByRole("radio", { name: "-33.8568, 151.2153" }).click();
+  const expectedCoordUrl = "https://www.google.com/maps/search/?api=1&query=-33.8568%2C151.2153";
+  await expect(page.getByTestId("destination-share-preview")).toHaveText(expectedCoordUrl);
+  await page.getByRole("button", { name: "Open in Maps", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Share destination" })).toHaveCount(0);
+
+  const records = await page.evaluate(
+    () =>
+      (window as unknown as { __hermesOutboundShares?: Array<{ kind: string; payload: string }> })
+        .__hermesOutboundShares ?? [],
+  );
+  expect(records).toEqual([{ kind: "open_maps", payload: expectedCoordUrl }]);
+
+  // Changing conversations while the destination sheet is open closes it and prevents stale sharing.
+  const directLinkMessage = page.getByText(/Direct link:/);
+  await longPress(page, directLinkMessage);
+  await page.getByRole("button", { name: "Share destination…" }).click();
+  await expect(page.getByTestId("destination-share-preview")).toHaveText(
+    "https://maps.app.goo.gl/direct999",
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent("hermes-fixture-switch-session", { detail: "travel" })),
+  );
+  await expect(page.getByRole("heading", { name: "Share destination" })).toHaveCount(0);
+});

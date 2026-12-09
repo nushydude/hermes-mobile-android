@@ -5,6 +5,9 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+## 0.3.17 (24) - 9 December 2026 local preview
+
+- Add **Share destination…** to message actions and text selection with an editable review sheet, **Map link** / **Address text** format toggle, exact live preview, multiple-location choice, validation without truncation, **Copy** and **Open in Maps** fallbacks, and rapid-tap / stale-conversation guards.
 - Combine the installed 0.3.16 source with the 0.3.15 session recovery fix, which the 0.3.16 build did not include.
 
 ## 0.3.16 (23) - 2 December 2026 local preview, installed

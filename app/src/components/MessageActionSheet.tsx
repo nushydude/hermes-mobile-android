@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState, type ComponentProps } from "react";
-import { Alert, Pressable, Share, Text, TextInput, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, TextInput } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { Sheet } from "./Sheet";
 import { colors } from "../theme";
 import { ui } from "./UI";
 import { actionHaptic } from "./haptics";
+import { sliceSelection } from "./chatActions";
+import { createShareLaunchGate } from "./destinationShare";
+import { DestinationSharePanel, type DestinationShareDraft } from "./DestinationShareSheet";
+import { outboundShare } from "../sharing/outboundShare";
 
 export type MessageActionTarget = { content: string; canRead: boolean };
 export function MessageActionSheet({
@@ -21,19 +25,20 @@ export function MessageActionSheet({
   onRead: (content: string) => void;
   isCurrent: () => boolean;
 }) {
-  const [selecting, setSelecting] = useState(false);
+  const [mode, setMode] = useState<"menu" | "select" | "destination">("menu");
   const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const [destinationDraft, setDestinationDraft] = useState<DestinationShareDraft | null>(null);
   const targetRef = useRef(target);
   targetRef.current = target;
+  const shareGate = useRef(createShareLaunchGate());
   useEffect(() => {
-    setSelecting(false);
+    setMode("menu");
     setSelection({ start: 0, end: 0 });
+    setDestinationDraft(null);
+    shareGate.current.reset();
   }, [target]);
   const content = target?.content ?? "";
-  const selected = content.slice(
-    Math.min(selection.start, selection.end),
-    Math.max(selection.start, selection.end),
-  );
+  const selected = sliceSelection(content, selection.start, selection.end);
   const current = () => !!target && targetRef.current === target && isCurrent();
   const quote = (start: number, end: number) => {
     if (!current()) return;
@@ -52,13 +57,19 @@ export function MessageActionSheet({
   };
   const share = (value: string) => {
     if (!current() || !value) return;
-    void Share.share({ message: value })
-      .then(() => {
-        if (current()) onClose();
+    void shareGate.current
+      .run(current, () => outboundShare.shareText(value))
+      .then((result) => {
+        if (current() && result.status === "ran" && result.value.outcome === "shared") onClose();
       })
       .catch(() => {
         if (current()) Alert.alert("Could not share", "Please try again.");
       });
+  };
+  const openDestination = (source: string, fromSelection: boolean) => {
+    if (!current() || !source.trim()) return;
+    setDestinationDraft({ source, fromSelection });
+    setMode("destination");
   };
   const action = (
     label: string,
@@ -87,10 +98,25 @@ export function MessageActionSheet({
       <Text style={ui.text}>{label}</Text>
     </Pressable>
   );
+  const title =
+    mode === "destination" ? "Share destination" : mode === "select" ? "Select text" : "Message";
   return (
-    <Sheet visible={!!target} title={selecting ? "Select text" : "Message"} onClose={onClose}>
-      {selecting ? (
-        <View style={{ paddingHorizontal: 20, paddingBottom: 20, gap: 10 }}>
+    <Sheet visible={!!target} title={title} onClose={onClose}>
+      {mode === "destination" && destinationDraft ? (
+        <DestinationSharePanel
+          draft={destinationDraft}
+          isCurrent={current}
+          onClose={onClose}
+          onSelectFromMessage={() => {
+            setDestinationDraft(null);
+            setMode("select");
+          }}
+        />
+      ) : mode === "select" ? (
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 20, gap: 10 }}
+        >
           <Text style={ui.muted}>Touch and hold to select the part you want to use.</Text>
           {/* Android disables selection for editable=false; a controlled value keeps the source unchanged. */}
           <TextInput
@@ -115,18 +141,30 @@ export function MessageActionSheet({
             () => share(selected),
             !selected.trim(),
           )}
-        </View>
+          {action(
+            "Share destination…",
+            "navigate-outline",
+            () => openDestination(selected, true),
+            !selected.trim(),
+          )}
+        </ScrollView>
       ) : (
-        <View style={{ paddingBottom: 20 }}>
+        <ScrollView contentContainerStyle={{ paddingBottom: 20 }}>
           {action(
             "Reply about this",
             "chatbubble-ellipses-outline",
             () => quote(0, content.length),
             !content.trim(),
           )}
-          {action("Select text", "text-outline", () => setSelecting(true), !content.trim())}
+          {action("Select text", "text-outline", () => setMode("select"), !content.trim())}
           {action("Copy", "copy-outline", () => copy(content), !content.trim())}
           {action("Share", "share-social-outline", () => share(content), !content.trim())}
+          {action(
+            "Share destination…",
+            "navigate-outline",
+            () => openDestination(content, false),
+            !content.trim(),
+          )}
           {target?.canRead &&
             action("Read aloud", "volume-medium-outline", () => {
               if (current()) {
@@ -134,7 +172,7 @@ export function MessageActionSheet({
                 onRead(content);
               }
             })}
-        </View>
+        </ScrollView>
       )}
     </Sheet>
   );
