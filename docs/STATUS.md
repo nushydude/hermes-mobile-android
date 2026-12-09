@@ -2,7 +2,7 @@
 
 Updated 9 December 2026, Australia/Sydney.
 
-The latest built and validated local Preview is [0.3.18 (25)](releases/0.3.18.md) (built from committed `main` source; pending ADB installation). The latest handset installation is [0.3.17 (24)](releases/0.3.17.md), installed with a verified base APK hash. The latest published GitHub prerelease is [0.3.14 (21)](releases/0.3.14.md) (`v0.3.14`). See the [release index](releases/README.md) for each build's provenance and evidence.
+The latest handset installation is [0.3.18 (25)](releases/0.3.18.md), built from committed `main` source and installed with a verified base APK hash. The latest published GitHub prerelease is [0.3.14 (21)](releases/0.3.14.md) (`v0.3.14`). See the [release index](releases/README.md) for each build's provenance and evidence.
 
 ## What the app supports
 
