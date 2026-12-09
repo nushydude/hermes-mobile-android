@@ -559,3 +559,68 @@ test("requires choosing among multiple locations, supports Open in Maps, and blo
   );
   await expect(page.getByRole("heading", { name: "Share destination" })).toHaveCount(0);
 });
+
+test("renders dark-theme markdown blockquotes, inline code, links, and tables with readable contrast", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=markdown");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+
+  const quotedText = page.getByText("Use the ");
+  await expect(quotedText).toBeVisible();
+
+  const assistantColors = await quotedText.evaluate((el) => {
+    const textColor = getComputedStyle(el).color;
+    let node: HTMLElement | null = el.parentElement;
+    let blockquoteBg = "";
+    let blockquoteBorderLeft = "";
+    while (node) {
+      const style = getComputedStyle(node);
+      if (parseFloat(style.borderLeftWidth) >= 3) {
+        blockquoteBg = style.backgroundColor;
+        blockquoteBorderLeft = style.borderLeftColor;
+        break;
+      }
+      node = node.parentElement;
+    }
+    return { textColor, blockquoteBg, blockquoteBorderLeft };
+  });
+
+  // Assistant blockquote must use dark recessed surface (#141B1F) and accent border (#B7E8CB), not #F5F5F5.
+  expect(assistantColors.blockquoteBg).toBe("rgb(20, 27, 31)");
+  expect(assistantColors.blockquoteBorderLeft).toBe("rgb(183, 232, 203)");
+  expect(assistantColors.textColor).toBe("rgb(243, 244, 236)");
+
+  const inlineCodeColors = await page
+    .getByText("agent-message-board", { exact: true })
+    .evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { color: style.color, backgroundColor: style.backgroundColor };
+    });
+  expect(inlineCodeColors.color).toBe("rgb(183, 232, 203)");
+  expect(inlineCodeColors.backgroundColor).toBe("rgb(43, 56, 62)");
+
+  const linkColor = await page
+    .getByText("Board guide", { exact: true })
+    .evaluate((el) => getComputedStyle(el).color);
+  expect(linkColor).toBe("rgb(183, 232, 203)");
+
+  const userQuotedText = page.getByText("Quoted user note with ");
+  await expect(userQuotedText).toBeVisible();
+  const userColors = await userQuotedText.evaluate((el) => {
+    const textColor = getComputedStyle(el).color;
+    let node: HTMLElement | null = el.parentElement;
+    let blockquoteBg = "";
+    while (node) {
+      const style = getComputedStyle(node);
+      if (parseFloat(style.borderLeftWidth) >= 3) {
+        blockquoteBg = style.backgroundColor;
+        break;
+      }
+      node = node.parentElement;
+    }
+    return { textColor, blockquoteBg };
+  });
+  expect(userColors.blockquoteBg).toBe("rgb(179, 220, 208)");
+  expect(userColors.textColor).toBe("rgb(26, 55, 41)");
+});

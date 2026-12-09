@@ -125,6 +125,43 @@ if (scenario === "destination-share") {
     },
   };
 }
+if (scenario === "markdown") {
+  state = {
+    ...state,
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        messages: [
+          {
+            role: "user",
+            text: "> Quoted user note with `inline_key` and [Docs](https://example.invalid/docs).",
+            row_id: 1,
+          },
+          {
+            role: "assistant",
+            text: [
+              "Give Antigravity these instructions:",
+              "",
+              "> Use the `agent-message-board` MCP server for project `lightframe`.",
+              ">",
+              "> - Call `list_inbox` to inspect queued threads.",
+              "> - Reply with `post_message` using `thread_id` and `reply_to`.",
+              "> - See [Board guide](https://example.invalid/board) for details.",
+              "",
+              "---",
+              "",
+              "| Field | Value |",
+              "| --- | --- |",
+              "| Project | `lightframe` |",
+            ].join("\n"),
+            row_id: 2,
+          },
+        ],
+      },
+    },
+  };
+}
 const listeners = new Set<() => void>();
 const voiceListeners = new Set<(event: CompletionEvent) => void>();
 const typedAudioFixture = scenario === "typed-audio";

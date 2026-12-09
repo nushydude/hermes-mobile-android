@@ -5,6 +5,10 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+## 0.3.18 (25) - 9 December 2026 local preview
+
+- Fix dark-theme Markdown rendering in chat messages by overriding `react-native-markdown-display`'s light-theme defaults for blockquotes, horizontal rules, tables, inline/block code, headings, list markers, and link color inheritance across both assistant and user bubbles.
+
 ## 0.3.17 (24) - 9 December 2026 local preview
 
 - Add **Share destination…** to message actions and text selection with an editable review sheet, **Map link** / **Address text** format toggle, exact live preview, multiple-location choice, validation without truncation, **Copy** and **Open in Maps** fallbacks, and rapid-tap / stale-conversation guards.

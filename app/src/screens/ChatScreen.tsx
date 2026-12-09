@@ -87,6 +87,7 @@ import { taskStore } from "../state/taskStore";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { chatStatus, formatUsage, localMessageStatusLabel } from "../components/status";
+import { markdownStylesAssistant, markdownStylesUser } from "../components/markdownStyles";
 type Obj = Record<string, any>;
 type TimelineItem = { key: string; kind: string; value: unknown };
 const timelineKey = (item: TimelineItem) => item.key;
@@ -146,18 +147,6 @@ const Code = memo(function Code({ value, light = false }: { value: string; light
     </View>
   );
 });
-const markdownStylesUser = {
-  body: { color: colors.ink, fontSize: 16, lineHeight: 24 },
-  text: { color: colors.ink },
-  link: { color: "#245743" },
-  code_inline: { color: colors.ink, backgroundColor: "#B8D7C2" },
-};
-const markdownStylesAssistant = {
-  body: { color: colors.text, fontSize: 16, lineHeight: 24 },
-  text: { color: colors.text },
-  link: { color: colors.accent },
-  code_inline: { color: colors.accent, backgroundColor: colors.raised },
-};
 function historyImages(message: Obj, showActivity: boolean) {
   const content = historyMessageContent(message, showActivity);
   return message.role === "user" ? extractUserImages(content) : extractImages(content);
