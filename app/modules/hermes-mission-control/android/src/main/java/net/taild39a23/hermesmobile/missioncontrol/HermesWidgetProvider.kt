@@ -1,0 +1,172 @@
+package net.taild39a23.hermesmobile.missioncontrol
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.view.View
+import android.widget.RemoteViews
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+
+class HermesWidgetProvider : AppWidgetProvider() {
+  override fun onUpdate(
+    context: Context,
+    appWidgetManager: AppWidgetManager,
+    appWidgetIds: IntArray,
+  ) {
+    val snapshot = loadSnapshot(context)
+    for (appWidgetId in appWidgetIds) {
+      appWidgetManager.updateAppWidget(appWidgetId, buildRemoteViews(context, appWidgetId, snapshot))
+    }
+  }
+
+  companion object {
+    private const val SNAPSHOT_FILE_NAME = "hermes_mission_control_snapshot.json"
+    private const val SNAPSHOT_TMP_FILE_NAME = "hermes_mission_control_snapshot.json.tmp"
+    private val storageLock = Any()
+
+    private fun snapshotFile(context: Context): File =
+      File(context.noBackupFilesDir, SNAPSHOT_FILE_NAME)
+
+    private fun tempSnapshotFile(context: Context): File =
+      File(context.noBackupFilesDir, SNAPSHOT_TMP_FILE_NAME)
+
+    fun loadSnapshot(context: Context): MissionControlSnapshot = synchronized(storageLock) {
+      val file = snapshotFile(context)
+      if (!file.isFile) return MissionControlSnapshot.EMPTY
+      try {
+        val raw = file.readText(Charsets.UTF_8)
+        if (raw.isBlank()) return MissionControlSnapshot.EMPTY
+        val json = JSONObject(raw)
+        val connection = if (json.isNull(MissionControlSnapshot.KEY_CONNECTION)) {
+          MissionControlSnapshot.CONNECTION_OFFLINE
+        } else {
+          json.optString(MissionControlSnapshot.KEY_CONNECTION, MissionControlSnapshot.CONNECTION_OFFLINE)
+        }
+        val headline = if (json.isNull(MissionControlSnapshot.KEY_HEADLINE)) {
+          ""
+        } else {
+          json.optString(MissionControlSnapshot.KEY_HEADLINE, "")
+        }
+        MissionControlSnapshot.sanitize(
+          runningCount = json.optInt(MissionControlSnapshot.KEY_RUNNING_COUNT, 0),
+          attentionCount = json.optInt(MissionControlSnapshot.KEY_ATTENTION_COUNT, 0),
+          subagentCount = json.optInt(MissionControlSnapshot.KEY_SUBAGENT_COUNT, 0),
+          processCount = json.optInt(MissionControlSnapshot.KEY_PROCESS_COUNT, 0),
+          delegationPaused = json.optBoolean(MissionControlSnapshot.KEY_DELEGATION_PAUSED, false),
+          connection = connection,
+          headline = headline,
+          updatedAtMs = json.optLong(MissionControlSnapshot.KEY_UPDATED_AT_MS, 0L),
+        )
+      } catch (_: Exception) {
+        MissionControlSnapshot.EMPTY
+      }
+    }
+
+    fun saveSnapshot(context: Context, snapshot: MissionControlSnapshot) {
+      val clean = MissionControlSnapshot.sanitize(
+        runningCount = snapshot.runningCount,
+        attentionCount = snapshot.attentionCount,
+        subagentCount = snapshot.subagentCount,
+        processCount = snapshot.processCount,
+        delegationPaused = snapshot.delegationPaused,
+        connection = snapshot.connection,
+        headline = snapshot.headline,
+        updatedAtMs = snapshot.updatedAtMs,
+      )
+      val payload = JSONObject()
+        .put(MissionControlSnapshot.KEY_RUNNING_COUNT, clean.runningCount)
+        .put(MissionControlSnapshot.KEY_ATTENTION_COUNT, clean.attentionCount)
+        .put(MissionControlSnapshot.KEY_SUBAGENT_COUNT, clean.subagentCount)
+        .put(MissionControlSnapshot.KEY_PROCESS_COUNT, clean.processCount)
+        .put(MissionControlSnapshot.KEY_DELEGATION_PAUSED, clean.delegationPaused)
+        .put(MissionControlSnapshot.KEY_CONNECTION, clean.connection)
+        .put(MissionControlSnapshot.KEY_HEADLINE, clean.headline)
+        .put(MissionControlSnapshot.KEY_UPDATED_AT_MS, clean.updatedAtMs)
+      synchronized(storageLock) {
+        val dir = context.noBackupFilesDir
+        if (!dir.exists()) dir.mkdirs()
+        val temporary = tempSnapshotFile(context)
+        val target = snapshotFile(context)
+        try {
+          FileOutputStream(temporary).use { output ->
+            output.write(payload.toString().toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+          }
+          if (!temporary.renameTo(target)) {
+            throw IllegalStateException("Could not save mission control snapshot")
+          }
+        } finally {
+          if (temporary.exists()) temporary.delete()
+        }
+      }
+    }
+
+    fun clearSnapshot(context: Context) {
+      synchronized(storageLock) {
+        snapshotFile(context).delete()
+        tempSnapshotFile(context).delete()
+      }
+    }
+
+    fun requestUpdate(context: Context) {
+      val manager = AppWidgetManager.getInstance(context) ?: return
+      val component = ComponentName(context, HermesWidgetProvider::class.java)
+      val appWidgetIds = manager.getAppWidgetIds(component)
+      if (appWidgetIds.isEmpty()) return
+      val snapshot = loadSnapshot(context)
+      for (appWidgetId in appWidgetIds) {
+        manager.updateAppWidget(appWidgetId, buildRemoteViews(context, appWidgetId, snapshot))
+      }
+    }
+
+    internal fun buildLaunchIntent(context: Context, snapshot: MissionControlSnapshot): Intent {
+      val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse(snapshot.deepLinkUri()))
+        .setPackage(context.packageName)
+        .addFlags(
+          Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+            Intent.FLAG_ACTIVITY_SINGLE_TOP
+        )
+      if (deepLink.resolveActivity(context.packageManager) != null) {
+        return deepLink
+      }
+      return context.packageManager.getLaunchIntentForPackage(context.packageName)
+        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        ?: deepLink
+    }
+
+    private fun buildRemoteViews(
+      context: Context,
+      appWidgetId: Int,
+      snapshot: MissionControlSnapshot,
+    ): RemoteViews {
+      val views = RemoteViews(context.packageName, R.layout.hermes_widget)
+      views.setTextViewText(R.id.hermes_widget_headline, snapshot.formatWidgetHeadline())
+      views.setTextViewText(R.id.hermes_widget_subtitle, snapshot.formatWidgetSubtitle())
+
+      val badge = snapshot.formatAttentionBadge()
+      if (badge != null) {
+        views.setViewVisibility(R.id.hermes_widget_badge, View.VISIBLE)
+        views.setTextViewText(R.id.hermes_widget_badge, badge)
+      } else {
+        views.setViewVisibility(R.id.hermes_widget_badge, View.GONE)
+      }
+
+      val intent = buildLaunchIntent(context, snapshot)
+      val pendingIntent = PendingIntent.getActivity(
+        context,
+        appWidgetId,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      views.setOnClickPendingIntent(R.id.hermes_widget_root, pendingIntent)
+      return views
+    }
+  }
+}

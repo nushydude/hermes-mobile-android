@@ -61,6 +61,8 @@ import {
   useShowActivity,
   getSpeakReplies,
   subscribeSpeakReplies,
+  getBackgroundAudio,
+  subscribeBackgroundAudio,
 } from "../preferences";
 import {
   showActivityEvent,
@@ -84,15 +86,31 @@ import { addRoomImages, visibleRoomImages, type RoomImages } from "../components
 import { TaskTray } from "../components/TaskTray";
 import { TaskRequestFences } from "../components/taskRequestFence";
 import { taskStore } from "../state/taskStore";
+import { fleetStore } from "../state/fleetStore";
+import { classifyCommandRisk } from "../components/approvalRisk";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { chatStatus, formatUsage, localMessageStatusLabel } from "../components/status";
 import { markdownStylesAssistant, markdownStylesUser } from "../components/markdownStyles";
+import { splitStreamingMarkdown } from "../components/streamingMarkdown";
+import { DiffView } from "../components/DiffView";
+import { ChangesSheet } from "../components/ChangesSheet";
+import { ContextXRaySheet } from "../components/ContextXRaySheet";
+import { DisplayPeekCard } from "../components/DisplayPeekCard";
+import {
+  BtwReplyDrawer,
+  MoaProgressPill,
+  ReviewSummaryCard,
+  RiskAlertBanner,
+  TodoProgressPill,
+} from "../components/ChatSupervisionBanners";
+const EMPTY_ALIAS_DRAFTS: Record<string, string> = {};
 type Obj = Record<string, any>;
 type TimelineItem = { key: string; kind: string; value: unknown };
 const timelineKey = (item: TimelineItem) => item.key;
 const timelineStyle = { padding: 18, paddingBottom: 24, flexGrow: 1 };
 const timelineHeaderStyle = { paddingBottom: 14 };
+const timelineFooterStyle = { paddingTop: 14 };
 function TimelineSeparator() {
   // Keep spacing inside each cell so virtual spacers don't add gaps on prepend.
   return <View style={{ height: 14 }} />;
@@ -167,6 +185,120 @@ function SentImage({ uri }: { uri: string | null }) {
   );
 }
 
+function buildMarkdownRules(light: boolean, searchQuery: string) {
+  return {
+    ...(searchQuery
+      ? {
+          text: (
+            node: any,
+            _children: any,
+            _parent: any,
+            styles: any,
+            inheritedStyles: any = {},
+          ) => (
+            <Text key={node.key} style={[inheritedStyles, styles.text]}>
+              {highlightParts(node.content, searchQuery).map((part, index) => (
+                <Text
+                  key={index}
+                  style={
+                    part.match ? { backgroundColor: colors.warning, color: colors.ink } : undefined
+                  }
+                >
+                  {part.text}
+                </Text>
+              ))}
+            </Text>
+          ),
+        }
+      : {}),
+    fence: (node: any) => <Code key={node.key} value={node.content} light={light} />,
+    code_block: (node: any) => <Code key={node.key} value={node.content} light={light} />,
+  };
+}
+const ASSISTANT_MARKDOWN_RULES = buildMarkdownRules(false, "");
+const USER_MARKDOWN_RULES = buildMarkdownRules(true, "");
+
+const MarkdownBlock = memo(function MarkdownBlock({
+  content,
+  searchQuery,
+}: {
+  content: string;
+  searchQuery: string;
+}) {
+  const rules = useMemo(
+    () => (searchQuery ? buildMarkdownRules(false, searchQuery) : ASSISTANT_MARKDOWN_RULES),
+    [searchQuery],
+  );
+  return (
+    <Markdown rules={rules} style={markdownStylesAssistant}>
+      {content}
+    </Markdown>
+  );
+});
+
+const StreamingMessage = memo(function StreamingMessage({
+  text: liveText,
+  onActions,
+  searchQuery,
+  focused,
+}: {
+  text: string;
+  onActions: (target: MessageActionTarget) => void;
+  searchQuery: string;
+  focused: boolean;
+}) {
+  const { settled, tail } = useMemo(() => splitStreamingMarkdown(liveText), [liveText]);
+  if (!liveText) return null;
+  return (
+    <Pressable
+      onLongPress={() => {
+        if (liveText) {
+          actionHaptic();
+          onActions({ content: liveText, canRead: false });
+        }
+      }}
+    >
+      <View
+        style={{
+          alignSelf: "stretch",
+          maxWidth: "100%",
+          backgroundColor: colors.surface,
+          padding: 16,
+          borderRadius: 23,
+          borderTopLeftRadius: 7,
+          ...(focused ? { borderColor: colors.accent, borderWidth: 2 } : {}),
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+          <Ionicons name="sparkles" size={14} color={colors.accent} />
+          <Text style={{ color: colors.accent, fontWeight: "700", fontSize: 12 }}>Hermes</Text>
+        </View>
+        {settled.map((block, index) => (
+          <MarkdownBlock key={index} content={block} searchQuery={searchQuery} />
+        ))}
+        {!!tail && <MarkdownBlock content={tail} searchQuery={searchQuery} />}
+        <View
+          style={{
+            flexDirection: "row",
+            alignSelf: "flex-end",
+            marginBottom: -12,
+            marginRight: -8,
+          }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Copy message"
+            onPress={() => void Clipboard.setStringAsync(liveText)}
+            style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
+          >
+            <Ionicons name="copy-outline" size={17} color={colors.muted} />
+          </Pressable>
+        </View>
+      </View>
+    </Pressable>
+  );
+});
+
 const Message = memo(function Message({
   value,
   sessionId,
@@ -189,6 +321,15 @@ const Message = memo(function Message({
     extracted = historyImages(m, showActivity),
     content = extracted.text,
     user = m.role === "user";
+  const markdownRules = useMemo(
+    () =>
+      searchQuery
+        ? buildMarkdownRules(user, searchQuery)
+        : user
+          ? USER_MARKDOWN_RULES
+          : ASSISTANT_MARKDOWN_RULES,
+    [user, searchQuery],
+  );
   if (!content && !extracted.images.length && !m.reasoning) return null;
   return (
     <Pressable
@@ -255,36 +396,7 @@ const Message = memo(function Message({
         )}
         {!!content && (
           <Markdown
-            rules={{
-              ...(searchQuery
-                ? {
-                    text: (
-                      node: any,
-                      _children: any,
-                      _parent: any,
-                      styles: any,
-                      inheritedStyles: any = {},
-                    ) => (
-                      <Text key={node.key} style={[inheritedStyles, styles.text]}>
-                        {highlightParts(node.content, searchQuery).map((part, index) => (
-                          <Text
-                            key={index}
-                            style={
-                              part.match
-                                ? { backgroundColor: colors.warning, color: colors.ink }
-                                : undefined
-                            }
-                          >
-                            {part.text}
-                          </Text>
-                        ))}
-                      </Text>
-                    ),
-                  }
-                : {}),
-              fence: (node: any) => <Code key={node.key} value={node.content} light={user} />,
-              code_block: (node: any) => <Code key={node.key} value={node.content} light={user} />,
-            }}
+            rules={markdownRules}
             style={user ? markdownStylesUser : markdownStylesAssistant}
           >
             {content}
@@ -407,7 +519,7 @@ function Activity({ value, sessionId }: { value: unknown; sessionId: string }) {
                   .join("\n\n")
               : text(payload) || pretty(payload)}
           </Text>
-          {!!payload.inline_diff && <Code value={String(payload.inline_diff)} />}
+          {!!payload.inline_diff && <DiffView diff={String(payload.inline_diff)} compact />}
           {!!payload.image_path && (
             <ToolImage sessionId={sessionId} path={String(payload.image_path)} />
           )}
@@ -488,24 +600,74 @@ function LocalMessage({
     </Pressable>
   );
 }
-function Prompt({ value, id }: { value: unknown; id: string }) {
+function Prompt({
+  value,
+  id,
+  endpointEpoch,
+}: {
+  value: unknown;
+  id: string;
+  endpointEpoch: number;
+}) {
   const p = obj(value),
     [answer, setAnswer] = useState(""),
     [selected, setSelected] = useState<string[]>([]),
     promptId = String(p.prompt_id ?? p.id ?? ""),
     clarify = !!p.question || String(p.kind ?? p.type).includes("clarify");
   const choices = Array.isArray(p.choices) ? p.choices : [];
+  const risk = !clarify && p.command ? classifyCommandRisk(String(p.command)) : null;
+  useEffect(() => {
+    if (!clarify && promptId) {
+      fleetStore.markApprovalReceived(id, promptId, endpointEpoch);
+    }
+  }, [clarify, id, promptId, endpointEpoch]);
   return (
     <Card
       style={{
-        borderColor: colors.warning,
+        borderColor: risk?.level === "high" ? colors.danger : colors.warning,
         borderWidth: 1,
         backgroundColor: colors.warningSurface,
       }}
     >
-      <Text style={{ color: colors.warning, fontWeight: "700" }}>
-        {clarify ? "Question from Hermes" : "Approval needed"}
-      </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <Text style={{ color: colors.warning, fontWeight: "700" }}>
+          {clarify ? "Question from Hermes" : "Approval needed"}
+        </Text>
+        {risk && risk.level !== "low" && (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 8,
+              paddingVertical: 2,
+              borderRadius: 999,
+              borderWidth: 1,
+              backgroundColor: risk.level === "high" ? "#4D262B" : colors.warningSurface,
+              borderColor: risk.level === "high" ? colors.danger : colors.warning,
+            }}
+          >
+            <Ionicons
+              name="warning-outline"
+              size={12}
+              color={risk.level === "high" ? colors.danger : colors.warning}
+            />
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: "700",
+                letterSpacing: 0.4,
+                color: risk.level === "high" ? colors.danger : colors.warning,
+              }}
+            >
+              {risk.level === "high" ? "HIGH RISK" : "MEDIUM RISK"}
+            </Text>
+          </View>
+        )}
+      </View>
+      {risk && risk.level !== "low" && risk.reasons.length > 0 && (
+        <Text style={[ui.muted, { fontSize: 12 }]}>{risk.reasons.join(" · ")}</Text>
+      )}
       <Text selectable style={ui.text}>
         {text(p.question ?? p.description ?? p.command) || "Action requires your response."}
       </Text>
@@ -585,11 +747,9 @@ export function ChatScreen() {
   const state = useAppStore((s) => ({
       activeSessionId: s.activeSessionId,
       chat: s.chats[s.activeSessionId!],
-      sessions: s.sessions,
+      row: s.sessions.find((row) => row.id === s.activeSessionId),
       pendingTitle: s.pendingSessionTitles[s.activeSessionId ?? ""],
-      drafts: s.drafts,
-      outbox: s.outbox,
-      queuedEdits: s.queuedEdits,
+      draft: s.drafts[s.activeSessionId ?? ""] ?? "",
       connection: s.connection,
       gatewayUsesTailscale: s.gatewayUsesTailscale,
       vpnActive: s.vpnActive,
@@ -598,9 +758,22 @@ export function ChatScreen() {
     })),
     id = state.activeSessionId!,
     chat = state.chat,
-    row = state.sessions.find((s) => s.id === id),
+    row = state.row,
     displayedTitle = state.pendingTitle ?? row?.title,
-    draft = state.drafts[id] ?? "";
+    draft = state.draft;
+  const sessionOutbox = useAppStore((s) =>
+    s.outbox.filter((item) => item.session_id === s.activeSessionId),
+  );
+  const sessionQueuedEdits = useAppStore((s) =>
+    s.queuedEdits.filter((edit) => edit.session_id === s.activeSessionId),
+  );
+  const aliasDrafts = useAppStore((s) => {
+    const aliases = s.chats[s.activeSessionId ?? ""]?.draftAlternatives;
+    if (!aliases?.length) return EMPTY_ALIAS_DRAFTS;
+    const result: Record<string, string> = {};
+    for (const aliasId of aliases) result[aliasId] = s.drafts[aliasId] ?? "";
+    return result;
+  });
   const attachments = chat?.draftAttachments ?? [];
   const setAttachments = (value: Attachment[] | ((current: Attachment[]) => Attachment[])) => {
     assertEndpoint();
@@ -612,8 +785,11 @@ export function ChatScreen() {
   const [voiceImages, setVoiceImages] = useState<RoomImages | null>(null);
   const [uploading, setUploading] = useState(false),
     [submitting, setSubmitting] = useState(false),
+    [btwBusy, setBtwBusy] = useState(false),
     [bottom, setBottom] = useState(true),
     [settings, setSettings] = useState(false),
+    [changesOpen, setChangesOpen] = useState(false),
+    [contextOpen, setContextOpen] = useState(false),
     [voice, setVoice] = useState<{
       reply?: string;
       lease: SpeechLease;
@@ -740,12 +916,14 @@ export function ChatScreen() {
               });
             },
             () =>
-              AppState.currentState === "active" &&
+              (AppState.currentState === "active" ||
+                (getBackgroundAudio() && !voiceLease.current)) &&
               appManager.getEndpointEpoch() === endpointEpoch &&
               appManager.getNavigationRevision() === navigationRevision &&
               appManager.getConfiguredOrigin() === origin &&
               appManager.getState().activeSessionId === id,
             () => conversationDiagnostics.mark(playbackTrace.current, "playback_start"),
+            () => getBackgroundAudio() && !voiceLease.current,
           ),
         ),
       ),
@@ -772,7 +950,10 @@ export function ChatScreen() {
       typedLease.current = null;
     };
     const lifecycle = AppState.addEventListener("change", (next) => {
-      if (next !== "active") stop();
+      if (next !== "active" && !getBackgroundAudio()) stop();
+    });
+    const unsubscribeBackground = subscribeBackgroundAudio(() => {
+      if (!getBackgroundAudio() && AppState.currentState !== "active") stop();
     });
     const unsubscribe = appManager.subscribe(() => {
       if (
@@ -784,6 +965,7 @@ export function ChatScreen() {
     });
     return () => {
       lifecycle.remove();
+      unsubscribeBackground();
       unsubscribe();
     };
   }, [speechOwner]);
@@ -828,7 +1010,7 @@ export function ChatScreen() {
     const valid = () =>
       getSpeakReplies() === true &&
       !voiceLease.current &&
-      AppState.currentState === "active" &&
+      (AppState.currentState === "active" || getBackgroundAudio()) &&
       appManager.getEndpointEpoch() === endpointEpoch &&
       appManager.getConfiguredOrigin() === origin &&
       appManager.getState().activeSessionId === targetId;
@@ -891,6 +1073,7 @@ export function ChatScreen() {
   }, [follow]);
   const newVoiceFlights = useRef(new VoiceCreateFlights());
   const submitFlight = useRef<object | null>(null);
+  const btwFlight = useRef<object | null>(null);
   const modeConfirmation = useRef(new ModeConfirmationOwner());
   const reasoningBusy = useRef(false);
   const settingsScope = useRef(0);
@@ -913,6 +1096,8 @@ export function ChatScreen() {
     setVoiceImages(null);
     submitFlight.current = null;
     setSubmitting(false);
+    btwFlight.current = null;
+    setBtwBusy(false);
     modeConfirmation.current.reset();
     reasoningBusy.current = false;
     setModelBusy(false);
@@ -920,6 +1105,8 @@ export function ChatScreen() {
     setBottom(true);
     setVoice(null);
     closeSettings();
+    setChangesOpen(false);
+    setContextOpen(false);
     setSuggestions([]);
     setActionTarget(null);
     setFindOpen(false);
@@ -1135,10 +1322,10 @@ export function ChatScreen() {
     promptCount: chat?.prompts.length ?? 0,
     queuedCount: waitingPrompts(chat?.pending ?? []).length,
     unknownCount: (chat?.pending ?? []).filter((item) => obj(item).status === "unknown").length,
-    unsentCount: state.outbox.filter((item) => item.session_id === id && !item.error).length,
+    unsentCount: sessionOutbox.filter((item) => !item.error).length,
     failedCount:
-      state.outbox.filter((item) => item.session_id === id && !!item.error).length +
-      state.queuedEdits.filter((item) => item.session_id === id && !!item.error).length,
+      sessionOutbox.filter((item) => !!item.error).length +
+      sessionQueuedEdits.filter((item) => !!item.error).length,
     acceptedCount: (chat?.localMessages ?? []).filter((item) => item.status === "accepted").length,
   });
   function startSubmit() {
@@ -1193,7 +1380,7 @@ export function ChatScreen() {
         .filter(
           (message) =>
             message.status !== "completed" &&
-            !state.outbox.some(
+            !sessionOutbox.some(
               (item) => item.submission_id === message.submission_id && item.error,
             ),
         )
@@ -1202,7 +1389,7 @@ export function ChatScreen() {
           kind: "local",
           value,
         })),
-    [chat?.localMessages, state.outbox],
+    [chat?.localMessages, sessionOutbox],
   );
   const activityItems = useMemo(
     () =>
@@ -1392,7 +1579,14 @@ export function ChatScreen() {
         conversationDiagnostics.countRender("timeline_item");
         if (item.key === "live") conversationDiagnostics.countRender("live_message");
       }
-      return item.kind === "message" ? (
+      return item.key === "live" ? (
+        <StreamingMessage
+          text={String(obj(item.value).text ?? "")}
+          onActions={onActions}
+          searchQuery={findOpen ? findQuery : ""}
+          focused={findOpen && !!findQuery.trim() && item.key === findKey}
+        />
+      ) : item.kind === "message" ? (
         <Message
           value={item.value}
           sessionId={id}
@@ -1411,12 +1605,12 @@ export function ChatScreen() {
           focused={findOpen && !!findQuery.trim() && item.key === findKey}
         />
       ) : item.kind === "prompt" ? (
-        <Prompt value={item.value} id={id} />
+        <Prompt value={item.value} id={id} endpointEpoch={endpointEpoch} />
       ) : (
         <Activity value={item.value} sessionId={id} />
       );
     },
-    [id, showActivity, onReadReply, onActions, findOpen, findQuery, findKey],
+    [id, endpointEpoch, showActivity, onReadReply, onActions, findOpen, findQuery, findKey],
   );
   const onListSize = useCallback(() => {
     if (!findOpenRef.current) follow.changed();
@@ -1464,6 +1658,40 @@ export function ChatScreen() {
       </View>
     );
   }, [id, showLoadEarlier, chat?.partialUnavailable, endpointEpoch, follow]);
+  const timelineFooter = useMemo(() => {
+    if (!chat?.reviewSummaries?.length) return undefined;
+    return <ReviewSummaryCard reviewSummaries={chat.reviewSummaries} />;
+  }, [chat?.reviewSummaries]);
+  const canSendBtw =
+    !!chat?.running &&
+    !!draft.trim() &&
+    !attachments.length &&
+    !chat.sessionUnavailable &&
+    !chat.localRecovery;
+  function startBtw() {
+    const trimmed = draft.trim();
+    if (btwFlight.current || uploading || !canSendBtw || !trimmed) return;
+    const capturedDraft = draft;
+    const flight = {};
+    btwFlight.current = flight;
+    setBtwBusy(true);
+    void appManager
+      .sendBtw(id, trimmed)
+      .then(() => {
+        if (!isCurrentChat()) return;
+        assertEndpoint();
+        appManager.replaceDraftIfUnchanged(id, capturedDraft, "");
+      })
+      .catch((e) => {
+        if (isCurrentChat()) Alert.alert("Could not send /btw", String(e));
+      })
+      .finally(() => {
+        if (btwFlight.current === flight) {
+          btwFlight.current = null;
+          setBtwBusy(false);
+        }
+      });
+  }
   async function submit() {
     assertEndpoint();
     if (chat?.sessionUnavailable || chat?.localRecovery)
@@ -1683,12 +1911,14 @@ export function ChatScreen() {
     } else if (result?.status === "deferred")
       Alert.alert("Mode change queued", `${mode.label} will apply after the current turn.`);
   }
+  const usageSummary = chat?.usage ? formatUsage(chat.usage) : "";
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior="padding">
       <View
         style={{
           paddingHorizontal: 12,
           paddingVertical: 10,
+          gap: 8,
         }}
       >
         <View style={ui.row}>
@@ -1780,6 +2010,62 @@ export function ChatScreen() {
             </Pressable>
           )}
         </View>
+        {!isProvisionalSessionId(id) && (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Changes"
+              hitSlop={4}
+              onPress={() => {
+                actionHaptic();
+                setChangesOpen(true);
+              }}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                minHeight: 36,
+                paddingHorizontal: 12,
+                borderRadius: 18,
+                backgroundColor: colors.surface,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
+            >
+              <Ionicons name="git-compare-outline" size={15} color={colors.accent} />
+              <Text style={{ color: colors.text, fontSize: 13, fontWeight: "600" }}>Changes</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Context X-Ray"
+              hitSlop={4}
+              onPress={() => {
+                actionHaptic();
+                setContextOpen(true);
+              }}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                minHeight: 36,
+                paddingHorizontal: 12,
+                borderRadius: 18,
+                backgroundColor: colors.surface,
+                borderWidth: 1,
+                borderColor: colors.border,
+                flexShrink: 1,
+              }}
+            >
+              <Ionicons name="pie-chart-outline" size={15} color={colors.lavender} />
+              <Text
+                numberOfLines={1}
+                style={{ color: colors.text, fontSize: 13, fontWeight: "600", flexShrink: 1 }}
+              >
+                {usageSummary ? `Context · ${usageSummary}` : "Context"}
+              </Text>
+            </Pressable>
+          </View>
+        )}
       </View>
       {findOpen && (
         <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 4 }}>
@@ -1932,6 +2218,23 @@ export function ChatScreen() {
             </Text>
           </Card>
         )}
+      {(!!chat?.todos?.length || !!chat?.moaStatus || !!chat?.riskAlerts?.length) && (
+        <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 8 }}>
+          <TodoProgressPill todos={chat?.todos} />
+          <MoaProgressPill moaStatus={chat?.moaStatus} />
+          <RiskAlertBanner
+            riskAlerts={chat?.riskAlerts}
+            onDismiss={(alertId) => appManager.dismissRiskAlert(id, alertId)}
+          />
+        </View>
+      )}
+      <View style={{ paddingHorizontal: 12 }}>
+        <DisplayPeekCard
+          sessionId={id}
+          endpointEpoch={endpointEpoch}
+          active={state.connection === "ready" && !isProvisionalSessionId(id)}
+        />
+      </View>
       <View style={{ flex: 1 }}>
         <FlatList
           key={`${endpointEpoch}:${id}`}
@@ -1965,6 +2268,8 @@ export function ChatScreen() {
           scrollEventThrottle={100}
           ListHeaderComponent={historyHeader}
           ListHeaderComponentStyle={items.length ? timelineHeaderStyle : undefined}
+          ListFooterComponent={timelineFooter}
+          ListFooterComponentStyle={timelineFooter ? timelineFooterStyle : undefined}
           renderItem={renderTimelineItem}
         />
         {!items.length &&
@@ -2019,7 +2324,11 @@ export function ChatScreen() {
           gap: 8,
         }}
       >
-        {(status || chat?.running) && (
+        <BtwReplyDrawer
+          btwReplies={chat?.btwReplies}
+          onDismiss={(replyId) => appManager.dismissBtw(id, replyId)}
+        />
+        {(status || chat?.running || btwBusy) && (
           <View
             accessibilityLiveRegion="polite"
             style={{
@@ -2076,6 +2385,31 @@ export function ChatScreen() {
                   <Text style={{ color: colors.accent, fontWeight: "700" }}>Retry</Text>
                 </Pressable>
               )}
+            {(canSendBtw || btwBusy) && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  btwBusy ? "Asking side question" : "Ask non-blocking side question with /btw"
+                }
+                disabled={btwBusy}
+                onPress={startBtw}
+                style={{
+                  minHeight: 40,
+                  paddingHorizontal: 12,
+                  borderRadius: 16,
+                  backgroundColor: colors.lavenderSurface,
+                  borderColor: colors.lavender,
+                  borderWidth: 1,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: btwBusy ? 0.65 : 1,
+                }}
+              >
+                <Text style={{ color: colors.lavender, fontSize: 13, fontWeight: "700" }}>
+                  {btwBusy ? "Asking /btw…" : "BTW"}
+                </Text>
+              </Pressable>
+            )}
             {chat?.running && (
               <Pressable
                 accessibilityRole="button"
@@ -2097,8 +2431,8 @@ export function ChatScreen() {
           </View>
         )}
 
-        {state.outbox
-          .filter((item) => item.session_id === id && item.error)
+        {sessionOutbox
+          .filter((item) => item.error)
           .map((item) => (
             <Card key={item.submission_id} style={{ borderColor: colors.warning, borderWidth: 1 }}>
               <Text style={{ color: colors.warning }}>Message not sent: {item.error}</Text>
@@ -2136,8 +2470,8 @@ export function ChatScreen() {
               </View>
             </Card>
           ))}
-        {state.queuedEdits
-          .filter((edit) => edit.session_id === id && edit.error)
+        {sessionQueuedEdits
+          .filter((edit) => edit.error)
           .map((edit) => (
             <Card key={edit.submission_id} style={{ borderColor: colors.warning, borderWidth: 1 }}>
               <Text style={{ color: colors.warning }}>Queued edit failed: {edit.error}</Text>
@@ -2423,6 +2757,8 @@ export function ChatScreen() {
         onRefresh={refreshTasks}
         onSelect={selectTask}
         onInterrupt={interruptTask}
+        onSteer={(child, text) => taskStore.steer(origin, id, child, text, endpointEpoch)}
+        onTail={(child) => taskStore.tail(origin, id, child, endpointEpoch)}
       />
       {voice &&
         voice.sessionId === id &&
@@ -2587,6 +2923,18 @@ export function ChatScreen() {
             onClose={() => closeVoice(voice.lease)}
           />
         )}
+      <ChangesSheet
+        visible={changesOpen && !isProvisionalSessionId(id)}
+        sessionId={id}
+        endpointEpoch={endpointEpoch}
+        onClose={() => setChangesOpen(false)}
+      />
+      <ContextXRaySheet
+        visible={contextOpen && !isProvisionalSessionId(id)}
+        sessionId={id}
+        endpointEpoch={endpointEpoch}
+        onClose={() => setContextOpen(false)}
+      />
       <Sheet
         visible={settings}
         title="Chat settings"
@@ -2622,7 +2970,7 @@ export function ChatScreen() {
             <Card key={aliasId}>
               <Text style={ui.text}>Another saved draft for this session</Text>
               <Text selectable style={ui.muted}>
-                {state.drafts[aliasId] ?? ""}
+                {aliasDrafts[aliasId] ?? ""}
               </Text>
               <Button
                 label="Swap with current draft"
@@ -2639,7 +2987,7 @@ export function ChatScreen() {
               <Button
                 label="Copy saved draft"
                 secondary
-                onPress={() => void Clipboard.setStringAsync(state.drafts[aliasId] ?? "")}
+                onPress={() => void Clipboard.setStringAsync(aliasDrafts[aliasId] ?? "")}
               />
             </Card>
           ))}

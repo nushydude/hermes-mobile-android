@@ -180,6 +180,63 @@ describe("task store scope and persistence", () => {
     await expect(taskStore.interrupt(old, "s", "x", epoch)).rejects.toThrow("Conversation changed");
     expect(m.request).toHaveBeenCalledTimes(1);
   });
+  it("steers a subagent with origin, session, and epoch fencing", async () => {
+    m.request.mockResolvedValueOnce({ status: "queued", subagent_id: "c1", text: "Check logs" });
+    await taskStore.steer(m.origin, "s", "c1", "  Check logs  ", m.epoch);
+    expect(m.request).toHaveBeenCalledWith("subagent.steer", {
+      session_id: "s",
+      subagent_id: "c1",
+      text: "Check logs",
+    });
+
+    await expect(taskStore.steer(m.origin, "s", "c1", "   ", m.epoch)).rejects.toThrow(
+      "Steering message cannot be empty",
+    );
+
+    m.request.mockResolvedValueOnce({ status: "rejected", subagent_id: "c1", text: "Too late" });
+    await expect(taskStore.steer(m.origin, "s", "c1", "Too late", m.epoch)).rejects.toThrow(
+      "Subagent rejected steering message",
+    );
+
+    await expect(taskStore.steer("https://other.test", "s", "c1", "Hi", m.epoch)).rejects.toThrow(
+      "Conversation changed",
+    );
+    await expect(taskStore.steer(m.origin, "other", "c1", "Hi", m.epoch)).rejects.toThrow(
+      "Conversation changed",
+    );
+    await expect(taskStore.steer(m.origin, "s", "c1", "Hi", m.epoch - 1)).rejects.toThrow(
+      "Conversation changed",
+    );
+  });
+  it("fetches subagent live tail with origin, session, and epoch fencing", async () => {
+    m.request.mockResolvedValueOnce({
+      subagent_id: "c1",
+      available: true,
+      text: "Running vitest...\n3 passed",
+    });
+    await expect(taskStore.tail(m.origin, "s", "c1", m.epoch)).resolves.toBe(
+      "Running vitest...\n3 passed",
+    );
+    expect(m.request).toHaveBeenCalledWith("subagent.tail", {
+      session_id: "s",
+      subagent_id: "c1",
+    });
+
+    m.request.mockResolvedValueOnce({ subagent_id: "c1", available: false });
+    await expect(taskStore.tail(m.origin, "s", "c1", m.epoch)).resolves.toBe("");
+
+    await expect(taskStore.tail(m.origin, "other", "c1", m.epoch)).rejects.toThrow(
+      "Conversation changed",
+    );
+
+    const gate = deferred();
+    const epoch = m.epoch;
+    m.request.mockReturnValueOnce(gate.promise);
+    const pending = taskStore.tail(m.origin, "s", "c1", epoch);
+    m.session = "other";
+    gate.resolve({ subagent_id: "c1", available: true, text: "stale output" });
+    await expect(pending).rejects.toThrow("Conversation changed");
+  });
 });
 describe("optional cache initialization", () => {
   it.each(["open", "schema", "schema and close"])(

@@ -75,3 +75,71 @@ describe("speak replies preference", () => {
     expect(p.getSpeakReplies()).toBe(false);
   });
 });
+
+describe("background audio preference", () => {
+  beforeEach(() => {
+    storage.value = undefined;
+    vi.resetModules();
+  });
+  it("defaults off, notifies subscribers, and persists across reloads", async () => {
+    let p = await import("./preferences");
+    expect(p.getBackgroundAudio()).toBe(false);
+    expect(p.useBackgroundAudio()).toBe(false);
+    const listener = vi.fn();
+    const unsub = p.subscribeBackgroundAudio(listener);
+    p.setBackgroundAudio(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(p.getBackgroundAudio()).toBe(true);
+    expect(p.useBackgroundAudio()).toBe(true);
+    expect(storage.value).toBe("1");
+    unsub();
+    p.setBackgroundAudio(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(storage.value).toBe("0");
+
+    p.setBackgroundAudio(true);
+    vi.resetModules();
+    p = await import("./preferences");
+    expect(p.getBackgroundAudio()).toBe(true);
+    expect(p.useBackgroundAudio()).toBe(true);
+  });
+  it("treats unexpected stored values as off", async () => {
+    storage.value = "yes";
+    const p = await import("./preferences");
+    expect(p.getBackgroundAudio()).toBe(false);
+  });
+});
+
+describe("place briefing triggers preference", () => {
+  beforeEach(() => {
+    storage.value = undefined;
+    vi.resetModules();
+  });
+  it("defaults off, notifies subscribers, and persists across reloads", async () => {
+    let p = await import("./preferences");
+    expect(p.getPlaceBriefingTriggers()).toBe(false);
+    expect(p.usePlaceBriefingTriggers()).toBe(false);
+    const listener = vi.fn();
+    const unsub = p.subscribePlaceBriefingTriggers(listener);
+    p.setPlaceBriefingTriggers(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(p.getPlaceBriefingTriggers()).toBe(true);
+    expect(p.usePlaceBriefingTriggers()).toBe(true);
+    expect(storage.value).toBe("1");
+    unsub();
+    p.setPlaceBriefingTriggers(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(storage.value).toBe("0");
+
+    p.setPlaceBriefingTriggers(true);
+    vi.resetModules();
+    p = await import("./preferences");
+    expect(p.getPlaceBriefingTriggers()).toBe(true);
+    expect(p.usePlaceBriefingTriggers()).toBe(true);
+  });
+  it("treats unexpected stored values as off", async () => {
+    storage.value = "yes";
+    const p = await import("./preferences");
+    expect(p.getPlaceBriefingTriggers()).toBe(false);
+  });
+});

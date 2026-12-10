@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { eventKey, safeChoices, sessionFromUrl, sessionUrl, validAction } from "./notificationCore";
+import {
+  eventKey,
+  routeFromUrl,
+  safeChoices,
+  sessionFromUrl,
+  sessionUrl,
+  validAction,
+} from "./notificationCore";
 describe("notification safety", () => {
   it("round trips opaque session IDs and rejects unrelated or credential-bearing URLs", () => {
     expect(sessionFromUrl(sessionUrl("a/b ?"))).toBe("a/b ?");
@@ -11,6 +18,27 @@ describe("notification safety", () => {
       "hermesmobile://session/%00",
     ])
       expect(sessionFromUrl(url)).toBeNull();
+  });
+  it("parses session, inbox, and ops deep links while rejecting invalid URLs", () => {
+    expect(routeFromUrl(sessionUrl("sess-1"))).toEqual({ kind: "session", sessionId: "sess-1" });
+    expect(routeFromUrl(sessionUrl("a/b ?"))).toEqual({ kind: "session", sessionId: "a/b ?" });
+    expect(routeFromUrl("hermesmobile://inbox")).toEqual({ kind: "inbox" });
+    expect(routeFromUrl("hermesmobile://inbox/")).toEqual({ kind: "inbox" });
+    expect(routeFromUrl("hermesmobile://ops")).toEqual({ kind: "ops" });
+    expect(routeFromUrl("hermesmobile://ops/")).toEqual({ kind: "ops" });
+    for (const url of [
+      "https://inbox",
+      "hermesmobile://inbox/extra",
+      "hermesmobile://ops?tab=1",
+      "hermesmobile://ops#section",
+      "hermesmobile://user@inbox",
+      "hermesmobile://unknown",
+      "hermesmobile://session/",
+      "hermesmobile://session/a/b",
+      "hermesmobile://session/%00",
+      "not a url",
+    ])
+      expect(routeFromUrl(url)).toBeNull();
   });
   it("keys event replay by endpoint, session, epoch and sequence", () => {
     const event = { session_id: "s", replay_epoch: "e", seq: 3 };

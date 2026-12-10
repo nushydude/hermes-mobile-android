@@ -1,3 +1,37 @@
+export type DeepLinkRoute =
+  { kind: "session"; sessionId: string } | { kind: "inbox" } | { kind: "ops" };
+
+export function routeFromUrl(input: string): DeepLinkRoute | null {
+  try {
+    const url = new URL(input);
+    if (
+      url.protocol !== "hermesmobile:" ||
+      url.username ||
+      url.password ||
+      url.port ||
+      url.search ||
+      url.hash
+    )
+      return null;
+    if (url.hostname === "session") {
+      if (!/^\/[^/]+$/.test(url.pathname)) return null;
+      const id = decodeURIComponent(url.pathname.slice(1));
+      return id && id.length <= 512 && !/[\u0000-\u001f\u007f]/.test(id)
+        ? { kind: "session", sessionId: id }
+        : null;
+    }
+    if (
+      (url.hostname === "inbox" || url.hostname === "ops") &&
+      (url.pathname === "" || url.pathname === "/")
+    ) {
+      return { kind: url.hostname };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function sessionFromUrl(input: string): string | null {
   try {
     const url = new URL(input);

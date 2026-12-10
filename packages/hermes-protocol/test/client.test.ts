@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SessionUnavailableError, type Snapshot } from "../src/index.js";
 import { FakeServer, make, sleep, snapshot, until, type Frame } from "./fake-gateway.js";
 
@@ -144,6 +144,62 @@ describe("canonical client transport", () => {
     await expect(client.connect()).rejects.toThrow("timed out");
     expect(signal?.aborted).toBe(true);
     expect(server.sockets).toHaveLength(0);
+    client.close();
+  });
+
+  it("probes a ready socket on reconnectNow({ probeIfReady: true }) and reconnects on timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = new FakeServer();
+      server.respondPings = false;
+      const client = make(server, {
+        requestTimeoutMs: 30_000,
+        connectTimeoutMs: 10_000,
+        backoff: () => 60_000,
+      });
+      await client.connect();
+      const firstSocket = server.socket;
+      const probing = client.reconnectNow({ probeIfReady: true });
+      expect(server.calls.filter((c) => c.method === "gateway.ping")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(server.sockets).toHaveLength(1);
+      expect(firstSocket.readyState).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await probing;
+      expect(firstSocket.readyState).toBe(3);
+      expect(server.sockets).toHaveLength(2);
+      expect(server.socket).not.toBe(firstSocket);
+      expect(server.tickets).toBe(2);
+      expect(client.connectionState).toBe("ready");
+      client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resolves reconnectNow({ probeIfReady: true }) without reconnecting when ping succeeds and deduplicates concurrent probes", async () => {
+    const server = new FakeServer();
+    let pendingPing: Frame | undefined;
+    server.custom = (_socket, frame) => {
+      if (frame.method === "gateway.ping") {
+        pendingPing = frame;
+        return true;
+      }
+      return false;
+    };
+    const client = make(server);
+    await client.connect();
+    const firstSocket = server.socket;
+    const first = client.reconnectNow({ probeIfReady: true });
+    const second = client.reconnectNow({ probeIfReady: true });
+    await until(() => !!pendingPing);
+    expect(server.calls.filter((c) => c.method === "gateway.ping")).toHaveLength(1);
+    server.socket.frame({ jsonrpc: "2.0", id: pendingPing!.id, result: {} });
+    await Promise.all([first, second]);
+    expect(server.sockets).toHaveLength(1);
+    expect(server.socket).toBe(firstSocket);
+    expect(server.tickets).toBe(1);
+    expect(client.connectionState).toBe("ready");
     client.close();
   });
 });
@@ -938,6 +994,49 @@ describe("sessions and durable events", () => {
     client.close();
   });
 
+  it("recovers multiple subscribed sessions concurrently on reconnect", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    await client.openSession("s1");
+    await client.openSession("s2");
+    let pendingReplay1: Frame | undefined;
+    server.custom = (_socket, frame) => {
+      if (
+        server.tickets === 2 &&
+        frame.method === "session.events.since" &&
+        frame.params.session_id === "s1"
+      ) {
+        pendingReplay1 = frame;
+        return true;
+      }
+      return false;
+    };
+    server.socket.close();
+    await until(
+      () =>
+        !!pendingReplay1 &&
+        server.calls.filter((c) => c.method === "session.resume" && c.params.session_id === "s2")
+          .length === 2,
+    );
+    expect(client.connectionState).toBe("reconnecting");
+    server.socket.frame({
+      jsonrpc: "2.0",
+      id: pendingReplay1!.id,
+      result: {
+        events: [],
+        snapshot_required: false,
+        truncated: false,
+        replay_epoch: "epoch",
+        last_sequence: 0,
+      },
+    });
+    await until(() => client.connectionState === "ready");
+    expect(client.getSession("s1")?.session_id).toBe("s1");
+    expect(client.getSession("s2")?.session_id).toBe("s2");
+    client.close();
+  });
+
   it("rebuilds on snapshot_required and replay_gap", async () => {
     const server = new FakeServer();
     const reasons: string[] = [];
@@ -1180,6 +1279,53 @@ describe("server requests", () => {
     expect(server.socket.sent.find((f) => f.id === "r3" && f.error)?.error.code).toBe(-32601);
     expect(cancelSignal?.aborted).toBe(true);
     expect(server.socket.sent.some((f) => f.id === "r4" && (f.error || f.result))).toBe(false);
+    client.close();
+  });
+
+  it("routes vault.code to requestSecret while still declining desktop vault bridges with 4404", async () => {
+    const server = new FakeServer();
+    const seen: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const client = make(server, {
+      requestSecret: async (method, params) => {
+        seen.push({ method, params });
+        return "654321";
+      },
+    });
+    await client.connect();
+    server.socket.frame({
+      jsonrpc: "2.0",
+      id: "v1",
+      method: "vault.code",
+      params: { site: "github.com", hint: "6-digit TOTP" },
+    });
+    server.socket.frame({
+      jsonrpc: "2.0",
+      id: "v2",
+      method: "vault.preview.fill",
+      params: { site: "github.com" },
+    });
+    server.socket.frame({
+      jsonrpc: "2.0",
+      id: "v3",
+      method: "vault.save_login",
+      params: {},
+    });
+    server.socket.frame({
+      jsonrpc: "2.0",
+      id: "v4",
+      method: "vault.unlock_prompt",
+      params: {},
+    });
+    await until(() => server.socket.sent.some((frame) => frame.id === "v1" && frame.result));
+    expect(seen).toEqual([
+      { method: "vault.code", params: { site: "github.com", hint: "6-digit TOTP" } },
+    ]);
+    expect(server.socket.sent.find((f) => f.id === "v1" && f.result)?.result).toEqual({
+      value: "654321",
+    });
+    expect(server.socket.sent.find((f) => f.id === "v2" && f.error)?.error.code).toBe(4404);
+    expect(server.socket.sent.find((f) => f.id === "v3" && f.error)?.error.code).toBe(4404);
+    expect(server.socket.sent.find((f) => f.id === "v4" && f.error)?.error.code).toBe(4404);
     client.close();
   });
 });

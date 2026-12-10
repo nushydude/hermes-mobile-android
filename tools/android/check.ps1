@@ -41,6 +41,7 @@ try {
     $gradleArgs = @(
         ':hermes-connectivity:compileDebugKotlin',
         ':hermes-sharing:testDebugUnitTest',
+        ':hermes-mission-control:testDebugUnitTest',
         ':hermes-place-visits:testDebugUnitTest',
         ':hermes-place-visits:compileDebugAndroidTestKotlin',
         '--console=plain',

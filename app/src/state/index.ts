@@ -361,7 +361,7 @@ export class AppManager {
         void this.checkpointWarning("cache", this.persist(), "Could not save local cache.").catch(
           () => {},
         );
-      }, 500);
+      }, 2000);
   }
   initialize = (): Promise<void> => {
     if (this.initPromise) return this.initPromise;
@@ -495,7 +495,7 @@ export class AppManager {
     const appListener = NativeAppState.addEventListener("change", (state) => {
       if (state !== "active") return;
       refreshVpn();
-      void this.client?.reconnectNow().catch(() => {});
+      void this.client?.reconnectNow({ probeIfReady: true }).catch(() => {});
     });
     if (appListener?.remove) this.cleanup.push(() => appListener.remove());
     const unsubscribe = NetInfo.addEventListener((state) => {
@@ -587,6 +587,7 @@ export class AppManager {
           cursor: undefined,
           usage: null,
           partialUnavailable: false,
+          moaStatus: null,
         };
       } else delete chats[id];
       // In-flight pagination/completion refreshes must not refill an evicted chat.
@@ -1129,7 +1130,11 @@ export class AppManager {
           throw error;
         }
       },
-      requestSecret: (method, params, signal) =>
+      requestSecret: (
+        method: "sudo" | "secret" | "vault.code",
+        params: Record<string, unknown>,
+        signal: AbortSignal,
+      ) =>
         new Promise((resolve, reject) => {
           if (this.client !== client || !active || signal.aborted) {
             reject(new Error("Request cancelled"));
@@ -2305,6 +2310,7 @@ export class AppManager {
         pending: [],
         liveText: "",
         blocks: [],
+        moaStatus: null,
         localMessages: chat.localMessages.map((x) =>
           this.state.outbox.some((item) => item.submission_id === x.submission_id)
             ? { ...x, status: "failed" as const }
@@ -2897,6 +2903,64 @@ export class AppManager {
   };
   command = (sessionId: string, name: string, arg = "") =>
     this.request("command.dispatch", { session_id: sessionId, name, arg });
+  sendBtw = async (sessionId: string, text: string): Promise<void> => {
+    if (!text.trim()) return;
+    const epoch = this.endpointEpoch;
+    const resolved = isProvisionalSessionId(sessionId)
+      ? await this.resolvePendingCreate(sessionId)
+      : sessionId;
+    this.assertEndpointEpoch(epoch);
+    const canonical = this.client?.getSession(resolved)?.session_id ?? resolved;
+    await this.request("prompt.btw", { session_id: canonical, text });
+    this.assertEndpointEpoch(epoch);
+  };
+  attachDocument = async (
+    sessionId: string,
+    path: string,
+    kind: "pdf" | "file",
+  ): Promise<unknown> => {
+    const trimmedPath = path.trim();
+    if (!trimmedPath) throw new Error("Attachment path is required");
+    const epoch = this.endpointEpoch;
+    const resolved = isProvisionalSessionId(sessionId)
+      ? await this.resolvePendingCreate(sessionId)
+      : sessionId;
+    this.assertEndpointEpoch(epoch);
+    const canonical = this.client?.getSession(resolved)?.session_id ?? resolved;
+    const method = kind === "pdf" ? "pdf.attach" : "file.attach";
+    const result = await this.request<unknown>(method, {
+      session_id: canonical,
+      path: trimmedPath,
+    });
+    this.assertEndpointEpoch(epoch);
+    return result;
+  };
+  dismissBtw = (sessionId: string, id: string): void => {
+    const chat = this.state.chats[sessionId];
+    if (!chat?.btwReplies?.length) return;
+    const btwReplies = chat.btwReplies.filter((entry) => entry.id !== id);
+    if (btwReplies.length === chat.btwReplies.length) return;
+    this.update({
+      chats: {
+        ...this.state.chats,
+        [sessionId]: { ...chat, btwReplies },
+      },
+    });
+    this.scheduleCache();
+  };
+  dismissRiskAlert = (sessionId: string, id: string): void => {
+    const chat = this.state.chats[sessionId];
+    if (!chat?.riskAlerts?.length) return;
+    const riskAlerts = chat.riskAlerts.filter((entry) => entry.id !== id);
+    if (riskAlerts.length === chat.riskAlerts.length) return;
+    this.update({
+      chats: {
+        ...this.state.chats,
+        [sessionId]: { ...chat, riskAlerts },
+      },
+    });
+    this.scheduleCache();
+  };
   loadEarlier = async (sessionId: string) => {
     const chat = this.state.chats[sessionId];
     if (chat?.localRecovery)

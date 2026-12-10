@@ -31,12 +31,34 @@ function preview(value: unknown): string {
   }
   return compact(words.join(""), 600);
 }
-/** Only final reply text and clarification questions become previews; never reasoning or commands. */
+export function subagentTaskNotification(payload: Record<string, unknown>, sessionTitle: unknown) {
+  const session = typeof sessionTitle === "string" ? compact(sessionTitle.slice(0, 1000), 80) : "";
+  const rawStatus = payload.status;
+  const failed = rawStatus === "failed" || rawStatus === "error" || rawStatus === "timeout";
+  const stopped = rawStatus === "interrupted";
+  const status = failed ? "Task failed" : stopped ? "Task stopped" : "Task finished";
+  const goal = typeof payload.goal === "string" ? compact(payload.goal.slice(0, 1000), 80) : "";
+  const summary = preview(payload.summary);
+  let detail: string;
+  if (goal && summary) detail = `${goal} — ${summary}`;
+  else if (goal) detail = goal;
+  else if (summary) detail = summary;
+  else if (failed) detail = "A background task failed. Open the conversation for details.";
+  else if (stopped) detail = "A background task was stopped. Open the conversation to review.";
+  else detail = "Open the conversation to see the task result.";
+  return {
+    title: `${session || "Your chat"} · ${status}`,
+    body: compact(detail, 180),
+    expanded: compact(detail, 600),
+  };
+}
+/** Only final reply text, clarification questions, and bounded task summaries become previews; never reasoning, commands, or raw risky outputs. */
 export function notificationText(
   type: string,
   payload: Record<string, unknown>,
   sessionTitle: unknown,
 ) {
+  if (type === "subagent.complete") return subagentTaskNotification(payload, sessionTitle);
   const session = typeof sessionTitle === "string" ? compact(sessionTitle.slice(0, 1000), 80) : "";
   let status: string, detail: string;
   if (type === "approval.request") {
@@ -46,6 +68,30 @@ export function notificationText(
     status = "Your answer is needed";
     detail =
       preview(payload.question) || "Hermes has a question for you. Open this chat to answer.";
+  } else if (type === "tool.output_risk") {
+    status = "Security warning";
+    const rawTool =
+      typeof payload.tool_name === "string"
+        ? payload.tool_name
+        : typeof payload.tool === "string"
+          ? payload.tool
+          : typeof payload.name === "string"
+            ? payload.name
+            : "";
+    const tool = rawTool ? compact(rawTool.slice(0, 200), 40) : "";
+    const rawLevel =
+      typeof payload.risk_level === "string"
+        ? payload.risk_level
+        : typeof payload.level === "string"
+          ? payload.level
+          : typeof payload.severity === "string"
+            ? payload.severity
+            : "";
+    const level = rawLevel ? compact(rawLevel.slice(0, 100), 24) : "";
+    if (tool && level) detail = `${tool} flagged ${level} risk output. Open this chat to review.`;
+    else if (tool) detail = `${tool} flagged risky output. Open this chat to review.`;
+    else if (level) detail = `Tool flagged ${level} risk output. Open this chat to review.`;
+    else detail = "A tool flagged risky output. Open this chat to review.";
   } else if (payload.status === "interrupted") {
     status = "Task stopped";
     detail = "This turn was stopped. Open the chat to continue.";

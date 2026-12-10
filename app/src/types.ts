@@ -48,6 +48,23 @@ export interface ChatState {
   createError?: string | null;
   /** Options chosen when starting an optimistic new chat. */
   createOptions?: { cwd?: string; model?: string; provider?: string };
+  todos?: Array<{ id?: string; content: string; status: string }>;
+  riskAlerts?: Array<{
+    id: string;
+    toolId: string;
+    name: string;
+    risk: string;
+    findings: string[];
+    redacted: boolean;
+  }>;
+  reviewSummaries?: Array<{ id: string; text: string }>;
+  btwReplies?: Array<{ id: string; text: string; ok: boolean; kind: "btw" | "background" }>;
+  moaStatus?: {
+    phase?: string;
+    completed?: number;
+    total?: number;
+    aggregating?: boolean;
+  } | null;
 }
 export interface QueuedEdit {
   session_id: string;
@@ -72,5 +89,8 @@ export interface AppState {
   drafts: Record<string, string>;
   outbox: Array<PendingSubmission & { enqueue_order: number; error?: string }>;
   queuedEdits: QueuedEdit[];
-  secureRequest: { method: "sudo" | "secret"; params: Record<string, unknown> } | null;
+  secureRequest: {
+    method: "sudo" | "secret" | "vault.code";
+    params: Record<string, unknown>;
+  } | null;
 }

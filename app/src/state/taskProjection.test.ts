@@ -68,4 +68,71 @@ describe("observed child task projection", () => {
     expect(projected).toHaveLength(MAX_TASKS_PER_SESSION);
     expect(projected[0].id).toBe("5");
   });
+  it("projects spawn_requested, tool, and thinking events while preserving terminal immutability", () => {
+    const spawned = projectTaskEvent([], "subagent.spawn_requested", {
+      subagent_id: "child",
+      goal: "Audit tests",
+    });
+    expect(spawned[0]).toMatchObject({
+      id: "child",
+      goal: "Audit tests",
+      status: "running",
+    });
+
+    const withTool = projectTaskEvent(spawned, "subagent.tool", {
+      subagent_id: "child",
+      tool_name: "terminal",
+      tool_preview: "npm test",
+    });
+    expect(withTool[0]).toMatchObject({
+      status: "running",
+      lastTool: "terminal: npm test",
+    });
+
+    const withThinking = projectTaskEvent(withTool, "subagent.thinking", {
+      subagent_id: "child",
+      text: "Checking edge cases",
+    });
+    expect(withThinking[0]).toMatchObject({
+      status: "running",
+      lastTool: "terminal: npm test",
+      lastThinking: "Checking edge cases",
+    });
+
+    const done = projectTaskEvent(withThinking, "subagent.complete", {
+      subagent_id: "child",
+      status: "completed",
+      summary: "All green",
+    });
+    expect(done[0]).toMatchObject({
+      status: "complete",
+      summary: "All green",
+      lastTool: "terminal: npm test",
+      lastThinking: "Checking edge cases",
+    });
+
+    const afterLateTool = projectTaskEvent(done, "subagent.tool", {
+      subagent_id: "child",
+      tool_name: "late_tool",
+    });
+    expect(afterLateTool[0]).toMatchObject({
+      status: "complete",
+      lastTool: "terminal: npm test",
+    });
+
+    const afterLateThinking = projectTaskEvent(done, "subagent.thinking", {
+      subagent_id: "child",
+      text: "Late thought",
+    });
+    expect(afterLateThinking[0]).toMatchObject({
+      status: "complete",
+      lastThinking: "Checking edge cases",
+    });
+
+    const afterLateSpawn = projectTaskEvent(done, "subagent.spawn_requested", {
+      subagent_id: "child",
+      goal: "Audit tests",
+    });
+    expect(afterLateSpawn[0].status).toBe("complete");
+  });
 });

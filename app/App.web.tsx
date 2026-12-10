@@ -5,7 +5,7 @@ import { useAppStore } from "./src/state";
 import { colors } from "./src/theme";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { useState } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 
 export default function App() {
   const active = useAppStore((state) => state.activeSessionId);
@@ -26,10 +26,17 @@ export default function App() {
             onBack={() => setPlaces(false)}
             onSetup={explainSetup}
           />
-        ) : active ? (
-          <ChatScreen />
         ) : (
-          <HomeScreen onSetup={explainSetup} />
+          <>
+            <View
+              importantForAccessibility={active ? "no-hide-descendants" : "auto"}
+              aria-hidden={!!active}
+              style={{ flex: 1, display: active ? "none" : "flex" }}
+            >
+              <HomeScreen onSetup={explainSetup} />
+            </View>
+            {active ? <ChatScreen /> : null}
+          </>
         )}
       </SafeAreaView>
     </SafeAreaProvider>

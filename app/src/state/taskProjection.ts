@@ -7,6 +7,8 @@ export interface TaskProjection {
   status: TaskStatus;
   childSessionId: string | null;
   summary: string | null;
+  lastTool?: string | null;
+  lastThinking?: string | null;
 }
 export const MAX_TASKS_PER_SESSION = 100;
 
@@ -34,21 +36,43 @@ function statusOf(value: unknown): TaskStatus {
       return "unknown";
   }
 }
+function formatTool(row: Row): string | null {
+  const name = string(row.tool_name) ?? string(row.tool);
+  const preview = string(row.tool_preview);
+  if (name && preview) {
+    return (preview.startsWith(name) ? preview : `${name}: ${preview}`).slice(0, 2000);
+  }
+  return preview ?? name;
+}
 function update(
   previous: TaskProjection | undefined,
   row: Row,
   status: TaskStatus,
+  eventType?: string,
 ): TaskProjection | null {
   const id = handle(row.subagent_id);
   if (!id) return null;
-  if (previous && terminal(previous.status)) status = previous.status;
+  const isTerminal = previous ? terminal(previous.status) : false;
+  if (isTerminal && previous) status = previous.status;
   if (previous?.status === "cancel_requested" && status === "running") status = "cancel_requested";
+  const lastTool = isTerminal
+    ? previous?.lastTool
+    : eventType === "subagent.tool"
+      ? (formatTool(row) ?? previous?.lastTool)
+      : previous?.lastTool;
+  const lastThinking = isTerminal
+    ? previous?.lastThinking
+    : eventType === "subagent.thinking"
+      ? (string(row.text) ?? string(row.thinking) ?? string(row.summary) ?? previous?.lastThinking)
+      : previous?.lastThinking;
   return {
     id,
     goal: string(row.goal) ?? previous?.goal ?? "Background task",
     status,
     childSessionId: string(row.child_session_id) ?? previous?.childSessionId ?? null,
     summary: string(row.summary) ?? previous?.summary ?? null,
+    ...(lastTool !== undefined ? { lastTool } : {}),
+    ...(lastThinking !== undefined ? { lastThinking } : {}),
   };
 }
 function bounded(tasks: TaskProjection[]) {
@@ -88,7 +112,14 @@ export function projectTaskEvent(
   payload: unknown,
 ): TaskProjection[] {
   if (
-    !["subagent.start", "subagent.progress", "subagent.complete"].includes(type) ||
+    ![
+      "subagent.start",
+      "subagent.spawn_requested",
+      "subagent.progress",
+      "subagent.tool",
+      "subagent.thinking",
+      "subagent.complete",
+    ].includes(type) ||
     !payload ||
     typeof payload !== "object" ||
     Array.isArray(payload)
@@ -99,7 +130,7 @@ export function projectTaskEvent(
   if (!id) return previous;
   const index = previous.findIndex((task) => task.id === id);
   const status = type === "subagent.complete" ? statusOf(row.status) : "running";
-  const item = update(index < 0 ? undefined : previous[index], row, status);
+  const item = update(index < 0 ? undefined : previous[index], row, status, type);
   if (!item) return previous;
   const next = previous.slice();
   if (index < 0) next.push(item);

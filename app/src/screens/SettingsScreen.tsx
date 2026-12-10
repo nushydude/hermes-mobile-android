@@ -38,10 +38,12 @@ import {
   subscribeMonitorStatus,
 } from "../notifications";
 import {
+  setBackgroundAudio,
   setCollectTimings,
   setMonitorMode,
   setShowActivity,
   setSpeakReplies,
+  useBackgroundAudio,
   useMonitorMode,
   useShowActivity,
   useSpeakReplies,
@@ -232,6 +234,7 @@ function PreferenceSwitch({
 function ChatPreferences() {
   const showActivity = useShowActivity();
   const speakReplies = useSpeakReplies();
+  const backgroundAudio = useBackgroundAudio();
   return (
     <>
       <SettingsCard
@@ -265,6 +268,18 @@ function ChatPreferences() {
           onChange={(value) => {
             try {
               setSpeakReplies(value);
+            } catch (e) {
+              Alert.alert("Could not save setting", String(e));
+            }
+          }}
+        />
+        <PreferenceSwitch
+          label="Keep reading when screen locks"
+          description="Continue spoken reply playback if you lock the screen or switch apps."
+          value={backgroundAudio}
+          onChange={(value) => {
+            try {
+              setBackgroundAudio(value);
             } catch (e) {
               Alert.alert("Could not save setting", String(e));
             }

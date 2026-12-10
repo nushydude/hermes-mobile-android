@@ -1,6 +1,6 @@
 import type { TaskProjection } from "./taskProjection";
 const empty: TaskProjection[] = [];
-const unavailable = async (..._args: unknown[]) => {
+const unavailable = async (..._args: unknown[]): Promise<never> => {
   throw new Error("Unavailable in the browser preview");
 };
 export const taskStore = {
@@ -9,4 +9,6 @@ export const taskStore = {
   get: (_origin: string, _id: string) => empty,
   refresh: unavailable,
   interrupt: unavailable,
+  steer: unavailable,
+  tail: unavailable,
 };

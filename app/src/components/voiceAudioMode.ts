@@ -1,7 +1,7 @@
-/** Foreground file-based voice uses the same interruption mode for capture and playback. */
-export const voiceAudioMode = (allowsRecording: boolean) => ({
+/** File-based voice uses the same interruption mode for capture and playback. */
+export const voiceAudioMode = (allowsRecording: boolean, shouldPlayInBackground = false) => ({
   allowsRecording,
-  shouldPlayInBackground: false,
+  shouldPlayInBackground,
   interruptionMode: "doNotMix" as const,
 });
 
@@ -12,12 +12,13 @@ export function queueVoiceAudioMode(
   setMode: (mode: ReturnType<typeof voiceAudioMode>) => Promise<void>,
   recording: boolean,
   valid: () => boolean,
+  shouldPlayInBackground = false,
 ): Promise<void> {
   const work = modeQueue
     .catch(() => {})
     .then(async () => {
       if (!valid()) throw new Error("Cancelled");
-      await setMode(voiceAudioMode(recording));
+      await setMode(voiceAudioMode(recording, shouldPlayInBackground));
       if (!valid()) throw new Error("Cancelled");
     });
   modeQueue = work.catch(() => {});
