@@ -1,7 +1,7 @@
 # ADR 0005: Local alerts plus best-effort PC notifications
 
 - **Status:** Accepted
-- **Decision date:** 16 November 2026; refined 17 November 2026
+- **Decision date:** 16 November 2026; refined 17 November 2026 and 10 December 2026
 - **Recorded:** 17 November 2026
 - **Decision makers:** Owner and implementer
 
@@ -40,6 +40,17 @@ to those settings; the ntfy alert remains generic.
 
 The local path also reports explicitly observed child-task completions with generic copy. The
 observed task scope is recorded in [ADR 0012](0012-shared-conversation-controls-and-observed-tasks.md).
+
+## Refinement (10 December 2026)
+
+Hermes Mobile now embeds a lightweight tailnet-only (`*.ts.net`) ntfy WebSocket subscriber directly
+in the app (`app/src/ntfyCore.ts`, `app/src/ntfyClient.ts`, and **Settings → Connection → PC alerts
+(ntfy)**), removing the need to install a separate ntfy Android app while preserving the
+zero-external-account, tailnet-only model. Subscription URLs are stored in `expo-secure-store`,
+replays are deduplicated against seen IDs, open foreground sessions, and recently delivered live
+gateway alerts, and `message_clear` frames cancel pending alerts by `sequence_id`. Background
+delivery relies on Hermes Mobile's `Connection monitor` foreground service set to **Always**; the
+separate ntfy Android app remains optional.
 
 ## Evidence
 

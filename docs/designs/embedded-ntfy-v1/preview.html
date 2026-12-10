@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Embedded ntfy — Settings → Connection Preview (v2)</title>
+  <style>
+    :root {
+      --bg: #141B1F;
+      --surface: #202B30;
+      --raised: #2B383E;
+      --border: #3B4C53;
+      --text: #F3F4EC;
+      --muted: #ACBCC1;
+      --accent: #B7E8CB;
+      --accent-surface: #263E36;
+      --ink: #1A3729;
+      --peach: #F6C9AF;
+      --peach-surface: #49352F;
+      --lavender: #D8CEFF;
+      --lavender-surface: #38324D;
+      --warning: #F2CA85;
+      --warning-surface: #3B3123;
+      --danger: #FFAAA2;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0B1012;
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .sheet-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      border-bottom: 1px solid #243137;
+      padding-bottom: 12px;
+    }
+    .sheet-title { font-size: 18px; font-weight: 700; color: var(--text); }
+    .sheet-sub { font-size: 12px; color: var(--muted); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, 390px);
+      gap: 24px;
+      align-items: start;
+    }
+    .frame-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .frame-label {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+    .phone {
+      width: 390px;
+      background: var(--bg);
+      border: 1px solid #2A3940;
+      border-radius: 28px;
+      overflow: hidden;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+    }
+    .header {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .back {
+      width: 48px;
+      height: 48px;
+      border-radius: 15px;
+      background: var(--lavender-surface);
+      color: var(--lavender);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      font-weight: 700;
+    }
+    .title {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.6px;
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+    .tab {
+      min-height: 58px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .tab.active {
+      background: var(--accent-surface);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .content {
+      padding: 18px 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card.new-highlight {
+      box-shadow: 0 0 0 1px rgba(183, 232, 203, 0.35);
+    }
+    .card-heading {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+    .icon-tile {
+      width: 38px;
+      height: 38px;
+      border-radius: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      flex-shrink: 0;
+    }
+    .card-title {
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .desc {
+      font-size: 14px;
+      line-height: 20px;
+      color: var(--muted);
+    }
+    .desc.connected { color: var(--accent); font-weight: 600; }
+    .desc.warning { color: var(--warning); font-weight: 600; }
+    .desc.error { color: var(--danger); }
+    .callout {
+      background: var(--warning-surface);
+      border: 1px solid rgba(242, 202, 133, 0.45);
+      border-radius: 14px;
+      padding: 11px 13px;
+      font-size: 13px;
+      line-height: 19px;
+      color: var(--warning);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .btn {
+      min-height: 48px;
+      border-radius: 16px;
+      padding: 11px 16px;
+      font-size: 14px;
+      font-weight: 700;
+      text-align: center;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .btn.primary {
+      background: var(--accent);
+      color: var(--ink);
+    }
+    .btn.secondary {
+      background: var(--raised);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .input {
+      background: var(--raised);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-size: 16px;
+      color: var(--text);
+      letter-spacing: 2px;
+    }
+    .modes {
+      display: flex;
+      gap: 6px;
+    }
+    .mode {
+      flex: 1;
+      min-height: 48px;
+      border-radius: 13px;
+      background: var(--raised);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .mode.selected {
+      background: var(--accent);
+      color: var(--ink);
+    }
+  </style>
+</head>
+<body>
+  <div class="sheet-header">
+    <div>
+      <div class="sheet-title">Proposed Design (v2) — Settings → Connection: Embedded PC Alerts (ntfy)</div>
+      <div class="sheet-sub">Synthetic preview using app/src/theme.ts, UI.tsx &amp; SettingsScreen.tsx primitives (390dp width). Proposed design — not a working build.</div>
+    </div>
+    <div class="sheet-sub">Rev: embedded-ntfy-v2</div>
+  </div>
+
+  <div class="grid">
+    <!-- State 1: Unconfigured Idle -->
+    <div class="frame-wrap">
+      <div class="frame-label">1. Unconfigured — Idle</div>
+      <div class="phone">
+        <div class="header">
+          <div class="title-row">
+            <div class="back">←</div>
+            <div class="title">Settings</div>
+          </div>
+          <div class="tabs">
+            <div class="tab">Chats</div>
+            <div class="tab active">Connection</div>
+            <div class="tab">Place visits</div>
+            <div class="tab">About</div>
+          </div>
+        </div>
+        <div class="content">
+          <div class="card new-highlight">
+            <div class="card-heading">
+              <div class="icon-tile" style="background:var(--accent-surface);color:var(--accent)">⚡</div>
+              <div class="card-title">PC alerts (ntfy)</div>
+            </div>
+            <div class="desc">Not set up</div>
+            <div class="desc">Receive alerts from your PC Hermes hook directly in Hermes Mobile over Tailscale — no separate ntfy app needed.</div>
+            <div class="btn primary">Scan QR code</div>
+            <div class="btn secondary">Enter subscription URL</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- State 2: Manual URL Entry (secureTextEntry + stacked Save/Cancel) -->
+    <div class="frame-wrap">
+      <div class="frame-label">2. Manual URL Entry (secureTextEntry)</div>
+      <div class="phone">
+        <div class="header">
+          <div class="title-row">
+            <div class="back">←</div>
+            <div class="title">Settings</div>
+          </div>
+          <div class="tabs">
+            <div class="tab">Chats</div>
+            <div class="tab active">Connection</div>
+            <div class="tab">Place visits</div>
+            <div class="tab">About</div>
+          </div>
+        </div>
+        <div class="content">
+          <div class="card new-highlight">
+            <div class="card-heading">
+              <div class="icon-tile" style="background:var(--accent-surface);color:var(--accent)">⚡</div>
+              <div class="card-title">PC alerts (ntfy)</div>
+            </div>
+            <div class="desc">Paste the private ntfy:// or https:// Tailscale subscription URL from your PC.</div>
+            <div class="input">••••••••••••••••••••••••••</div>
+            <div class="desc error">URL must be a private *.ts.net ntfy topic.</div>
+            <div class="btn primary">Save</div>
+            <div class="btn secondary">Cancel</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- State 3: Connected -->
+    <div class="frame-wrap">
+      <div class="frame-label">3. Connected (Active over Tailscale)</div>
+      <div class="phone">
+        <div class="header">
+          <div class="title-row">
+            <div class="back">←</div>
+            <div class="title">Settings</div>
+          </div>
+          <div class="tabs">
+            <div class="tab">Chats</div>
+            <div class="tab active">Connection</div>
+            <div class="tab">Place visits</div>
+            <div class="tab">About</div>
+          </div>
+        </div>
+        <div class="content">
+          <div class="card">
+            <div class="card-heading">
+              <div class="icon-tile" style="background:var(--lavender-surface);color:var(--lavender)">◎</div>
+              <div class="card-title">Background monitor</div>
+            </div>
+            <div class="desc">Monitor running</div>
+            <div class="modes">
+              <div class="mode">Off</div>
+              <div class="mode">While running</div>
+              <div class="mode selected">Always</div>
+            </div>
+          </div>
+
+          <div class="card new-highlight">
+            <div class="card-heading">
+              <div class="icon-tile" style="background:var(--accent-surface);color:var(--accent)">⚡</div>
+              <div class="card-title">PC alerts (ntfy)</div>
+            </div>
+            <div class="desc connected">Connected · desktop.tailnet.ts.net:9121</div>
+            <div class="desc">Topic stored securely on this device. Duplicate alerts for open chats are suppressed automatically.</div>
+            <div class="btn secondary">Replace subscription</div>
+            <div class="btn secondary">Disconnect</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- State 4: Monitor != Always + Reconnecting (with Replace kept) -->
+    <div class="frame-wrap">
+      <div class="frame-label">4. Monitor Not Always + Reconnecting</div>
+      <div class="phone">
+        <div class="header">
+          <div class="title-row">
+            <div class="back">←</div>
+            <div class="title">Settings</div>
+          </div>
+          <div class="tabs">
+            <div class="tab">Chats</div>
+            <div class="tab active">Connection</div>
+            <div class="tab">Place visits</div>
+            <div class="tab">About</div>
+          </div>
+        </div>
+        <div class="content">
+          <div class="card">
+            <div class="card-heading">
+              <div class="icon-tile" style="background:var(--lavender-surface);color:var(--lavender)">◎</div>
+              <div class="card-title">Background monitor</div>
+            </div>
+            <div class="desc">Waiting for a turn or request</div>
+            <div class="modes">
+              <div class="mode">Off</div>
+              <div class="mode selected">While running</div>
+              <div class="mode">Always</div>
+            </div>
+          </div>
+
+          <div class="card new-highlight">
+            <div class="card-heading">
+              <div class="icon-tile" style="background:var(--accent-surface);color:var(--accent)">⚡</div>
+              <div class="card-title">PC alerts (ntfy)</div>
+            </div>
+            <div class="desc warning">Reconnecting · desktop.tailnet.ts.net:9121</div>
+            <div class="desc">Check that Tailscale is connected and your PC ntfy server is running.</div>
+            <div class="callout">
+              <div>Background monitor only runs during active replies. Set it to <strong>Always</strong> to receive PC alerts while Hermes Mobile is in the background.</div>
+              <div class="btn primary">Turn on Always</div>
+            </div>
+            <div class="btn secondary">Retry now</div>
+            <div class="btn secondary">Replace subscription</div>
+            <div class="btn secondary">Disconnect</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
