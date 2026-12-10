@@ -36,6 +36,11 @@ const m = vi.hoisted(() => ({
   openFail: false,
   failDisplay: false,
   queries: [] as string[],
+  ntfyHandlers: {} as {
+    onMessage?: (frame: any) => void | Promise<void>;
+    onClear?: (sequenceId: string) => void | Promise<void>;
+  },
+  ntfyActiveCalls: [] as boolean[],
 }));
 vi.mock("@notifee/react-native", () => ({
   default: {
@@ -119,6 +124,15 @@ vi.mock("./preferences", () => ({
   getMonitorMode: () => m.mode,
   subscribeMonitorMode: () => () => {},
 }));
+vi.mock("./ntfyClient", () => ({
+  initializeNtfy: vi.fn(async () => {}),
+  setNtfyActive: vi.fn((active: boolean) => {
+    m.ntfyActiveCalls.push(active);
+  }),
+  setNtfyHandlers: vi.fn((handlers: any) => {
+    m.ntfyHandlers = handlers;
+  }),
+}));
 import { AppState } from "react-native";
 import {
   getMonitorStatus,
@@ -151,6 +165,7 @@ beforeEach(() => {
   m.state.sessions = [];
   m.state.chats = {};
   m.state.connection = "ready";
+  m.ntfyActiveCalls = [];
 });
 describe("native notification adapter", () => {
   it("persists a child terminal identity across replays and ignores unconfirmed outcomes", async () => {
@@ -461,6 +476,108 @@ describe("native notification adapter", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(m.display).toHaveBeenCalledWith(expect.objectContaining({ id: "hermes-monitor" }));
     vi.useRealTimers();
+    cleanup();
+  });
+
+  it("displays embedded ntfy messages, deduplicates seen/visible/live-gateway alerts, and cancels on message_clear", async () => {
+    m.mode = "off";
+    const cleanup = setupNotifications();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.ntfyHandlers.onMessage).toBeTypeOf("function");
+    expect(m.ntfyHandlers.onClear).toBeTypeOf("function");
+
+    // Display urgent ntfy message with sequence_id and click deep link
+    await m.ntfyHandlers.onMessage?.({
+      event: "message",
+      id: "ntfy-1",
+      title: "Hermes & <PC>",
+      message: "Approval needed",
+      priority: 4,
+      click: "hermesmobile://session/desktop-s1",
+      sequence_id: "seq-approval-1",
+    });
+    expect(m.display).toHaveBeenCalledTimes(1);
+    expect(m.display.mock.calls[0][0]).toMatchObject({
+      id: "ntfy-seq:seq-approval-1",
+      title: "Hermes &amp; &lt;PC&gt;",
+      body: "Approval needed",
+      data: {
+        url: "hermesmobile://session/desktop-s1",
+        origin: "https://example.test",
+        source: "ntfy",
+      },
+      android: {
+        channelId: "hermes-urgent",
+        pressAction: { id: "default" },
+        visibility: 0,
+      },
+    });
+
+    // Seen dedup suppresses replay of same ntfy id
+    await m.ntfyHandlers.onMessage?.({
+      event: "message",
+      id: "ntfy-1",
+      title: "Hermes",
+      message: "Replay",
+      priority: 4,
+      click: "hermesmobile://session/desktop-s1",
+      sequence_id: "seq-approval-1",
+    });
+    expect(m.display).toHaveBeenCalledTimes(1);
+
+    // message_clear cancels by sequence_id
+    await m.ntfyHandlers.onClear?.("seq-approval-1");
+    expect(m.cancel).toHaveBeenCalledWith("ntfy-seq:seq-approval-1");
+
+    // Visible foreground session suppresses ntfy alert
+    m.state.activeSessionId = "visible-s2";
+    await m.ntfyHandlers.onMessage?.({
+      event: "message",
+      id: "ntfy-2",
+      title: "Hermes",
+      message: "Reply ready",
+      priority: 3,
+      click: "hermesmobile://session/visible-s2",
+    });
+    expect(m.display).toHaveBeenCalledTimes(1);
+    expect(m.seen.has("ntfy:ntfy-2")).toBe(true);
+    m.state.activeSessionId = null;
+
+    // Cross-path dedup: live gateway alert for session "s" suppresses ntfy alert within 15s while ready
+    await notifyEvent(m.origin, {
+      ...event,
+      session_id: "s-cross",
+      seq: 10,
+      payload: { prompt_id: "p-cross", choices: ["once", "deny"] },
+    });
+    expect(m.display).toHaveBeenCalledTimes(2);
+    await m.ntfyHandlers.onMessage?.({
+      event: "message",
+      id: "ntfy-3",
+      title: "Hermes",
+      message: "Duplicate from PC hook",
+      priority: 4,
+      click: "hermesmobile://session/s-cross",
+    });
+    expect(m.display).toHaveBeenCalledTimes(2);
+    expect(m.seen.has("ntfy:ntfy-3")).toBe(true);
+
+    // When gateway is not ready, ntfy alert for same session is delivered on normal channel (priority 3)
+    m.state.connection = "reconnecting";
+    await m.ntfyHandlers.onMessage?.({
+      event: "message",
+      id: "ntfy-4",
+      title: "Hermes",
+      message: "Delivered while gateway disconnected",
+      priority: 3,
+      click: "hermesmobile://session/s-cross",
+    });
+    expect(m.display).toHaveBeenCalledTimes(3);
+    expect(m.display.mock.calls[2][0]).toMatchObject({
+      id: "ntfy:ntfy-4",
+      android: { channelId: "hermes-events" },
+    });
+
     cleanup();
   });
 });

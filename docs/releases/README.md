@@ -9,6 +9,7 @@ The current checkout can carry different version metadata or uncommitted code. S
 
 | Version | Android code | Main change | Recorded installation |
 | --- | --- | --- | --- |
+| [0.4.1](0.4.1.md) | 27 | Embedded tailnet-only ntfy listener (single app) in Settings → Connection | Pending handset install |
 | [0.4.0](0.4.0.md) | 26 | Pocket Mission Control supervision suite (Phases 1–6), native Android widget/tile/shortcuts, Ops cockpit, diffs/rollback, and `/btw` | Success |
 | [0.3.18](0.3.18.md) | 25 | Dark-theme Markdown styling for blockquotes, code, tables, rules, headings, and links | Success |
 | [0.3.17](0.3.17.md) | 24 | Reviewed outbound destination sharing plus combined 0.3.15/0.3.16 source | Success |

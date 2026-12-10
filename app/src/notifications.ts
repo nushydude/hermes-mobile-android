@@ -21,6 +21,8 @@ import { notificationText, notificationLiteral } from "./notificationText";
 import { monitorStatus } from "./components/monitorStatus";
 import { formatMonitorPulse } from "./components/monitorPulse";
 import { missionControlNative } from "./components/missionControlNative";
+import { initializeNtfy, setNtfyActive, setNtfyHandlers } from "./ntfyClient";
+import type { NtfyMessageFrame } from "./ntfyCore";
 
 let db: SQLite.SQLiteDatabase | null = null;
 const seenFallback = new Set<string>();
@@ -67,6 +69,72 @@ export type DeepLinkAction = "inbox" | "ops";
 const deepLinkListeners = new Set<(action: DeepLinkAction) => void>();
 let pendingDeepLinkAction: DeepLinkAction | null = null;
 let routeGeneration = 0;
+const CROSS_PATH_DEDUP_MS = 15_000;
+const recentGatewayAlertAt = new Map<string, number>();
+
+function syncNtfyActive() {
+  setNtfyActive(AppState.currentState === "active" || started);
+}
+
+function wireNtfy() {
+  setNtfyHandlers({
+    onMessage: handleNtfyMessage,
+    onClear: handleNtfyClear,
+  });
+  void initializeNtfy()
+    .then(() => syncNtfyActive())
+    .catch(() => {});
+}
+
+function handleNtfyMessage(frame: NtfyMessageFrame) {
+  return enqueue(() => handleNtfyMessageNow(frame));
+}
+
+async function handleNtfyMessageNow(frame: NtfyMessageFrame) {
+  const key = `ntfy:${frame.id}`;
+  if (hasSeen(key)) return;
+  const parsedRoute = frame.click ? routeFromUrl(frame.click) : null;
+  const sessionId = parsedRoute?.kind === "session" ? parsedRoute.sessionId : null;
+  if (sessionId && visibleSession(sessionId)) {
+    remember(key);
+    return;
+  }
+  if (sessionId && appManager.getState().connection === "ready") {
+    const lastGatewayAt = recentGatewayAlertAt.get(sessionId);
+    if (lastGatewayAt !== undefined && Date.now() - lastGatewayAt < CROSS_PATH_DEDUP_MS) {
+      remember(key);
+      return;
+    }
+  }
+  await channels();
+  if (sessionId && visibleSession(sessionId)) {
+    remember(key);
+    return;
+  }
+  const configuredOrigin = appManager.getConfiguredOrigin() ?? "";
+  await notifee.displayNotification({
+    id: frame.sequence_id ? `ntfy-seq:${frame.sequence_id}` : `ntfy:${frame.id}`,
+    title: notificationLiteral(frame.title || "Hermes"),
+    body: notificationLiteral(frame.message || "Hermes update"),
+    data: {
+      url: frame.click || "hermesmobile://ops",
+      origin: configuredOrigin,
+      source: "ntfy",
+    },
+    android: {
+      channelId: frame.priority >= 4 ? urgentChannel : eventsChannel,
+      pressAction: { id: "default" },
+      visibility: AndroidVisibility.PRIVATE,
+    },
+  });
+  remember(key);
+}
+
+function handleNtfyClear(sequenceId: string) {
+  return enqueue(async () => {
+    await notifee.cancelNotification(`ntfy-seq:${sequenceId}`);
+  });
+}
 export function subscribeDeepLinkAction(listener: (action: DeepLinkAction) => void): () => void {
   deepLinkListeners.add(listener);
   if (pendingDeepLinkAction !== null) {
@@ -202,6 +270,7 @@ function stopService() {
       started = false;
       starting = false;
       lastPulseKey = "";
+      syncNtfyActive();
       emitMonitorStatus();
       runnerResolve?.();
       runnerResolve = null;
@@ -210,6 +279,7 @@ function stopService() {
     .catch(() => {});
 }
 function reconcileService() {
+  syncNtfyActive();
   const state = appManager.getState();
   if (!state.credentialsConfigured) {
     pendingDeepLinkAction = null;
@@ -311,6 +381,7 @@ function reconcileService() {
       started = true;
       starting = false;
       lastPulseKey = `${startPulse.title}\0${startPulse.body}`;
+      syncNtfyActive();
       emitMonitorStatus();
     })
     .catch(() => {
@@ -320,11 +391,13 @@ function reconcileService() {
     });
 }
 export function registerNotifications() {
+  wireNtfy();
   notifee.registerForegroundService(
     () =>
       new Promise<void>((resolve) => {
         runnerResolve = resolve;
         started = true;
+        syncNtfyActive();
         emitMonitorStatus();
         installMonitorWatch();
         void appManager
@@ -340,6 +413,7 @@ export function registerNotifications() {
   });
 }
 export function setupNotifications() {
+  wireNtfy();
   const unlisten = notifee.onForegroundEvent((event) => {
     void handleEvent(event).catch(() => {});
   });
@@ -381,7 +455,12 @@ async function route(url: string) {
 }
 async function routeNotification(data: Record<string, unknown>) {
   await appManager.initialize();
-  if (typeof data.url === "string" && data.origin === appManager.getConfiguredOrigin())
+  const configuredOrigin = appManager.getConfiguredOrigin();
+  if (
+    typeof data.url === "string" &&
+    (data.origin === configuredOrigin ||
+      (data.source === "ntfy" && (!data.origin || data.origin === configuredOrigin)))
+  )
     await route(data.url);
 }
 async function handleEvent(event: Event) {
@@ -502,6 +581,13 @@ async function notifyEventNow(origin: string, event: any) {
       style: { type: AndroidStyle.BIGTEXT, text: notificationLiteral(copy.expanded) },
     },
   });
+  const now = Date.now();
+  recentGatewayAlertAt.set(session, now);
+  if (recentGatewayAlertAt.size > 64) {
+    for (const [keySession, ts] of recentGatewayAlertAt) {
+      if (now - ts >= CROSS_PATH_DEDUP_MS) recentGatewayAlertAt.delete(keySession);
+    }
+  }
   remember(key);
 }
 export async function requestNotificationPermission() {

@@ -5,6 +5,10 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+## 0.4.1 (27) - 10 December 2026 local preview
+
+- **Embedded tailnet-only ntfy listener (single app)**: Embed a private `*.ts.net` ntfy WebSocket subscriber (`ntfyCore`, `ntfyClient`, `NtfyAlertsCard`) directly in Hermes Mobile under **Settings → Connection → PC alerts (ntfy)** so PC hook alerts arrive without installing the separate `ntfy` Android app. Includes QR scan and `secureTextEntry` manual URL entry, `expo-secure-store` persistence, host-only status display, **Background monitor** coupling guidance (`Always`), `seen`/foreground/15s live-gateway cross-path deduplication, and `message_clear` notification dismissal.
+
 ## 0.4.0 (26) - 10 December 2026 local preview
 
 - **Supervision speed & continuity**: Keep `HomeScreen` mounted across chat navigation (preserving filters, search, and scroll position), add a cold-start splash gate, parallelize reconnect session recovery with an immediate 3 s foreground liveness probe (`gateway.ping`), reduce streaming SQLite write frequency, narrow `ChatScreen` store selectors, and split live streaming Markdown into memoized settled blocks plus an active tail.

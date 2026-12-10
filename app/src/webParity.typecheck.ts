@@ -16,6 +16,8 @@ import type * as NativeOutboundShare from "./sharing/outboundShare";
 import type * as WebOutboundShare from "./sharing/outboundShare.web";
 import type * as NativeMissionControl from "./components/missionControlNative";
 import type * as WebMissionControl from "./components/missionControlNative.web";
+import type * as NativeNtfyClient from "./ntfyClient";
+import type * as WebNtfyClient from "./ntfyClient.web";
 
 type AssertAssignable<_Target, _Source extends _Target> = true;
 
@@ -63,3 +65,4 @@ export type _MissionControlNativeParity = AssertAssignable<
   typeof NativeMissionControl,
   typeof WebMissionControl
 >;
+export type _NtfyClientParity = AssertAssignable<typeof NativeNtfyClient, typeof WebNtfyClient>;

@@ -27,6 +27,7 @@ import {
   notificationPermissionState,
   type PermissionState,
 } from "../components/notificationPermission";
+import { NtfyAlertsCard } from "../components/NtfyAlertsCard";
 import { PlaceVisitsSettings } from "../components/PlaceVisitsSettings";
 import { connectionMessage } from "../components/status";
 import { Button, Card, ui } from "../components/UI";
@@ -398,6 +399,7 @@ function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
           })}
         </View>
       </SettingsCard>
+      <NtfyAlertsCard monitorMode={monitorMode} permission={permission} />
       <SettingsCard
         title="Notifications"
         icon="notifications-outline"
