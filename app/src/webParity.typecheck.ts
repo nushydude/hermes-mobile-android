@@ -14,11 +14,14 @@ import type * as NativeState from "./state/index";
 import type * as WebState from "./state/index.web";
 import type * as NativeOutboundShare from "./sharing/outboundShare";
 import type * as WebOutboundShare from "./sharing/outboundShare.web";
+import type * as NativeMissionControl from "./components/missionControlNative";
+import type * as WebMissionControl from "./components/missionControlNative.web";
 
 type AssertAssignable<_Target, _Source extends _Target> = true;
 
 export type _NotificationsParity = AssertAssignable<
   {
+    subscribeDeepLinkAction: typeof NativeNotifications.subscribeDeepLinkAction;
     getMonitorStatus: () => ReturnType<typeof NativeNotifications.getMonitorStatus>;
     subscribeMonitorStatus: typeof NativeNotifications.subscribeMonitorStatus;
     registerNotifications: typeof NativeNotifications.registerNotifications;
@@ -55,4 +58,8 @@ export type _UseAppStoreParity = AssertAssignable<
 export type _OutboundShareParity = AssertAssignable<
   typeof NativeOutboundShare,
   typeof WebOutboundShare
+>;
+export type _MissionControlNativeParity = AssertAssignable<
+  typeof NativeMissionControl,
+  typeof WebMissionControl
 >;

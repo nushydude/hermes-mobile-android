@@ -75,3 +75,49 @@ export function setSpeakReplies(value: boolean) {
 export function useSpeakReplies() {
   return useSyncExternalStore(subscribeSpeakReplies, getSpeakReplies, () => null);
 }
+
+const backgroundAudioRow = readPreference("background_audio");
+let backgroundAudio = backgroundAudioRow === "1";
+const backgroundAudioListeners = new Set<() => void>();
+export function getBackgroundAudio() {
+  return backgroundAudio;
+}
+export function subscribeBackgroundAudio(listener: () => void) {
+  backgroundAudioListeners.add(listener);
+  return () => {
+    backgroundAudioListeners.delete(listener);
+  };
+}
+export function setBackgroundAudio(value: boolean) {
+  writePreference("background_audio", value ? "1" : "0");
+  backgroundAudio = value;
+  backgroundAudioListeners.forEach((listener) => listener());
+}
+export function useBackgroundAudio() {
+  return useSyncExternalStore(subscribeBackgroundAudio, getBackgroundAudio, () => false);
+}
+
+const placeBriefingTriggersRow = readPreference("place_briefing_triggers");
+let placeBriefingTriggers = placeBriefingTriggersRow === "1";
+const placeBriefingTriggersListeners = new Set<() => void>();
+export function getPlaceBriefingTriggers() {
+  return placeBriefingTriggers;
+}
+export function subscribePlaceBriefingTriggers(listener: () => void) {
+  placeBriefingTriggersListeners.add(listener);
+  return () => {
+    placeBriefingTriggersListeners.delete(listener);
+  };
+}
+export function setPlaceBriefingTriggers(value: boolean) {
+  writePreference("place_briefing_triggers", value ? "1" : "0");
+  placeBriefingTriggers = value;
+  placeBriefingTriggersListeners.forEach((listener) => listener());
+}
+export function usePlaceBriefingTriggers() {
+  return useSyncExternalStore(
+    subscribePlaceBriefingTriggers,
+    getPlaceBriefingTriggers,
+    () => false,
+  );
+}

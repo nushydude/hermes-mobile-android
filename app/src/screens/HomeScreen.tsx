@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import {
   Alert,
   AppState as NativeAppState,
@@ -12,9 +12,16 @@ import {
   View,
 } from "react-native";
 import { appManager, useAppStore, type SessionRow } from "../state";
+import { fleetStore, useFleetStore } from "../state/fleetStore";
+import { opsStore, useOpsStore } from "../state/opsStore";
+import { projectsStore, useProjectsStore } from "../state/projectsStore";
 import { colors } from "../theme";
 import { SettingsScreen } from "./SettingsScreen";
+import { OpsScreen } from "./OpsScreen";
 import { Button, Card, ui } from "../components/UI";
+import { MissionStrip } from "../components/MissionStrip";
+import { AttentionInboxSheet, type AttentionItem } from "../components/AttentionInboxSheet";
+import { BriefingSheet } from "../components/BriefingSheet";
 import { Sheet } from "../components/Sheet";
 import { VoiceEntryTransaction } from "../components/voiceEntryTransaction";
 import { actionHaptic } from "../components/haptics";
@@ -36,6 +43,9 @@ import {
   type SessionFilter,
 } from "../components/sessionFilters";
 import { useConnectionGrace } from "../components/useConnectionGrace";
+import { missionControlNative } from "../components/missionControlNative";
+import { formatMonitorPulse } from "../components/monitorPulse";
+import { subscribeDeepLinkAction } from "../notifications";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { connectionMessage, showHomeError } from "../components/status";
 
@@ -51,14 +61,70 @@ function age(value: unknown) {
   if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
   return `${Math.floor(minutes / 1440)}d`;
 }
+
+function normalizeProjectCwd(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const slashed = trimmed.replace(/\\/g, "/");
+  const stripped = slashed.replace(/\/+$/, "");
+  return stripped.length > 0 ? stripped : "/";
+}
+
+function matchesProjectCwd(sessionCwd: unknown, projectCwd: unknown): boolean {
+  const normSession = normalizeProjectCwd(sessionCwd);
+  const normProject = normalizeProjectCwd(projectCwd);
+  if (!normSession || !normProject) return false;
+  return (
+    normSession === normProject ||
+    normSession.startsWith(normProject === "/" ? "/" : `${normProject}/`)
+  );
+}
 export function HomeScreen({ onSetup }: { onSetup: () => void }) {
   const [settings, setSettings] = useState(false);
+  const [ops, setOps] = useState(false);
+  const [attentionOpen, setAttentionOpen] = useState(false);
+  const homeVisible = useAppStore((s) => s.activeSessionId === null);
+  useEffect(() => {
+    if (!homeVisible) {
+      setSettings(false);
+      setOps(false);
+      setAttentionOpen(false);
+      Keyboard.dismiss();
+    }
+  }, [homeVisible]);
+  useEffect(
+    () =>
+      subscribeDeepLinkAction((action) => {
+        if (action === "inbox") {
+          setOps(false);
+          setSettings(false);
+          setAttentionOpen(true);
+        } else if (action === "ops") {
+          setSettings(false);
+          setAttentionOpen(false);
+          setOps(true);
+        }
+      }),
+    [],
+  );
+  const overlayOpen = settings || ops;
   return (
     <>
-      <View style={{ flex: 1, display: settings ? "none" : "flex" }}>
-        <HomeContent onSettings={() => setSettings(true)} />
+      <View
+        importantForAccessibility={overlayOpen || !homeVisible ? "no-hide-descendants" : "auto"}
+        aria-hidden={overlayOpen || !homeVisible}
+        style={{ flex: 1, display: overlayOpen ? "none" : "flex" }}
+      >
+        <HomeContent
+          visible={homeVisible && !overlayOpen}
+          attentionOpen={attentionOpen}
+          setAttentionOpen={setAttentionOpen}
+          onSettings={() => setSettings(true)}
+          onOps={() => setOps(true)}
+        />
       </View>
-      {settings && (
+      {settings && homeVisible && (
         <SettingsScreen
           onBack={() => setSettings(false)}
           onSetup={() => {
@@ -67,12 +133,26 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
           }}
         />
       )}
+      {ops && homeVisible && <OpsScreen onBack={() => setOps(false)} />}
     </>
   );
 }
 
-function HomeContent({ onSettings }: { onSettings: () => void }) {
+function HomeContent({
+  visible,
+  attentionOpen,
+  setAttentionOpen,
+  onSettings,
+  onOps,
+}: {
+  visible: boolean;
+  attentionOpen: boolean;
+  setAttentionOpen: (open: boolean) => void;
+  onSettings: () => void;
+  onOps: () => void;
+}) {
   const state = useAppStore((s) => ({
+    credentialsConfigured: s.credentialsConfigured,
     sessions: s.sessions,
     pendingSessionTitles: s.pendingSessionTitles,
     drafts: s.drafts,
@@ -84,12 +164,35 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
     error: s.error,
     historyTruncated: s.historyTruncated,
   }));
+  const monitorPulse = useAppStore((s) => formatMonitorPulse(s));
   const attentionKey = useAppStore((s) => chatAttentionKey(s.chats));
+  const promptKey = useAppStore((s) =>
+    JSON.stringify(
+      Object.entries(s.chats)
+        .filter(([, chat]) => !!chat?.prompts?.length)
+        .map(([sid, chat]) => [
+          sid,
+          chat!.prompts!.map((p: any) => [
+            String(p?.prompt_id ?? p?.id ?? ""),
+            Array.isArray(p?.questions)
+              ? p.questions.map((q: any) => [q?.id ?? "", !!q?.locked])
+              : null,
+          ]),
+        ])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ),
+  );
   const draftImageKey = useAppStore((s) => chatDraftKey(s.chats));
   const aliasKey = useAppStore((s) => chatDraftAliases(s.chats));
+  const fleet = useFleetStore();
+  const projects = useProjectsStore();
+  const ops = useOpsStore();
+  const lastMissionSnapshotKey = useRef("");
   const connectionGrace = useConnectionGrace();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<SessionFilter>("all");
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [briefingOpen, setBriefingOpen] = useState(false);
   const [found, setFound] = useState<SessionRow[] | null>(null);
   const lookupGeneration = useRef(0);
   const foundEpoch = useRef<number | null>(null);
@@ -115,15 +218,183 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
   const createScope = useRef<number | null>(null);
   const createModelScope = useRef<string | null>(null);
   const endpointEpoch = appManager.getEndpointEpoch();
+  const previousEpochRef = useRef(endpointEpoch);
   const modelScope = appManager.getNewChatModelScope();
   const creatingHere =
     creating && createScope.current === endpointEpoch && createModelScope.current === modelScope;
   const navigationRevision = appManager.getNavigationRevision();
   useEffect(() => {
+    const epochChanged = previousEpochRef.current !== endpointEpoch;
+    previousEpochRef.current = endpointEpoch;
     lookupGeneration.current++;
     foundEpoch.current = null;
     setFound(null);
-  }, [endpointEpoch]);
+    fleetStore.reset();
+    opsStore.reset();
+    projectsStore.reset();
+    setSelectedProjectId(null);
+    setBriefingOpen(false);
+    setAttentionOpen(false);
+    lastMissionSnapshotKey.current = "";
+    if (epochChanged && missionControlNative.available) {
+      void missionControlNative.clearSnapshot().catch(() => {});
+    }
+  }, [endpointEpoch, setAttentionOpen]);
+  useEffect(() => {
+    if (!visible) {
+      setAttentionOpen(false);
+      setBriefingOpen(false);
+    }
+  }, [visible, setAttentionOpen]);
+  useEffect(() => {
+    if (!visible || state.connection !== "ready") return;
+    void fleetStore.refresh(endpointEpoch);
+    void projectsStore.refresh(endpointEpoch);
+  }, [visible, state.connection, endpointEpoch]);
+  const attentionItems = useMemo<AttentionItem[]>(() => {
+    const titleBySession = new Map<string, string>();
+    for (const s of state.sessions) {
+      if (s.title) titleBySession.set(s.id, s.title);
+    }
+    const titleFor = (sid: string) =>
+      state.pendingSessionTitles[sid] ?? titleBySession.get(sid) ?? "Session";
+    const merged = new Map<string, AttentionItem>();
+    for (const entry of fleet.pendingApprovals) {
+      const key = `${entry.session_id}:${entry.prompt_id}`;
+      merged.set(key, {
+        sessionId: entry.session_id,
+        sessionTitle: titleFor(entry.session_id),
+        promptId: entry.prompt_id,
+        kind: entry.kind,
+        command: entry.command,
+        description: entry.description,
+        question: entry.question,
+        choices: entry.choices,
+        multiSelect: entry.multi_select,
+        questions: entry.questions,
+      });
+    }
+    const chats = appManager.getState().chats;
+    for (const [sid, chat] of Object.entries(chats)) {
+      if (!chat?.prompts?.length) continue;
+      for (const raw of chat.prompts) {
+        if (!raw || typeof raw !== "object") continue;
+        const p = raw as Record<string, unknown>;
+        const promptId = String(p.prompt_id ?? p.id ?? "").trim();
+        if (!promptId) continue;
+        const key = `${sid}:${promptId}`;
+        if (merged.has(key)) continue;
+        const kind: "approval" | "clarify" =
+          !!p.question || String(p.kind ?? p.type ?? "").includes("clarify")
+            ? "clarify"
+            : "approval";
+        const questions = Array.isArray(p.questions)
+          ? p.questions
+              .filter(
+                (q): q is Record<string, unknown> =>
+                  !!q &&
+                  typeof q === "object" &&
+                  typeof (q as Record<string, unknown>).question === "string",
+              )
+              .map((q) => ({
+                ...(typeof q.id === "string" ? { id: q.id } : {}),
+                question: q.question as string,
+                ...(Array.isArray(q.choices) ? { choices: q.choices } : {}),
+                ...(typeof q.locked === "boolean" ? { locked: q.locked } : {}),
+              }))
+          : undefined;
+        merged.set(key, {
+          sessionId: sid,
+          sessionTitle: titleFor(sid),
+          promptId,
+          kind,
+          ...(typeof p.command === "string" && p.command ? { command: p.command } : {}),
+          ...(typeof p.description === "string" && p.description
+            ? { description: p.description }
+            : {}),
+          ...(typeof p.question === "string" && p.question ? { question: p.question } : {}),
+          ...(Array.isArray(p.choices) ? { choices: p.choices } : {}),
+          ...(typeof p.multi_select === "boolean" ? { multiSelect: p.multi_select } : {}),
+          ...(questions && questions.length > 0 ? { questions } : {}),
+        });
+      }
+    }
+    return [...merged.values()];
+  }, [fleet.pendingApprovals, attentionKey, promptKey, state.sessions, state.pendingSessionTitles]);
+  useEffect(() => {
+    if (!missionControlNative.available) return;
+    if (!state.credentialsConfigured) {
+      if (lastMissionSnapshotKey.current !== "cleared") {
+        lastMissionSnapshotKey.current = "cleared";
+        void missionControlNative.clearSnapshot().catch(() => {});
+      }
+      return;
+    }
+    const payload = {
+      runningCount: monitorPulse.runningCount,
+      attentionCount: Math.max(monitorPulse.urgentCount, attentionItems.length),
+      subagentCount: fleet.activeSubagents,
+      processCount: fleet.activeProcesses,
+      delegationPaused: fleet.delegationPaused,
+      connection:
+        state.connection === "ready"
+          ? "online"
+          : state.connection === "connecting" || state.connection === "reconnecting"
+            ? "reconnecting"
+            : "offline",
+      headline:
+        monitorPulse.urgentCount > 0 || monitorPulse.runningCount > 0 ? monitorPulse.body : "",
+    };
+    const key = JSON.stringify([endpointEpoch, payload]);
+    if (key === lastMissionSnapshotKey.current) return;
+    lastMissionSnapshotKey.current = key;
+    void missionControlNative.updateSnapshot(payload).catch(() => {});
+  }, [
+    endpointEpoch,
+    state.credentialsConfigured,
+    state.connection,
+    monitorPulse.runningCount,
+    monitorPulse.urgentCount,
+    monitorPulse.body,
+    attentionItems.length,
+    fleet.activeSubagents,
+    fleet.activeProcesses,
+    fleet.delegationPaused,
+  ]);
+  const handleTogglePause = useCallback(() => {
+    const nextPaused = !fleet.delegationPaused;
+    const epoch = endpointEpoch;
+    Alert.alert(
+      nextPaused ? "Pause subagent spawning?" : "Resume subagent spawning?",
+      nextPaused
+        ? "Running tasks will finish, but new subagents will wait until you resume."
+        : "Hermes will be allowed to spawn new subagents again.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: nextPaused ? "Pause" : "Resume",
+          style: nextPaused ? "destructive" : "default",
+          onPress: () => {
+            actionHaptic();
+            void fleetStore.toggleDelegationPause(nextPaused, epoch).catch((e) => {
+              if (appManager.getEndpointEpoch() === epoch) {
+                Alert.alert(
+                  "Could not update spawning",
+                  e instanceof Error ? e.message : String(e),
+                );
+              }
+            });
+          },
+        },
+      ],
+    );
+  }, [fleet.delegationPaused, endpointEpoch]);
+  const handleApprovalViewed = useCallback(
+    (sid: string, promptId: string) => {
+      fleetStore.markApprovalReceived(sid, promptId, endpointEpoch);
+    },
+    [endpointEpoch],
+  );
   const workspaces = useMemo(() => recentWorkspaces(state.sessions), [state.sessions]);
   useEffect(() => {
     if (!creatingHere || createPanel !== "model") return;
@@ -345,19 +616,31 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
       draftImageKey,
     ],
   );
-  const rows = useMemo(
-    () =>
-      filterSessions(
-        projectedSessions.map((row) => {
-          const title = state.pendingSessionTitles[row.id];
-          return title === undefined ? row : { ...row, title };
-        }),
-        inventory.flags,
-        filter,
-        search,
-      ),
-    [projectedSessions, state.pendingSessionTitles, inventory.flags, filter, search],
-  );
+  const rows = useMemo(() => {
+    const base = filterSessions(
+      projectedSessions.map((row) => {
+        const title = state.pendingSessionTitles[row.id];
+        return title === undefined ? row : { ...row, title };
+      }),
+      inventory.flags,
+      filter,
+      search,
+    );
+    if (!selectedProjectId) return base;
+    const project = projects.projects.find((p) => p.id === selectedProjectId);
+    if (!project) return base;
+    return base.filter(
+      (row) => project.sessionIds.includes(row.id) || matchesProjectCwd(row.cwd, project.cwd),
+    );
+  }, [
+    projectedSessions,
+    state.pendingSessionTitles,
+    inventory.flags,
+    filter,
+    search,
+    selectedProjectId,
+    projects.projects,
+  ]);
   const selectedRow = state.sessions.find((s) => s.id === selected);
   const workingCount = state.sessions.filter(
     (s) => inventory.flags[s.id]?.running && !inventory.flags[s.id]?.attention,
@@ -619,6 +902,7 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
       </View>
       <FlatList
         data={rows}
+        extraData={fleet.roster}
         keyExtractor={(s) => s.id}
         refreshControl={
           <RefreshControl
@@ -626,25 +910,133 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
             tintColor={colors.accent}
             onRefresh={() => {
               setRefreshing(true);
-              void appManager
-                .refreshSessions()
+              const epoch = endpointEpoch;
+              void Promise.all([
+                appManager.refreshSessions(),
+                state.connection === "ready" ? fleetStore.refresh(epoch) : Promise.resolve(),
+                state.connection === "ready" ? projectsStore.refresh(epoch) : Promise.resolve(),
+              ])
                 .catch((e) => Alert.alert("Refresh failed", String(e)))
                 .finally(() => setRefreshing(false));
             }}
           />
         }
         contentContainerStyle={{ paddingBottom: 105, gap: 10 }}
+        ListHeaderComponent={
+          <View style={projects.projects.length > 0 ? { gap: 10 } : undefined}>
+            <MissionStrip
+              runningCount={inventory.counts.running}
+              subagentCount={fleet.activeSubagents}
+              processCount={fleet.activeProcesses}
+              attentionCount={attentionItems.length}
+              delegationPaused={fleet.delegationPaused}
+              refreshing={fleet.refreshing}
+              connected={state.connection === "ready"}
+              onOpenAttention={() => {
+                actionHaptic();
+                setAttentionOpen(true);
+              }}
+              onTogglePause={handleTogglePause}
+              onRefresh={() => {
+                actionHaptic();
+                void fleetStore.refresh(endpointEpoch);
+              }}
+              onOpenOps={() => {
+                Keyboard.dismiss();
+                actionHaptic();
+                onOps();
+              }}
+              onOpenBriefing={() => {
+                actionHaptic();
+                setBriefingOpen(true);
+                if (state.connection === "ready") void opsStore.refresh(endpointEpoch);
+              }}
+            />
+            {projects.projects.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8 }}
+              >
+                <Pressable
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selectedProjectId === null }}
+                  accessibilityLabel="All projects"
+                  onPress={() => {
+                    actionHaptic();
+                    setSelectedProjectId(null);
+                  }}
+                  style={{
+                    minHeight: 36,
+                    paddingHorizontal: 13,
+                    borderRadius: 18,
+                    justifyContent: "center",
+                    backgroundColor: selectedProjectId === null ? colors.accent : colors.surface,
+                    borderWidth: 1,
+                    borderColor: selectedProjectId === null ? colors.accent : colors.border,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: selectedProjectId === null ? colors.ink : colors.text,
+                      fontSize: 13,
+                      fontWeight: selectedProjectId === null ? "700" : "600",
+                    }}
+                  >
+                    All projects
+                  </Text>
+                </Pressable>
+                {projects.projects.map((project) => {
+                  const active = selectedProjectId === project.id;
+                  return (
+                    <Pressable
+                      key={project.id}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: active }}
+                      accessibilityLabel={`Project ${project.name}`}
+                      onPress={() => {
+                        actionHaptic();
+                        setSelectedProjectId(project.id);
+                      }}
+                      style={{
+                        minHeight: 36,
+                        paddingHorizontal: 13,
+                        borderRadius: 18,
+                        justifyContent: "center",
+                        backgroundColor: active ? colors.accent : colors.surface,
+                        borderWidth: 1,
+                        borderColor: active ? colors.accent : colors.border,
+                      }}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          color: active ? colors.ink : colors.text,
+                          fontSize: 13,
+                          fontWeight: active ? "700" : "600",
+                        }}
+                      >
+                        {project.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
+          </View>
+        }
         ListEmptyComponent={
           <Text style={[ui.muted, { paddingVertical: 30, textAlign: "center" }]}>
             {filter === "running" && state.connection !== "ready"
               ? "Connect to see which sessions are running."
-              : search || filter !== "all"
+              : search || filter !== "all" || selectedProjectId
                 ? "No chats match this filter."
                 : "No sessions yet. Start a new chat."}
           </Text>
         }
         renderItem={({ item }) => {
           const flags = inventory.flags[item.id];
+          const roster = fleet.roster[item.id];
           return (
             <Pressable
               accessibilityRole="button"
@@ -780,6 +1172,35 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
                           Pinned
                         </Text>
                       )}
+                      {roster && roster.subagents > 0 && (
+                        <View
+                          style={{
+                            paddingHorizontal: 7,
+                            paddingVertical: 2,
+                            borderRadius: 8,
+                            backgroundColor: colors.lavenderSurface,
+                          }}
+                        >
+                          <Text style={{ color: colors.lavender, fontSize: 12, fontWeight: "700" }}>
+                            ⚡ {roster.subagents}{" "}
+                            {roster.subagents === 1 ? "subagent" : "subagents"}
+                          </Text>
+                        </View>
+                      )}
+                      {roster && roster.processes > 0 && (
+                        <View
+                          style={{
+                            paddingHorizontal: 7,
+                            paddingVertical: 2,
+                            borderRadius: 8,
+                            backgroundColor: colors.peachSurface,
+                          }}
+                        >
+                          <Text style={{ color: colors.peach, fontSize: 12, fontWeight: "700" }}>
+                            ⚙ {roster.processes} proc
+                          </Text>
+                        </View>
+                      )}
                       <Text numberOfLines={1} style={[ui.muted, { flexShrink: 1, fontSize: 12 }]}>
                         {[workspaceName(item.cwd || item.workspace), item.model]
                           .filter(Boolean)
@@ -814,8 +1235,66 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
         <Ionicons name="add" size={22} color={colors.ink} />
         <Text style={{ color: colors.ink, fontSize: 15, fontWeight: "700" }}>New chat</Text>
       </Pressable>
+      <AttentionInboxSheet
+        visible={visible && attentionOpen}
+        items={attentionItems}
+        onClose={() => setAttentionOpen(false)}
+        onJumpToSession={(sid) => {
+          if (appManager.getEndpointEpoch() !== endpointEpoch) return;
+          setAttentionOpen(false);
+          void appManager.openSession(sid).catch(() => {});
+        }}
+        onRespondApproval={async (sid, promptId, choice) => {
+          const epoch = endpointEpoch;
+          appManager.assertEndpointEpoch(epoch);
+          await appManager.respondApproval(sid, promptId, choice);
+          if (appManager.getEndpointEpoch() === epoch) {
+            await fleetStore.refresh(epoch);
+          }
+        }}
+        onRespondClarify={async (sid, promptId, answer) => {
+          const epoch = endpointEpoch;
+          appManager.assertEndpointEpoch(epoch);
+          await appManager.respondClarify(sid, promptId, answer);
+          if (appManager.getEndpointEpoch() === epoch) {
+            await fleetStore.refresh(epoch);
+          }
+        }}
+        onLockClarify={async (_sid, promptId, qid, answer) => {
+          const epoch = endpointEpoch;
+          appManager.assertEndpointEpoch(epoch);
+          await appManager.request("clarify.lock", {
+            request_id: promptId,
+            question_id: qid,
+            answer,
+          });
+          if (appManager.getEndpointEpoch() === epoch) {
+            await fleetStore.refresh(epoch);
+          }
+        }}
+        onApprovalViewed={handleApprovalViewed}
+      />
+      <BriefingSheet
+        visible={visible && briefingOpen}
+        endpointEpoch={endpointEpoch}
+        runningCount={inventory.counts.running}
+        attentionCount={attentionItems.length}
+        subagentCount={fleet.activeSubagents}
+        processCount={fleet.activeProcesses}
+        cronCount={ops.cronJobs.length}
+        recentTitles={state.sessions.slice(0, 5).map((s) => String(s.title ?? "Untitled"))}
+        onClose={() => setBriefingOpen(false)}
+        onOpenAttention={() => {
+          setBriefingOpen(false);
+          setAttentionOpen(true);
+        }}
+        onOpenOps={() => {
+          setBriefingOpen(false);
+          onOps();
+        }}
+      />
       <Sheet
-        visible={creatingHere}
+        visible={visible && creatingHere}
         title={
           createPanel === "workspace"
             ? "Choose workspace"
@@ -960,7 +1439,7 @@ function HomeContent({ onSettings }: { onSettings: () => void }) {
         )}
       </Sheet>
       <Sheet
-        visible={!!selected}
+        visible={visible && !!selected}
         title={renaming ? "Rename session" : "Session options"}
         closeDisabled={renameBusy}
         onClose={() => {

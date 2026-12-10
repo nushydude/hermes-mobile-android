@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   seen: new Set<string>(),
   shown: new Map<string, any>(),
+  createChannel: vi.fn(async (_c: any) => {
+    if (m.gate) await m.gate;
+  }),
   display: vi.fn(async (n: any) => {
     if (m.failDisplay) throw Error("display");
     m.shown.set(n.id, n);
@@ -36,9 +39,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock("@notifee/react-native", () => ({
   default: {
-    createChannel: vi.fn(async () => {
-      if (m.gate) await m.gate;
-    }),
+    createChannel: m.createChannel,
     displayNotification: m.display,
     cancelNotification: m.cancel,
     getDisplayedNotifications: async () =>
@@ -61,7 +62,7 @@ vi.mock("@notifee/react-native", () => ({
     requestPermission: vi.fn(),
   },
   AndroidForegroundServiceType: { FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING: 512 },
-  AndroidImportance: { DEFAULT: 3, LOW: 2 },
+  AndroidImportance: { HIGH: 4, DEFAULT: 3, LOW: 2 },
   AndroidStyle: { BIGTEXT: 1 },
   AndroidVisibility: { PRIVATE: 0 },
   EventType: { PRESS: 1, ACTION_PRESS: 2 },
@@ -137,6 +138,7 @@ const event = {
 beforeEach(() => {
   m.seen.clear();
   m.shown.clear();
+  m.createChannel.mockClear();
   m.display.mockClear();
   m.cancel.mockClear();
   m.origin = "https://example.test";
@@ -147,13 +149,21 @@ beforeEach(() => {
   m.queries = [];
   m.state.activeSessionId = null;
   m.state.sessions = [];
+  m.state.chats = {};
+  m.state.connection = "ready";
 });
 describe("native notification adapter", () => {
   it("persists a child terminal identity across replays and ignores unconfirmed outcomes", async () => {
+    m.state.sessions = [{ id: "s", title: "Release" }];
     const task = {
       type: "subagent.complete",
       session_id: "s",
-      payload: { subagent_id: "child", status: "completed", summary: "private" },
+      payload: {
+        subagent_id: "child",
+        status: "completed",
+        goal: "Run checks",
+        summary: "All **green**.\n```sh\nsecret\n```",
+      },
     };
     await notifyEvent(m.origin, task);
     await notifyEvent(m.origin, { ...task, seq: 9, replay_epoch: "new" });
@@ -164,7 +174,89 @@ describe("native notification adapter", () => {
     });
     expect(m.display).toHaveBeenCalledTimes(1);
     expect(m.seen.size).toBe(1);
-    expect(m.display.mock.calls[0][0].body).not.toContain("private");
+    const shown = m.display.mock.calls[0][0];
+    expect(shown.title).toBe("Release · Task finished");
+    expect(shown.body).toContain("Run checks");
+    expect(shown.body).toContain("All green.");
+    expect(shown.body).not.toContain("secret");
+    expect(shown.android.channelId).toBe("hermes-tasks");
+  });
+  it("routes urgent, normal, background task, and security risk events to split priority channels", async () => {
+    m.state.sessions = [{ id: "s", title: "Prod & <Ops>" }];
+    await notifyEvent(m.origin, event);
+    expect(m.display.mock.calls[0][0].android.channelId).toBe("hermes-urgent");
+
+    await notifyEvent(m.origin, {
+      type: "clarify.request",
+      session_id: "s",
+      replay_epoch: "e",
+      seq: 2,
+      execution_generation: 2,
+      payload: { prompt_id: "c1", question: "Proceed?" },
+    });
+    expect(m.display.mock.calls[1][0].android.channelId).toBe("hermes-urgent");
+
+    await notifyEvent(m.origin, {
+      type: "tool.output_risk",
+      session_id: "s",
+      replay_epoch: "e",
+      seq: 3,
+      payload: { tool_name: "bash", risk_level: "high", output: "SECRET_TOKEN_XYZ" },
+    });
+    const riskCall = m.display.mock.calls[2][0];
+    expect(riskCall.android.channelId).toBe("hermes-urgent");
+    expect(riskCall.id).toMatch(/^risk:/);
+    expect(riskCall.title).toBe("Prod &amp; &lt;Ops&gt; · Security warning");
+    expect(riskCall.body).toContain("bash flagged high risk output");
+    expect(riskCall.body).not.toContain("SECRET_TOKEN_XYZ");
+
+    await notifyEvent(m.origin, {
+      type: "message.complete",
+      session_id: "s",
+      replay_epoch: "e",
+      seq: 4,
+      payload: { status: "error", error: "boom" },
+    });
+    expect(m.display.mock.calls[3][0].android.channelId).toBe("hermes-urgent");
+
+    await notifyEvent(m.origin, {
+      type: "message.complete",
+      session_id: "s",
+      replay_epoch: "e",
+      seq: 5,
+      payload: { status: "complete", text: "Done." },
+    });
+    expect(m.display.mock.calls[4][0].android.channelId).toBe("hermes-events");
+
+    await notifyEvent(m.origin, {
+      type: "subagent.complete",
+      session_id: "s",
+      payload: { subagent_id: "bad-child", status: "failed", goal: "Build APK" },
+    });
+    const failedTask = m.display.mock.calls[5][0];
+    expect(failedTask.android.channelId).toBe("hermes-urgent");
+    expect(failedTask.title).toBe("Prod &amp; &lt;Ops&gt; · Task failed");
+
+    expect(m.createChannel).toHaveBeenCalledWith({
+      id: "hermes-urgent",
+      name: "Hermes urgent actions",
+      importance: 4,
+    });
+    expect(m.createChannel).toHaveBeenCalledWith({
+      id: "hermes-events",
+      name: "Hermes updates",
+      importance: 3,
+    });
+    expect(m.createChannel).toHaveBeenCalledWith({
+      id: "hermes-tasks",
+      name: "Hermes background tasks",
+      importance: 2,
+    });
+    expect(m.createChannel).toHaveBeenCalledWith({
+      id: "hermes-monitor",
+      name: "Connection monitor",
+      importance: 2,
+    });
   });
   it("deduplicates live replay and snapshots and cancels settled prompts", async () => {
     await notifyEvent("https://example.test", event);
@@ -286,9 +378,41 @@ describe("native notification adapter", () => {
     m.mode = "always";
     const cleanup = setupNotifications();
     await new Promise((r) => setTimeout(r, 0));
-    expect(m.display).toHaveBeenCalledWith(expect.objectContaining({ id: "hermes-monitor" }));
+    expect(m.display).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "hermes-monitor",
+        title: "Hermes · Connected",
+        body: "Monitoring for approvals and updates",
+      }),
+    );
     expect(getMonitorStatus()).toBe("running");
     m.display.mockClear();
+    // Unchanged pulse does not re-emit monitor notification
+    m.change?.();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.display).not.toHaveBeenCalled();
+    // Live running tool pulse updates with escaped HTML & onlyAlertOnce
+    m.state.sessions = [{ id: "s1", title: "A & <B>" }];
+    m.state.chats = {
+      s1: {
+        running: true,
+        prompts: [],
+        blocks: [{ type: "tool.start", payload: { name: "bash" } }],
+      },
+    };
+    m.change?.();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.display).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "hermes-monitor",
+        title: "Hermes · 1 running",
+        body: "A &amp; &lt;B&gt; · running bash",
+        android: expect.objectContaining({ onlyAlertOnce: true, channelId: "hermes-monitor" }),
+      }),
+    );
+    m.display.mockClear();
+    m.state.sessions = [];
+    m.state.chats = {};
     m.state.connection = "reconnecting";
     m.failDisplay = true;
     m.change?.();
@@ -297,7 +421,11 @@ describe("native notification adapter", () => {
     m.change?.();
     await new Promise((r) => setTimeout(r, 0));
     expect(m.display).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "hermes-monitor", body: "Connection: reconnecting" }),
+      expect.objectContaining({
+        id: "hermes-monitor",
+        title: "Hermes · Reconnecting…",
+        body: "Reconnecting to Hermes",
+      }),
     );
     let releaseStop!: () => void;
     m.stopGate = new Promise<void>((r) => {

@@ -21,7 +21,20 @@ class Tests(unittest.TestCase):
         ctx = Context()
         plugin.register(ctx)
         self.addCleanup(plugin._notifier.close)
-        self.assertEqual(set(ctx.hooks), {"on_human_input_request", "on_human_input_resolved", "post_llm_call", "on_session_end"})
+        self.assertEqual(set(ctx.hooks), {"on_human_input_request", "on_human_input_resolved", "post_llm_call", "on_session_end", "on_cron_failed", "on_subagent_failed"})
+
+    def test_registration_tolerates_older_registry(self):
+        core = {"on_human_input_request", "on_human_input_resolved", "post_llm_call", "on_session_end"}
+        class OlderContext:
+            def __init__(self): self.hooks = {}
+            def register_hook(self, name, callback):
+                if name not in core:
+                    raise ValueError(f"unknown hook: {name}")
+                self.hooks[name] = callback
+        ctx = OlderContext()
+        plugin.register(ctx)
+        self.addCleanup(plugin._notifier.close)
+        self.assertEqual(set(ctx.hooks), core)
 
     def test_bounded_nonblocking_and_dedup(self):
         n = plugin.Notifier(capacity=1, start=False)
@@ -108,5 +121,134 @@ class Tests(unittest.TestCase):
         n.thread.join(1)
         self.assertEqual(len(calls), 1)
         self.assertFalse(n.thread.is_alive())
+
+    def _capture_send(self, config_dict, items):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def read(self, n): return b""
+        reqs = []
+        class Opener:
+            def open(self, req, timeout):
+                reqs.append(req)
+                return Response()
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "config.json"
+            p.write_text(json.dumps(config_dict))
+            n = plugin.Notifier(p, start=False)
+            with patch.object(plugin, "build_opener", return_value=Opener()):
+                for item in items:
+                    n._send(item)
+        return reqs
+
+    def test_priority_and_tags_headers(self):
+        n = plugin.Notifier(start=False)
+        n.human_request(session_id="s1", request_id="r1", kind="approval")
+        n.human_request(session_id="s1", request_id="r2", kind="clarify")
+        n.human_request(session_id="s1", request_id="r3", kind="sudo")
+        n.session_end(session_id="s2", turn_id="t1", failed=True, completed=False)
+        n.post_llm(session_id="s3", turn_id="t2", user_message="hello")
+        n.session_end(session_id="s3", turn_id="t2", completed=True)
+        n.session_end(session_id="s4", turn_id="t3", interrupted=True, completed=False)
+        items = [n.queue.get_nowait() for _ in range(n.queue.qsize())]
+        reqs = self._capture_send({"publish_url": "http://127.0.0.1:9130", "topic": "a"}, items)
+        self.assertEqual(len(reqs), 6)
+        for req in reqs[:3]:
+            self.assertEqual(req.get_header("Priority"), "high")
+            self.assertEqual(req.get_header("Tags"), "rotating_light")
+            self.assertEqual(req.data, b"Hermes needs your input")
+        self.assertEqual(reqs[3].get_header("Priority"), "high")
+        self.assertEqual(reqs[3].get_header("Tags"), "warning")
+        self.assertEqual(reqs[3].data, b"Hermes turn ended")
+        self.assertEqual(reqs[4].get_header("Priority"), "default")
+        self.assertEqual(reqs[4].get_header("Tags"), "white_check_mark")
+        self.assertEqual(reqs[4].data, b"Hermes turn finished")
+        self.assertEqual(reqs[5].get_header("Priority"), "default")
+        self.assertEqual(reqs[5].get_header("Tags"), "white_check_mark")
+        self.assertEqual(reqs[5].data, b"Hermes turn ended")
+
+    def test_include_session_title_opt_in(self):
+        n = plugin.Notifier(start=False)
+        long_title = "Fix\r\nauth\tbug\x00 " + ("x" * 80)
+        n.human_request(
+            session_id="s1",
+            request_id="r1",
+            kind="approval",
+            session_title=long_title,
+            prompt="secret prompt",
+            command="rm -rf /secret",
+        )
+        n.human_request(session_id="s2", request_id="r2", kind="approval", session_title="   \n\t  ")
+        n.human_request(
+            session_id="s3",
+            request_id="r3",
+            kind="approval",
+            session_title="Deploy 🚀 — 日本語 fix",
+        )
+        n.human_request(
+            session_id="s4",
+            request_id="r4",
+            kind="approval",
+            session_title="🚀 — こんにちは",
+        )
+        items = [n.queue.get_nowait() for _ in range(n.queue.qsize())]
+        # Default (flag omitted): Title stays "Hermes".
+        reqs_off = self._capture_send({"publish_url": "http://127.0.0.1:9130", "topic": "a"}, items)
+        for req in reqs_off:
+            self.assertEqual(req.get_header("Title"), "Hermes")
+        # Explicit False: Title stays "Hermes".
+        reqs_false = self._capture_send(
+            {"publish_url": "http://127.0.0.1:9130", "topic": "a", "include_session_title": False},
+            items,
+        )
+        self.assertEqual(reqs_false[0].get_header("Title"), "Hermes")
+        # Opt-in True: sanitized printable ASCII, capped to 60 chars, never leaks prompt/command.
+        reqs_on = self._capture_send(
+            {"publish_url": "http://127.0.0.1:9130", "topic": "a", "include_session_title": True},
+            items,
+        )
+        title_header = reqs_on[0].get_header("Title")
+        self.assertTrue(title_header.isascii())
+        self.assertTrue(title_header.startswith("Hermes - "))
+        safe_part = title_header[len("Hermes - "):]
+        self.assertLessEqual(len(safe_part), 60)
+        self.assertNotIn("\n", title_header)
+        self.assertNotIn("\r", title_header)
+        self.assertNotIn("\x00", title_header)
+        self.assertNotIn("secret", title_header)
+        self.assertNotIn(b"secret", reqs_on[0].data)
+        self.assertEqual(reqs_on[1].get_header("Title"), "Hermes")
+        mixed_title = reqs_on[2].get_header("Title")
+        self.assertTrue(mixed_title.isascii())
+        self.assertEqual(mixed_title, "Hermes - Deploy fix")
+        non_ascii_only_title = reqs_on[3].get_header("Title")
+        self.assertTrue(non_ascii_only_title.isascii())
+        self.assertEqual(non_ascii_only_title, "Hermes")
+
+    def test_cron_failed_and_subagent_failed(self):
+        n = plugin.Notifier(start=False)
+        n.cron_failed(job_id="nightly", run_id="run-1", session_title="Nightly backup")
+        n.cron_failed(job_id="nightly", run_id="run-1", session_title="Nightly backup")
+        n.subagent_failed(session_id="sess-9", task_id="sub-7", session_title="Refactor parser")
+        n.subagent_failed(session_id="sess-9", task_id="sub-7", session_title="Refactor parser")
+        self.assertEqual(n.queue.qsize(), 2)
+        items = [n.queue.get_nowait() for _ in range(2)]
+        reqs = self._capture_send(
+            {"publish_url": "http://127.0.0.1:9130", "topic": "a", "include_session_title": True},
+            items,
+        )
+        self.assertEqual(reqs[0].data, b"Hermes scheduled job failed")
+        self.assertEqual(reqs[0].get_header("Priority"), "high")
+        self.assertEqual(reqs[0].get_header("Tags"), "warning")
+        self.assertEqual(reqs[0].get_header("Title"), "Hermes - Nightly backup")
+        self.assertTrue(reqs[0].get_header("Title").isascii())
+        self.assertEqual(reqs[0].get_header("Click"), "hermesmobile://ops")
+
+        self.assertEqual(reqs[1].data, b"Hermes background task failed")
+        self.assertEqual(reqs[1].get_header("Priority"), "high")
+        self.assertEqual(reqs[1].get_header("Tags"), "warning")
+        self.assertEqual(reqs[1].get_header("Title"), "Hermes - Refactor parser")
+        self.assertTrue(reqs[1].get_header("Title").isascii())
+        self.assertEqual(reqs[1].get_header("Click"), "hermesmobile://session/sess-9")
 
 if __name__ == "__main__": unittest.main()

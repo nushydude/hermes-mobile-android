@@ -83,7 +83,13 @@ export function VoiceSheet({
 }: Props) {
   const insets = useSafeAreaInsets();
   const traceRef = useRef<number | null>(null);
-  const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true });
+  const recorder = useAudioRecorder({
+    ...RecordingPresets.HIGH_QUALITY,
+    sampleRate: 16000,
+    numberOfChannels: 1,
+    bitRate: 32000,
+    isMeteringEnabled: true,
+  });
   const promptCount = useAppStore((s) => s.chats[sessionId]?.prompts.length ?? 0);
   const recording = useAudioRecorderState(recorder, 100);
   const recordingRef = useRef(recording);

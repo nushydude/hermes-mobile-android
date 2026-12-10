@@ -125,8 +125,21 @@ export function snapshotChat(
     prompts: Array.isArray(s.prompts) ? s.prompts : [],
     running: !!s.running,
     usage: obj(s.info).usage ?? previous.usage,
-    ...(clearStream ? { liveText: "", blocks: [], partialUnavailable: false } : {}),
+    ...(clearStream
+      ? { liveText: "", blocks: [], partialUnavailable: false, moaStatus: null }
+      : {}),
   };
+}
+function nextFallbackId(existing: Array<{ id: string }>, prefix: string): string {
+  let max = 0;
+  const head = `${prefix}-`;
+  for (const item of existing) {
+    if (item.id.startsWith(head)) {
+      const n = Number(item.id.slice(head.length));
+      if (Number.isSafeInteger(n) && n > max) max = n;
+    }
+  }
+  return `${prefix}-${max + 1}`;
 }
 export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
   const p = obj(event.payload),
@@ -141,10 +154,18 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
   if (next.snapshot && nextGen !== undefined && next.snapshot.execution_generation !== nextGen)
     next.snapshot = { ...next.snapshot, execution_generation: nextGen };
   if (type === "message.start")
-    next = { ...next, running: true, liveText: "", blocks: [], partialUnavailable: false };
+    next = {
+      ...next,
+      running: true,
+      liveText: "",
+      blocks: [],
+      partialUnavailable: false,
+      moaStatus: null,
+    };
   else if (type === "message.delta" && typeof p.text === "string") next.liveText += p.text;
   else if (type === "message.complete") {
     next.running = false;
+    next.moaStatus = null;
     if (typeof p.text === "string") {
       next.liveText = "";
       next.messages = [
@@ -172,7 +193,7 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
           : x,
       );
   } else if (type === "session.replay_gap")
-    next = { ...next, liveText: "", blocks: [], partialUnavailable: true };
+    next = { ...next, liveText: "", blocks: [], partialUnavailable: true, moaStatus: null };
   else if (type === "session.info") {
     if (next.snapshot)
       next.snapshot = { ...next.snapshot, info: { ...obj(next.snapshot.info), ...p } };
@@ -187,7 +208,85 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
     ];
   else if (["approval.settled", "approval.cancelled", "clarify.settled"].includes(type))
     next.prompts = next.prompts.filter((x) => obj(x).prompt_id !== p.prompt_id);
-  else if (
+  else if (type === "tool.output_risk") {
+    const toolId = String(p.tool_id ?? p.tool_call_id ?? p.id ?? "");
+    const existing = next.riskAlerts ?? [];
+    const alertId =
+      toolId ||
+      String(obj(event).sequence ?? obj(event).seq ?? p.id ?? nextFallbackId(existing, "risk"));
+    const findings = Array.isArray(p.findings)
+      ? p.findings.map((f) =>
+          typeof f === "string" ? f : String(obj(f).message ?? obj(f).label ?? obj(f).pattern ?? f),
+        )
+      : [];
+    const alert = {
+      id: alertId,
+      toolId,
+      name: String(p.name ?? p.tool_name ?? "tool"),
+      risk: String(p.risk ?? p.level ?? p.severity ?? "medium"),
+      findings,
+      redacted: Boolean(p.redacted),
+    };
+    const filtered = toolId ? existing.filter((a) => a.toolId !== toolId) : existing;
+    next.riskAlerts = [...filtered, alert].slice(-20);
+  } else if (type === "todo.updated") {
+    const rawTodos = Array.isArray(p.todos) ? p.todos : Array.isArray(p.items) ? p.items : null;
+    if (rawTodos !== null) {
+      next.todos = rawTodos.map((item) => {
+        if (typeof item === "string") {
+          return { content: item, status: "pending" };
+        }
+        const row = obj(item);
+        const content = String(row.content ?? row.title ?? row.text ?? row.task ?? "");
+        const status = String(row.status ?? (row.completed || row.done ? "completed" : "pending"));
+        return row.id != null ? { id: String(row.id), content, status } : { content, status };
+      });
+    }
+  } else if (type === "review.summary") {
+    if (typeof p.text === "string" && p.text.trim()) {
+      const existing = next.reviewSummaries ?? [];
+      const id = String(
+        p.id ?? obj(event).sequence ?? obj(event).seq ?? nextFallbackId(existing, "review"),
+      );
+      next.reviewSummaries = [...existing, { id, text: p.text.trim() }].slice(-10);
+    }
+  } else if (type === "btw.complete" || type === "background.complete") {
+    const rawText = p.text ?? p.answer ?? p.output ?? p.error ?? "";
+    const text = typeof rawText === "string" ? rawText : String(rawText);
+    const ok = typeof p.ok === "boolean" ? p.ok : !p.error;
+    const kind: "btw" | "background" = type === "btw.complete" ? "btw" : "background";
+    const existing = next.btwReplies ?? [];
+    const id = String(
+      p.id ??
+        p.task_id ??
+        p.request_id ??
+        obj(event).sequence ??
+        obj(event).seq ??
+        nextFallbackId(existing, kind),
+    );
+    next.btwReplies = [...existing, { id, text, ok, kind }].slice(-10);
+  } else if (type === "moa.phase" || type === "moa.progress" || type === "moa.aggregating") {
+    const prev = next.moaStatus ?? {};
+    const phase =
+      typeof p.phase === "string"
+        ? p.phase
+        : typeof p.name === "string"
+          ? p.name
+          : type === "moa.aggregating"
+            ? (prev.phase ?? "aggregating")
+            : prev.phase;
+    next.moaStatus = {
+      ...prev,
+      ...(phase !== undefined ? { phase } : {}),
+      ...(typeof p.completed === "number" ? { completed: p.completed } : {}),
+      ...(typeof p.total === "number" ? { total: p.total } : {}),
+      ...(type === "moa.aggregating"
+        ? { aggregating: typeof p.aggregating === "boolean" ? p.aggregating : true }
+        : typeof p.aggregating === "boolean"
+          ? { aggregating: p.aggregating }
+          : {}),
+    };
+  } else if (
     /^(reasoning\.|thinking\.|tool\.|todo\.|status\.|subagent\.|message\.interim|error|notice)/.test(
       type,
     )

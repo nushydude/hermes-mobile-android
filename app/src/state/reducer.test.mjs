@@ -165,3 +165,159 @@ test("session info merges partial metadata without changing snapshot fences", ()
     null,
   );
 });
+
+test("tool.output_risk is intercepted, deduped by tool_id, and capped at 20", () => {
+  let chat = emptyChat();
+  chat = reduceEvent(chat, {
+    type: "tool.output_risk",
+    payload: {
+      tool_id: "t1",
+      name: "terminal",
+      risk: "high",
+      findings: ["api_key", { message: "secret_token" }],
+      redacted: true,
+    },
+  });
+  assert.equal(chat.blocks.length, 0);
+  assert.equal(chat.riskAlerts.length, 1);
+  assert.deepEqual(chat.riskAlerts[0], {
+    id: "t1",
+    toolId: "t1",
+    name: "terminal",
+    risk: "high",
+    findings: ["api_key", "secret_token"],
+    redacted: true,
+  });
+
+  // Dedupe by tool_id replaces previous entry
+  chat = reduceEvent(chat, {
+    type: "tool.output_risk",
+    payload: {
+      tool_id: "t1",
+      name: "terminal",
+      risk: "critical",
+      findings: ["private_key"],
+      redacted: false,
+    },
+  });
+  assert.equal(chat.riskAlerts.length, 1);
+  assert.equal(chat.riskAlerts[0].risk, "critical");
+
+  // Cap at last 20
+  for (let i = 2; i <= 25; i++) {
+    chat = reduceEvent(chat, {
+      type: "tool.output_risk",
+      payload: { tool_id: `t${i}`, name: "shell", risk: "medium", findings: [] },
+    });
+  }
+  assert.equal(chat.riskAlerts.length, 20);
+  assert.equal(chat.riskAlerts[0].toolId, "t6");
+  assert.equal(chat.riskAlerts[19].toolId, "t25");
+});
+
+test("todo.updated is intercepted and normalizes todos or items", () => {
+  let chat = emptyChat();
+  chat = reduceEvent(chat, {
+    type: "todo.updated",
+    payload: {
+      todos: [
+        { id: 1, content: "Parse diffs", status: "completed" },
+        { content: "Render view", status: "in_progress" },
+      ],
+    },
+  });
+  assert.equal(chat.blocks.length, 0);
+  assert.deepEqual(chat.todos, [
+    { id: "1", content: "Parse diffs", status: "completed" },
+    { content: "Render view", status: "in_progress" },
+  ]);
+
+  chat = reduceEvent(chat, {
+    type: "todo.updated",
+    payload: {
+      items: ["Plain task", { id: "a", title: "Done task", done: true }],
+    },
+  });
+  assert.deepEqual(chat.todos, [
+    { content: "Plain task", status: "pending" },
+    { id: "a", content: "Done task", status: "completed" },
+  ]);
+});
+
+test("review.summary ignores empty text, appends trimmed summaries, and caps at 10", () => {
+  let chat = emptyChat();
+  chat = reduceEvent(chat, { type: "review.summary", payload: { text: "   " } });
+  assert.equal(chat.reviewSummaries, undefined);
+
+  for (let i = 1; i <= 12; i++) {
+    chat = reduceEvent(chat, {
+      type: "review.summary",
+      sequence: i,
+      payload: { text: `  Review ${i}  ` },
+    });
+  }
+  assert.equal(chat.reviewSummaries.length, 10);
+  assert.deepEqual(chat.reviewSummaries[0], { id: "3", text: "Review 3" });
+  assert.deepEqual(chat.reviewSummaries[9], { id: "12", text: "Review 12" });
+});
+
+test("btw.complete and background.complete extract replies and cap at 10", () => {
+  let chat = emptyChat();
+  chat = reduceEvent(chat, {
+    type: "btw.complete",
+    payload: { id: "b1", answer: "Quick answer" },
+  });
+  chat = reduceEvent(chat, {
+    type: "background.complete",
+    payload: { task_id: "bg1", error: "Timed out" },
+  });
+  assert.deepEqual(chat.btwReplies, [
+    { id: "b1", text: "Quick answer", ok: true, kind: "btw" },
+    { id: "bg1", text: "Timed out", ok: false, kind: "background" },
+  ]);
+
+  for (let i = 3; i <= 13; i++) {
+    chat = reduceEvent(chat, {
+      type: "btw.complete",
+      payload: { id: `b${i}`, output: `Reply ${i}`, ok: true },
+    });
+  }
+  assert.equal(chat.btwReplies.length, 10);
+  assert.equal(chat.btwReplies[0].id, "b4");
+  assert.equal(chat.btwReplies[9].id, "b13");
+});
+
+test("moa events update moaStatus and clear on message.start and message.complete", () => {
+  let chat = emptyChat();
+  chat = reduceEvent(chat, {
+    type: "moa.phase",
+    payload: { phase: "propose", total: 3 },
+  });
+  assert.deepEqual(chat.moaStatus, { phase: "propose", total: 3 });
+
+  chat = reduceEvent(chat, {
+    type: "moa.progress",
+    payload: { completed: 2, total: 3 },
+  });
+  assert.deepEqual(chat.moaStatus, { phase: "propose", completed: 2, total: 3 });
+
+  chat = reduceEvent(chat, {
+    type: "moa.aggregating",
+    payload: {},
+  });
+  assert.deepEqual(chat.moaStatus, {
+    phase: "propose",
+    completed: 2,
+    total: 3,
+    aggregating: true,
+  });
+
+  chat = reduceEvent(chat, { type: "message.start", payload: {} });
+  assert.equal(chat.moaStatus, null);
+
+  chat = reduceEvent(chat, { type: "moa.aggregating", payload: { phase: "synth" } });
+  assert.deepEqual(chat.moaStatus, { phase: "synth", aggregating: true });
+
+  chat = reduceEvent(chat, { type: "message.complete", payload: { text: "Final" } });
+  assert.equal(chat.moaStatus, null);
+});

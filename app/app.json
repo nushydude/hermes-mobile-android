@@ -15,7 +15,7 @@
       "package": "net.taild39a23.hermesmobile",
       "versionCode": 25,
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#141B1F",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -62,10 +62,11 @@
           "microphonePermission": "Allow Hermes Mobile to record a message.",
           "recordAudioAndroid": true,
           "enableBackgroundRecording": false,
-          "enableBackgroundPlayback": false
+          "enableBackgroundPlayback": true
         }
       ],
-      "./plugins/withIncomingShares"
+      "./plugins/withIncomingShares",
+      "./plugins/withMissionControlAndroid"
     ]
   }
 }

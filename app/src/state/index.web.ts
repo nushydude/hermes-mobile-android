@@ -306,12 +306,61 @@ export const appManager = {
   retryCreateSession: unavailable,
   resolvePendingCreate: async (id: string) => id,
   command: unavailable,
+  sendBtw: async (sessionId: string, text: string): Promise<void> => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const chat = state.chats[sessionId] ?? emptyChat();
+    const entry = {
+      id: `btw-${++nextSubmission}`,
+      text: `Side reply to "${trimmed}"`,
+      ok: true,
+      kind: "btw" as const,
+    };
+    update({
+      chats: {
+        ...state.chats,
+        [sessionId]: {
+          ...chat,
+          btwReplies: [...(chat.btwReplies ?? []), entry],
+        },
+      },
+    });
+  },
+  dismissBtw: (sessionId: string, id: string): void => {
+    const chat = state.chats[sessionId];
+    if (!chat?.btwReplies?.length) return;
+    const btwReplies = chat.btwReplies.filter((entry) => entry.id !== id);
+    if (btwReplies.length === chat.btwReplies.length) return;
+    update({
+      chats: {
+        ...state.chats,
+        [sessionId]: { ...chat, btwReplies },
+      },
+    });
+  },
+  dismissRiskAlert: (sessionId: string, id: string): void => {
+    const chat = state.chats[sessionId];
+    if (!chat?.riskAlerts?.length) return;
+    const riskAlerts = chat.riskAlerts.filter((entry) => entry.id !== id);
+    if (riskAlerts.length === chat.riskAlerts.length) return;
+    update({
+      chats: {
+        ...state.chats,
+        [sessionId]: { ...chat, riskAlerts },
+      },
+    });
+  },
   stop: unavailable,
   setConversationMode: unavailable,
   respondApproval: unavailable,
   respondClarify: unavailable,
   speakAudio: unavailable,
   uploadImage: unavailable,
+  attachDocument: async (
+    _sessionId: string,
+    _path: string,
+    _kind: "pdf" | "file",
+  ): Promise<unknown> => unavailable(),
   cancelQueued: unavailable,
   discardOutbox: unavailable,
   discardQueuedEdit: unavailable,

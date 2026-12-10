@@ -1,3 +1,5 @@
+export type DeepLinkAction = "inbox" | "ops";
+export const subscribeDeepLinkAction = (_listener: (action: DeepLinkAction) => void) => () => {};
 export const getMonitorStatus = () => "off" as const;
 export const subscribeMonitorStatus = (_listener: () => void) => () => {};
 export const registerNotifications = () => {};

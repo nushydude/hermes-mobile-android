@@ -15,6 +15,16 @@ _LIMIT = 256
 _TOPIC = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
+def _sanitize_title(value):
+    if not isinstance(value, str):
+        return None
+    cleaned = re.sub(r"[^\x20-\x7e]+", " ", value)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return None
+    return cleaned[:60].strip() or None
+
+
 def _valid_config(raw):
     if not isinstance(raw, dict):
         return None
@@ -32,7 +42,8 @@ def _valid_config(raw):
         _ = parts.port
         if token is not None and (not isinstance(token, str) or not token or "\n" in token or "\r" in token):
             return None
-        return base.rstrip("/") + "/" + topic, token
+        include_title = raw.get("include_session_title") is True
+        return base.rstrip("/") + "/" + topic, token, include_title
     except (ValueError, TypeError):
         return None
 
@@ -80,11 +91,15 @@ class Notifier:
         if not self._identity(sid) or not self._identity(rid) or kind not in ("approval", "clarify", "sudo"):
             return
         seq = hashlib.sha256((sid + "\0" + rid).encode()).hexdigest()[:32]
+        meta = {"priority": "high", "tags": "rotating_light"}
+        title = _sanitize_title(kw.get("session_title"))
+        if title:
+            meta["title"] = title
         with self.lock:
             key = ("request", sid, rid)
             if key in self.seen:
                 return
-            if self._enqueue(("publish", sid, seq, "Hermes needs your input")):
+            if self._enqueue(("publish", sid, seq, meta, "Hermes needs your input")):
                 self._remember(self.seen, key)
                 self._remember(self.pending, (sid, rid), seq)
 
@@ -117,23 +132,80 @@ class Notifier:
             key = ("end", sid, tid)
             if eligible is False or key in self.seen:
                 return
-            if kw.get("failed") is True or kw.get("interrupted") is True:
+            if kw.get("failed") is True:
                 body = "Hermes turn ended"
+                priority, tags = "high", "warning"
+            elif kw.get("interrupted") is True:
+                body = "Hermes turn ended"
+                priority, tags = "default", "white_check_mark"
             elif kw.get("completed") is True and eligible is True:
                 body = "Hermes turn finished"
+                priority, tags = "default", "white_check_mark"
             else:
                 return
-            if self._enqueue(("publish", sid, None, body)):
+            meta = {"priority": priority, "tags": tags}
+            title = _sanitize_title(kw.get("session_title"))
+            if title:
+                meta["title"] = title
+            if self._enqueue(("publish", sid, None, meta, body)):
                 self._remember(self.seen, key)
+
+    def cron_failed(self, **kw):
+        raw_sid = kw.get("session_id")
+        sid = raw_sid if self._identity(raw_sid) else None
+        raw_jid = kw.get("run_id") or kw.get("job_id") or kw.get("id")
+        jid = raw_jid if self._identity(raw_jid) else None
+        meta = {"priority": "high", "tags": "warning"}
+        title = _sanitize_title(kw.get("session_title"))
+        if title:
+            meta["title"] = title
+        with self.lock:
+            if sid is not None or jid is not None:
+                key = ("cron_failed", sid, jid)
+                if key in self.seen:
+                    return
+                if self._enqueue(("publish", sid, None, meta, "Hermes scheduled job failed")):
+                    self._remember(self.seen, key)
+            else:
+                self._enqueue(("publish", None, None, meta, "Hermes scheduled job failed"))
+
+    def subagent_failed(self, **kw):
+        raw_sid = kw.get("session_id")
+        sid = raw_sid if self._identity(raw_sid) else None
+        raw_tid = kw.get("task_id") or kw.get("subagent_id") or kw.get("id")
+        tid = raw_tid if self._identity(raw_tid) else None
+        meta = {"priority": "high", "tags": "warning"}
+        title = _sanitize_title(kw.get("session_title"))
+        if title:
+            meta["title"] = title
+        with self.lock:
+            if sid is not None or tid is not None:
+                key = ("subagent_failed", sid, tid)
+                if key in self.seen:
+                    return
+                if self._enqueue(("publish", sid, None, meta, "Hermes background task failed")):
+                    self._remember(self.seen, key)
+            else:
+                self._enqueue(("publish", None, None, meta, "Hermes background task failed"))
 
     def _send(self, item):
         try:
             config = _valid_config(json.loads(self.path.read_text(encoding="utf-8-sig")))
             if not config:
                 return
-            url, token = config
-            action, sid, seq, body = item
-            headers = {"Title": "Hermes", "Click": "hermesmobile://session/" + quote(sid, safe="")}
+            url, token, include_title = config
+            if len(item) == 4:
+                action, sid, seq, body = item
+                meta = None
+            else:
+                action, sid, seq, meta, body = item
+            title = "Hermes"
+            if include_title and isinstance(meta, dict):
+                safe_title = _sanitize_title(meta.get("title"))
+                if safe_title:
+                    title = f"Hermes - {safe_title}"
+            click = "hermesmobile://session/" + quote(sid, safe="") if sid else "hermesmobile://ops"
+            headers = {"Title": title, "Click": click}
             if token:
                 headers["Authorization"] = "Bearer " + token
             if action == "clear":
@@ -141,6 +213,11 @@ class Notifier:
             else:
                 if seq:
                     headers["X-Sequence-ID"] = seq
+                if isinstance(meta, dict):
+                    if meta.get("priority"):
+                        headers["Priority"] = meta["priority"]
+                    if meta.get("tags"):
+                        headers["Tags"] = meta["tags"]
                 request = Request(url, data=body.encode("utf-8"), method="POST", headers=headers)
             # Refuse redirects so an authentication header cannot leave the intended host.
             with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=3) as response:
@@ -176,3 +253,11 @@ def register(ctx):
     ctx.register_hook("on_human_input_resolved", _notifier.human_resolved)
     ctx.register_hook("post_llm_call", _notifier.post_llm)
     ctx.register_hook("on_session_end", _notifier.session_end)
+    for hook_name, handler in (
+        ("on_cron_failed", _notifier.cron_failed),
+        ("on_subagent_failed", _notifier.subagent_failed),
+    ):
+        try:
+            ctx.register_hook(hook_name, handler)
+        except Exception:
+            pass

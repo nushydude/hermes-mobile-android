@@ -99,6 +99,10 @@ function switchOrigin(next: string) {
             childSessionId:
               typeof x.childSessionId === "string" ? x.childSessionId.slice(0, 2000) : null,
             summary: typeof x.summary === "string" ? x.summary.slice(0, 2000) : null,
+            ...(typeof x.lastTool === "string" ? { lastTool: x.lastTool.slice(0, 2000) } : {}),
+            ...(typeof x.lastThinking === "string"
+              ? { lastThinking: x.lastThinking.slice(0, 2000) }
+              : {}),
           }));
         const current = targetSessions[entry[0]] ?? [];
         const currentIds = new Set(current.map((task) => task.id));
@@ -179,7 +183,7 @@ appManager.subscribeVoiceEvents((event) => {
       event.session_id,
       next,
       event.type === "subagent.complete",
-      event.type !== "subagent.progress",
+      !["subagent.progress", "subagent.tool", "subagent.thinking"].includes(event.type),
     );
 });
 export const taskStore = {
@@ -244,5 +248,63 @@ export const taskStore = {
       return;
     if (result?.found !== true) throw new Error("Task was not found. Refresh to check its status.");
     save(session, projectTaskInterrupt(sessions[session] ?? empty, child, true));
+  },
+  steer: async (
+    scopeOrigin: string,
+    session: string,
+    child: string,
+    text: string,
+    epoch: number,
+  ): Promise<void> => {
+    if (
+      appManager.getEndpointEpoch() !== epoch ||
+      appManager.getConfiguredOrigin() !== scopeOrigin ||
+      appManager.getState().activeSessionId !== session
+    )
+      throw new Error("Conversation changed");
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error("Steering message cannot be empty");
+    const result = await appManager.request<{ status?: string }>("subagent.steer", {
+      session_id: session,
+      subagent_id: child,
+      text: trimmed,
+    });
+    if (
+      appManager.getEndpointEpoch() !== epoch ||
+      appManager.getConfiguredOrigin() !== scopeOrigin ||
+      appManager.getState().activeSessionId !== session
+    )
+      return;
+    if (result?.status === "rejected") {
+      throw new Error("Subagent rejected steering message");
+    }
+  },
+  tail: async (
+    scopeOrigin: string,
+    session: string,
+    child: string,
+    epoch: number,
+  ): Promise<string> => {
+    if (
+      appManager.getEndpointEpoch() !== epoch ||
+      appManager.getConfiguredOrigin() !== scopeOrigin ||
+      appManager.getState().activeSessionId !== session
+    )
+      throw new Error("Conversation changed");
+    const result = await appManager.request<{
+      available?: boolean;
+      text?: string;
+      truncated?: boolean;
+    }>("subagent.tail", {
+      session_id: session,
+      subagent_id: child,
+    });
+    if (
+      appManager.getEndpointEpoch() !== epoch ||
+      appManager.getConfiguredOrigin() !== scopeOrigin ||
+      appManager.getState().activeSessionId !== session
+    )
+      throw new Error("Conversation changed");
+    return typeof result?.text === "string" ? result.text : "";
   },
 };

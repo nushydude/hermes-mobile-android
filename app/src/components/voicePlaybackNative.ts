@@ -8,6 +8,7 @@ export function nativeVoicePlayback(
   synthesize: Synthesize,
   valid: () => boolean,
   onStarted?: () => void,
+  shouldPlayInBackground: () => boolean = () => false,
 ): PlaybackAdapter {
   return {
     acquire: async (text, signal) => {
@@ -73,7 +74,12 @@ export function nativeVoicePlayback(
         check();
         await waitVoiceCleanup();
         check();
-        await queueVoiceAudioMode(setAudioModeAsync, false, () => !signal.aborted && valid());
+        await queueVoiceAudioMode(
+          setAudioModeAsync,
+          false,
+          () => !signal.aborted && valid(),
+          shouldPlayInBackground(),
+        );
         check();
         player = createAudioPlayer(file.uri);
         const current = player;

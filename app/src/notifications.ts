@@ -11,14 +11,16 @@ import * as SQLite from "expo-sqlite";
 import { appManager } from "./state";
 import {
   eventKey,
+  routeFromUrl,
   safeChoices,
-  sessionFromUrl,
   sessionUrl,
   taskTerminalKey,
 } from "./notificationCore";
 import { getMonitorMode, subscribeMonitorMode } from "./preferences";
 import { notificationText, notificationLiteral } from "./notificationText";
 import { monitorStatus } from "./components/monitorStatus";
+import { formatMonitorPulse } from "./components/monitorPulse";
+import { missionControlNative } from "./components/missionControlNative";
 
 let db: SQLite.SQLiteDatabase | null = null;
 const seenFallback = new Set<string>();
@@ -44,12 +46,14 @@ function hasSeen(key: string): boolean {
     return seenFallback.has(key);
   }
 }
-const channel = "hermes-events";
+const urgentChannel = "hermes-urgent";
+const eventsChannel = "hermes-events";
+const tasksChannel = "hermes-tasks";
 const serviceChannel = "hermes-monitor";
 const idFor = (origin: string, session: string, prompt: string) =>
   `prompt:${encodeURIComponent(JSON.stringify([origin, session, prompt]))}`;
 let runnerResolve: (() => void) | null = null;
-let lastStatus = "";
+let lastPulseKey = "";
 let started = false,
   starting = false,
   idle: ReturnType<typeof setTimeout> | null = null;
@@ -57,7 +61,30 @@ let serviceTail = Promise.resolve();
 let notificationTail = Promise.resolve();
 let monitorWatchInstalled = false,
   monitorFailed = false;
+let clearedMissionSnapshot = false;
 const monitorListeners = new Set<() => void>();
+export type DeepLinkAction = "inbox" | "ops";
+const deepLinkListeners = new Set<(action: DeepLinkAction) => void>();
+let pendingDeepLinkAction: DeepLinkAction | null = null;
+let routeGeneration = 0;
+export function subscribeDeepLinkAction(listener: (action: DeepLinkAction) => void): () => void {
+  deepLinkListeners.add(listener);
+  if (pendingDeepLinkAction !== null) {
+    const action = pendingDeepLinkAction;
+    pendingDeepLinkAction = null;
+    listener(action);
+  }
+  return () => {
+    deepLinkListeners.delete(listener);
+  };
+}
+function emitDeepLinkAction(action: DeepLinkAction) {
+  if (deepLinkListeners.size === 0) {
+    pendingDeepLinkAction = action;
+    return;
+  }
+  for (const listener of deepLinkListeners) listener(action);
+}
 function emitMonitorStatus() {
   for (const listener of monitorListeners) listener();
 }
@@ -102,11 +129,36 @@ function enqueue(work: () => Promise<void>) {
   notificationTail = notificationTail.catch(() => {}).then(work);
   return notificationTail;
 }
+function channelForEvent(type: string, payload: Record<string, unknown>): string {
+  if (type === "approval.request" || type === "clarify.request" || type === "tool.output_risk")
+    return urgentChannel;
+  if (type === "message.complete") {
+    return payload.status && payload.status !== "complete" && payload.status !== "interrupted"
+      ? urgentChannel
+      : eventsChannel;
+  }
+  if (type === "subagent.complete") {
+    return payload.status === "failed" || payload.status === "error" || payload.status === "timeout"
+      ? urgentChannel
+      : tasksChannel;
+  }
+  return eventsChannel;
+}
 async function channels() {
   await notifee.createChannel({
-    id: channel,
+    id: urgentChannel,
+    name: "Hermes urgent actions",
+    importance: AndroidImportance.HIGH,
+  });
+  await notifee.createChannel({
+    id: eventsChannel,
     name: "Hermes updates",
     importance: AndroidImportance.DEFAULT,
+  });
+  await notifee.createChannel({
+    id: tasksChannel,
+    name: "Hermes background tasks",
+    importance: AndroidImportance.LOW,
   });
   await notifee.createChannel({
     id: serviceChannel,
@@ -149,6 +201,7 @@ function stopService() {
       await notifee.stopForegroundService();
       started = false;
       starting = false;
+      lastPulseKey = "";
       emitMonitorStatus();
       runnerResolve?.();
       runnerResolve = null;
@@ -157,20 +210,33 @@ function stopService() {
     .catch(() => {});
 }
 function reconcileService() {
+  const state = appManager.getState();
+  if (!state.credentialsConfigured) {
+    pendingDeepLinkAction = null;
+    if (missionControlNative.available && !clearedMissionSnapshot) {
+      clearedMissionSnapshot = true;
+      void missionControlNative.clearSnapshot().catch(() => {});
+    }
+  } else {
+    clearedMissionSnapshot = false;
+  }
   const mode = getMonitorMode();
   if (mode === "off") return stopService();
-  const state = appManager.getState();
-  const busy = Object.values(state.chats).some((c) => c.running || c.prompts.length > 0);
-  if (started && state.connection !== lastStatus) {
-    lastStatus = state.connection;
+  const pulse = formatMonitorPulse(state);
+  const nextPulseKey = `${pulse.title}\0${pulse.body}`;
+  const busy = pulse.runningCount > 0 || pulse.urgentCount > 0;
+  if (started && nextPulseKey !== lastPulseKey) {
+    lastPulseKey = nextPulseKey;
     serviceTail = serviceTail
       .catch(() => {})
       .then(async () => {
         if (!started || getMonitorMode() === "off") return;
+        const latest = formatMonitorPulse(appManager.getState());
+        const latestKey = `${latest.title}\0${latest.body}`;
         await notifee.displayNotification({
           id: "hermes-monitor",
-          title: "Hermes connection monitor",
-          body: `Connection: ${appManager.getState().connection}`,
+          title: notificationLiteral(latest.title),
+          body: notificationLiteral(latest.body),
           android: {
             channelId: serviceChannel,
             asForegroundService: true,
@@ -182,9 +248,10 @@ function reconcileService() {
             pressAction: { id: "default" },
           },
         });
+        lastPulseKey = latestKey;
       })
       .catch(() => {
-        lastStatus = "";
+        lastPulseKey = "";
       });
   }
   if (mode === "whileturnruns" && !busy) {
@@ -214,11 +281,13 @@ function reconcileService() {
       }
       await channels();
       const current = appManager.getState();
+      const startPulse = formatMonitorPulse(current);
       if (
         AppState.currentState !== "active" ||
         getMonitorMode() === "off" ||
         (getMonitorMode() === "whileturnruns" &&
-          !Object.values(current.chats).some((c) => c.running || c.prompts.length))
+          startPulse.runningCount === 0 &&
+          startPulse.urgentCount === 0)
       ) {
         starting = false;
         emitMonitorStatus();
@@ -226,8 +295,8 @@ function reconcileService() {
       }
       await notifee.displayNotification({
         id: "hermes-monitor",
-        title: "Hermes connection monitor",
-        body: `Connection: ${appManager.getState().connection}`,
+        title: notificationLiteral(startPulse.title),
+        body: notificationLiteral(startPulse.body),
         android: {
           channelId: serviceChannel,
           asForegroundService: true,
@@ -235,12 +304,13 @@ function reconcileService() {
             AndroidForegroundServiceType.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
           ],
           ongoing: true,
+          onlyAlertOnce: true,
           pressAction: { id: "default" },
         },
       });
       started = true;
       starting = false;
-      lastStatus = current.connection;
+      lastPulseKey = `${startPulse.title}\0${startPulse.body}`;
       emitMonitorStatus();
     })
     .catch(() => {
@@ -293,10 +363,21 @@ export function setupNotifications() {
   };
 }
 async function route(url: string) {
-  const session = sessionFromUrl(url);
-  if (!session) return;
+  const parsed = routeFromUrl(url);
+  if (!parsed) return;
+  const gen = ++routeGeneration;
   await appManager.initialize();
-  if (appManager.getState().credentialsConfigured) await appManager.openSession(session);
+  if (gen !== routeGeneration || !appManager.getState().credentialsConfigured) return;
+  if (parsed.kind === "session") {
+    if (gen !== routeGeneration) return;
+    await appManager.openSession(parsed.sessionId, {
+      valid: () => gen === routeGeneration && appManager.getState().credentialsConfigured,
+    });
+    return;
+  }
+  if (gen !== routeGeneration) return;
+  appManager.goHome();
+  emitDeepLinkAction(parsed.kind);
 }
 async function routeNotification(data: Record<string, unknown>) {
   await appManager.initialize();
@@ -321,7 +402,7 @@ async function handleEvent(event: Event) {
     await notifee.displayNotification({
       title: "Could not respond to approval",
       body: "Open Hermes Mobile to check the request.",
-      android: { channelId: channel, pressAction: { id: "default" } },
+      android: { channelId: urgentChannel, pressAction: { id: "default" } },
     });
   }
 }
@@ -333,6 +414,7 @@ const notificationTypes = new Set([
   "clarify.settled",
   "message.complete",
   "subagent.complete",
+  "tool.output_risk",
 ]);
 export function notifyEvent(origin: string, event: any) {
   if (!notificationTypes.has(event?.type)) return Promise.resolve();
@@ -351,9 +433,13 @@ async function notifyEventNow(origin: string, event: any) {
     return;
   }
   if (
-    !["message.complete", "approval.request", "clarify.request", "subagent.complete"].includes(
-      event.type,
-    )
+    ![
+      "message.complete",
+      "approval.request",
+      "clarify.request",
+      "subagent.complete",
+      "tool.output_risk",
+    ].includes(event.type)
   )
     return;
   const key =
@@ -390,20 +476,15 @@ async function notifyEventNow(origin: string, event: any) {
   const title =
     state.sessions.find((row) => row.id === session)?.title ||
     (info && typeof info === "object" && "title" in info ? info.title : undefined);
-  const copy =
-    event.type === "subagent.complete"
-      ? {
-          title: "Background task update",
-          body: "Open the conversation to see the task result.",
-          expanded: "Open the conversation to see the task result.",
-        }
-      : notificationText(event.type, p, title);
+  const copy = notificationText(event.type, p, title);
   await notifee.displayNotification({
     id: prompt
       ? idFor(origin, session, prompt)
       : event.type === "subagent.complete"
         ? `task:${encodeURIComponent(key)}`
-        : `turn:${encodeURIComponent(JSON.stringify([origin, session]))}`,
+        : event.type === "tool.output_risk"
+          ? `risk:${encodeURIComponent(key)}`
+          : `turn:${encodeURIComponent(JSON.stringify([origin, session]))}`,
     title: notificationLiteral(copy.title),
     body: notificationLiteral(copy.body),
     data: {
@@ -414,7 +495,7 @@ async function notifyEventNow(origin: string, event: any) {
       generation: String(event.execution_generation ?? ""),
     },
     android: {
-      channelId: channel,
+      channelId: channelForEvent(event.type, p),
       pressAction: { id: "default" },
       actions,
       visibility: AndroidVisibility.PRIVATE,

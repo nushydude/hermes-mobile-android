@@ -71,7 +71,7 @@ export interface ClientOptions {
   onSubmitSent?: (submission: PendingSubmission) => void;
   /** The UI owns the input. AbortSignal fires on request.cancel or connection loss. */
   requestSecret?: (
-    method: "sudo" | "secret",
+    method: "sudo" | "secret" | "vault.code",
     params: Record<string, unknown>,
     signal: AbortSignal,
   ) => Promise<string>;
@@ -120,7 +120,8 @@ export class SessionUnavailableError extends Error {
     super("Session is unavailable");
   }
 }
-const bridge = /^(?:preview\.|terminal\.read$|window\.read$|tour$|theme\.|vault\.|setup_beat$)/;
+const bridge =
+  /^(?:preview\.|terminal\.read$|window\.read$|tour$|theme\.|vault\.(?!code$)|setup_beat$)/;
 const object = (value: unknown): RecordValue =>
   value && typeof value === "object" ? (value as RecordValue) : {};
 const isMissingSession = (error: unknown): error is JsonRpcGatewayError & { code: number } =>
@@ -154,6 +155,7 @@ export class CanonicalClient {
   private ticketController: AbortController | null = null;
   private cancelHandshake: (() => void) | null = null;
   private connecting: Promise<void> | null = null;
+  private probing: { generation: number; socket: SocketLike; promise: Promise<void> } | null = null;
   private readyWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
   private state: ConnectionState = "offline";
   private descriptor?: RuntimeDescription;
@@ -365,8 +367,9 @@ export class CanonicalClient {
       )
         throw new Error("Invalid runtime description");
       this.descriptor = description;
-      for (const session of [...this.sessions.values()])
-        await this.recoverSession(session, generation);
+      await Promise.all(
+        [...this.sessions.values()].map((session) => this.recoverSession(session, generation)),
+      );
       if (!this.desired || generation !== this.generation || this.socket !== socket)
         throw new Error("Connection cancelled");
       this.openedAt = Date.now();
@@ -387,7 +390,7 @@ export class CanonicalClient {
   }
 
   /** Immediately fence frames even if the platform closes the socket asynchronously. */
-  private retireSocket(): void {
+  private retireSocket(schedule = true): void {
     const socket = this.socket;
     if (!socket) return;
     this.socket = null;
@@ -398,7 +401,8 @@ export class CanonicalClient {
     if (this.desired && this.state !== "incompatible" && this.state !== "auth-failed") {
       if (isStableOpen(this.openedAt)) this.attempt = 0;
       this.openedAt = null;
-      this.scheduleReconnect();
+      if (schedule) this.scheduleReconnect();
+      else this.setState("reconnecting");
     }
   }
 
@@ -422,6 +426,7 @@ export class CanonicalClient {
   private resetTransport(): void {
     this.generation++;
     this.connecting = null;
+    this.probing = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.ticketController?.abort();
@@ -444,8 +449,11 @@ export class CanonicalClient {
     this.readyWaiters.clear();
   }
 
-  /** Bypass backoff, or replace a transport opened before the network route changed. */
-  reconnectNow({ networkChanged = false }: { networkChanged?: boolean } = {}): Promise<void> {
+  /** Bypass backoff, probe a ready socket, or replace a transport opened before the network route changed. */
+  reconnectNow({
+    networkChanged = false,
+    probeIfReady = false,
+  }: { networkChanged?: boolean; probeIfReady?: boolean } = {}): Promise<void> {
     if (this.state === "auth-failed" || this.state === "incompatible") return Promise.resolve();
     if (!this.desired) return this.connect();
     if (networkChanged) {
@@ -455,7 +463,38 @@ export class CanonicalClient {
       this.setState("reconnecting");
       return this.connect();
     }
-    if (this.state === "ready") return Promise.resolve();
+    if (this.state === "ready") {
+      if (!probeIfReady || !this.socket) return Promise.resolve();
+      const generation = this.generation;
+      const socket = this.socket;
+      if (this.probing && this.probing.generation === generation && this.probing.socket === socket)
+        return this.probing.promise;
+      let settled = false;
+      let entry: { generation: number; socket: SocketLike; promise: Promise<void> } | null = null;
+      const probe = (async () => {
+        try {
+          await this.channel.request("gateway.ping", {}, 3_000);
+        } catch {
+          if (
+            this.desired &&
+            this.generation === generation &&
+            this.socket === socket &&
+            this.state === "ready"
+          ) {
+            this.retireSocket(false);
+            await this.connect().catch(() => undefined);
+          }
+        } finally {
+          settled = true;
+          if (entry && this.probing === entry) this.probing = null;
+        }
+      })();
+      if (!settled) {
+        entry = { generation, socket, promise: probe };
+        this.probing = entry;
+      }
+      return probe;
+    }
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -1180,7 +1219,8 @@ export class CanonicalClient {
       request.fail(4404, "Desktop bridge is not available on this client");
       return true;
     }
-    if (request.method !== "sudo" && request.method !== "secret") return false;
+    if (request.method !== "sudo" && request.method !== "secret" && request.method !== "vault.code")
+      return false;
     if (!this.opts.requestSecret) {
       request.fail(-32601, "Secure input is not available");
       return true;
