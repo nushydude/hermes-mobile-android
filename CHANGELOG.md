@@ -5,6 +5,8 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+## 0.4.0 (26) - 10 December 2026 local preview
+
 - **Supervision speed & continuity**: Keep `HomeScreen` mounted across chat navigation (preserving filters, search, and scroll position), add a cold-start splash gate, parallelize reconnect session recovery with an immediate 3 s foreground liveness probe (`gateway.ping`), reduce streaming SQLite write frequency, narrow `ChatScreen` store selectors, and split live streaming Markdown into memoized settled blocks plus an active tail.
 - **Live notifications & priority channels**: Upgrade the ongoing foreground monitor notification to a live agent pulse (`formatMonitorPulse`), split Android notification channels (`hermes-urgent` HIGH, `hermes-events` DEFAULT, `hermes-tasks` LOW), and enrich `subagent.complete` and `tool.output_risk` alerts.
 - **Diffs, safety alerts, `/btw` & mobile 2FA**: Add a Warm Forest unified diff viewer (`DiffView`), high-visibility `tool.output_risk` security banners, pinned live `todo.updated` progress pills, `review.summary` cards, MoA progress pills, non-blocking mid-turn `/btw` side-questions, mobile `vault.code` 2FA handling with 1-tap paste, and 16 kHz mono voice capture.
