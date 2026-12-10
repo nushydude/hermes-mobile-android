@@ -1,6 +1,6 @@
 # Release records
 
-The latest handset installation is [0.3.18 (25)](0.3.18.md), built from committed `main` source on 9 December 2026 and installed with a verified APK hash.
+The latest handset installation is [0.4.0 (26)](0.4.0.md), built from committed `main` source on 10 December 2026 and installed with a verified APK hash.
 The latest public download is the 0.3.14 [GitHub prerelease](https://github.com/nushydude/hermes-mobile-android/releases/tag/v0.3.14).
 
 Release records describe the source, artifact, verification and installation for each build.
@@ -9,6 +9,7 @@ The current checkout can carry different version metadata or uncommitted code. S
 
 | Version | Android code | Main change | Recorded installation |
 | --- | --- | --- | --- |
+| [0.4.0](0.4.0.md) | 26 | Pocket Mission Control supervision suite (Phases 1–6), native Android widget/tile/shortcuts, Ops cockpit, diffs/rollback, and `/btw` | Success |
 | [0.3.18](0.3.18.md) | 25 | Dark-theme Markdown styling for blockquotes, code, tables, rules, headings, and links | Success |
 | [0.3.17](0.3.17.md) | 24 | Reviewed outbound destination sharing plus combined 0.3.15/0.3.16 source | Success |
 | [0.3.16](0.3.16.md) | 23 | Optimistic new chats, model availability and memory reductions; recorded afterwards | Owner-reported |
