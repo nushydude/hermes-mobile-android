@@ -3,6 +3,7 @@ import type { AppState, ChatState } from "../types";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { emptyChat } from "./reducer";
 
+export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
 export const PROVISIONAL_SESSION_PREFIX = "creating:";
 export function isProvisionalSessionId(id: string | null | undefined): boolean {
   return typeof id === "string" && id.startsWith(PROVISIONAL_SESSION_PREFIX);
@@ -257,6 +258,9 @@ if (scenario === "review-cue" && typeof globalThis.addEventListener === "functio
   });
 }
 const draftVersions = new Map<string, number>();
+const draftOperations = new Map<string, { token: symbol; kind: "send" | "steer" | "btw" }>();
+const draftOpKey = (epoch: number, sessionId: string, version: number) =>
+  JSON.stringify([epoch, sessionId, version]);
 const update = (next: Partial<AppState>) => {
   state = { ...state, ...next };
   listeners.forEach((listener) => listener());
@@ -326,18 +330,42 @@ export const appManager = {
   replaceDraftIfUnchanged: (id: string, old: string, value: string) => {
     if ((state.drafts[id] ?? "") === old) appManager.setDraft(id, value);
   },
-  captureDraft: (id: string) => ({
+  captureDraft: (id: string): CapturedDraft => ({
     epoch: 0,
     version: draftVersions.get(id) ?? 0,
     text: state.drafts[id] ?? "",
+    origin: "https://preview.invalid",
   }),
-  replaceCapturedDraft: (
+  isDraftVersionInFlight: (id: string, version: number): boolean =>
+    draftOperations.has(draftOpKey(0, id, version)),
+  beginDraftOperation: (
     id: string,
-    captured: { epoch: number; version: number; text: string },
-    value: string,
-  ) => {
+    captured: CapturedDraft,
+    kind: "send" | "steer" | "btw",
+  ): (() => void) => {
+    if (
+      captured.epoch !== 0 ||
+      (captured.origin !== undefined && captured.origin !== "https://preview.invalid")
+    ) {
+      throw new Error("Draft belongs to a previous gateway connection.");
+    }
+    const key = draftOpKey(captured.epoch, id, captured.version);
+    if (draftOperations.has(key)) {
+      throw new Error("An operation is already in flight for this draft.");
+    }
+    const token = Symbol(kind);
+    draftOperations.set(key, { token, kind });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (draftOperations.get(key)?.token === token) draftOperations.delete(key);
+    };
+  },
+  replaceCapturedDraft: (id: string, captured: CapturedDraft, value: string) => {
     if (
       captured.epoch === 0 &&
+      (captured.origin === undefined || captured.origin === "https://preview.invalid") &&
       captured.version === (draftVersions.get(id) ?? 0) &&
       captured.text === (state.drafts[id] ?? "")
     )
@@ -381,22 +409,43 @@ export const appManager = {
   loadNewChatModelCatalogue: unavailable,
   request: unavailable,
   mutate: unavailable,
-  send: async (id: string, text: string, _attachments?: { path: string; mime: string }[]) => {
+  send: async (
+    id: string,
+    text: string,
+    _attachments?: { path: string; mime: string }[],
+    options?: {
+      preserveDraft?: boolean;
+      consumeAttachments?: boolean;
+      valid?: () => boolean;
+      diagnosticTrace?: number | null;
+      captured?: CapturedDraft;
+    },
+  ) => {
     if (!typedAudioFixture) return unavailable();
-    const submission = `fixture-${++nextSubmission}`;
-    appManager.setDraft(id, "");
-    for (const listener of voiceListeners) {
-      listener({
-        type: "message.complete",
-        session_id: id,
-        payload: {
-          status: "complete",
-          text: `Synthetic reply to ${text}.`,
-          persisted_turn: { submission_id: submission },
-        },
-      });
+    const release = options?.captured
+      ? appManager.beginDraftOperation(id, options.captured, "send")
+      : undefined;
+    try {
+      const submission = `fixture-${++nextSubmission}`;
+      if (!options?.preserveDraft) {
+        if (options?.captured) appManager.replaceCapturedDraft(id, options.captured, "");
+        else appManager.setDraft(id, "");
+      }
+      for (const listener of voiceListeners) {
+        listener({
+          type: "message.complete",
+          session_id: id,
+          payload: {
+            status: "complete",
+            text: `Synthetic reply to ${text}.`,
+            persisted_turn: { submission_id: submission },
+          },
+        });
+      }
+      return submission;
+    } finally {
+      release?.();
     }
-    return submission;
   },
   createSession: unavailable,
   beginCreateSession: () => {
@@ -405,25 +454,33 @@ export const appManager = {
   retryCreateSession: unavailable,
   resolvePendingCreate: async (id: string) => id,
   command: unavailable,
-  sendBtw: async (sessionId: string, text: string): Promise<void> => {
+  sendBtw: async (sessionId: string, text: string, captured?: CapturedDraft): Promise<void> => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    const chat = state.chats[sessionId] ?? emptyChat();
-    const entry = {
-      id: `btw-${++nextSubmission}`,
-      text: `Side reply to "${trimmed}"`,
-      ok: true,
-      kind: "btw" as const,
-    };
-    update({
-      chats: {
-        ...state.chats,
-        [sessionId]: {
-          ...chat,
-          btwReplies: [...(chat.btwReplies ?? []), entry],
+    const release = captured
+      ? appManager.beginDraftOperation(sessionId, captured, "btw")
+      : undefined;
+    try {
+      const chat = state.chats[sessionId] ?? emptyChat();
+      const entry = {
+        id: `btw-${++nextSubmission}`,
+        text: `Side reply to "${trimmed}"`,
+        ok: true,
+        kind: "btw" as const,
+      };
+      update({
+        chats: {
+          ...state.chats,
+          [sessionId]: {
+            ...chat,
+            btwReplies: [...(chat.btwReplies ?? []), entry],
+          },
         },
-      },
-    });
+      });
+      if (captured) appManager.replaceCapturedDraft(sessionId, captured, "");
+    } finally {
+      release?.();
+    }
   },
   dismissBtw: (sessionId: string, id: string): void => {
     dismissWebChatEntry(sessionId, "btwReplies", id);
@@ -436,8 +493,34 @@ export const appManager = {
   },
   stop: unavailable,
   setConversationMode: unavailable,
-  respondApproval: unavailable,
-  respondClarify: unavailable,
+  respondApproval: async (
+    _sessionId: string,
+    _promptId: string,
+    _choice: string,
+    _options?: { expectedGeneration?: number; expectedOrigin?: string; revalidate?: boolean },
+  ): Promise<void> => unavailable(),
+  respondClarify: async (
+    _sessionId: string,
+    _promptId: string,
+    _answer: unknown,
+    _options?: { expectedGeneration?: number; expectedOrigin?: string; revalidate?: boolean },
+  ): Promise<void> => unavailable(),
+  lockClarifyQuestion: async (
+    _sessionId: string,
+    _promptId: string,
+    _questionId: string,
+    _options?: {
+      answer?: unknown;
+      expectedGeneration?: number;
+      expectedOrigin?: string;
+      revalidate?: boolean;
+    },
+  ): Promise<{
+    locked: boolean;
+    expired: boolean;
+    remaining?: number;
+    raw: Record<string, unknown>;
+  }> => unavailable(),
   speakAudio: unavailable,
   uploadImage: unavailable,
   attachDocument: async (
@@ -452,40 +535,55 @@ export const appManager = {
   loadEarlier: async (id: string) => {
     if (scenario !== "transcript-history") return unavailable();
     const chat = state.chats[id];
-    if (id !== "design" || chat.cursor !== "older") return;
+    if (
+      id !== "design" ||
+      (chat.cursor !== "older" && !chat.transcriptIncomplete && !chat.transcriptSyncError)
+    )
+      return;
     update({
       chats: {
         ...state.chats,
         [id]: {
           ...chat,
           cursor: null,
+          transcriptIncomplete: false,
+          transcriptSyncError: null,
           messages: [{ role: "user", text: "The original brief.", row_id: 0 }, ...chat.messages],
         },
       },
     });
   },
+  loadOlder: async (id: string) => appManager.loadEarlier(id),
   readImage: unavailable,
   replaceQueued: unavailable,
   retryOutbox: unavailable,
   retryQueuedEdit: unavailable,
-  steer: async (sessionId: string, text: string) => {
+  steer: async (sessionId: string, text: string, captured?: CapturedDraft) => {
     if (scenario !== "steer") return unavailable();
     const trimmed = text.trim();
     if (!trimmed) throw new Error("Enter a message before steering.");
-    const chat = state.chats[sessionId] ?? emptyChat();
-    update({
-      chats: {
-        ...state.chats,
-        [sessionId]: {
-          ...chat,
-          messages: [
-            ...chat.messages,
-            { role: "user", text: `Steered: ${trimmed}`, row_id: chat.messages.length + 1 },
-          ],
+    const release = captured
+      ? appManager.beginDraftOperation(sessionId, captured, "steer")
+      : undefined;
+    try {
+      const chat = state.chats[sessionId] ?? emptyChat();
+      update({
+        chats: {
+          ...state.chats,
+          [sessionId]: {
+            ...chat,
+            messages: [
+              ...chat.messages,
+              { role: "user", text: `Steered: ${trimmed}`, row_id: chat.messages.length + 1 },
+            ],
+          },
         },
-      },
-    });
-    return { status: "queued" };
+      });
+      if (captured) appManager.replaceCapturedDraft(sessionId, captured, "");
+      return { status: "queued" };
+    } finally {
+      release?.();
+    }
   },
   steerQueued: unavailable,
 };

@@ -1328,6 +1328,84 @@ describe("server requests", () => {
     expect(server.socket.sent.find((f) => f.id === "v4" && f.error)?.error.code).toBe(4404);
     client.close();
   });
+
+  it("aborts inbound secure requests when connect/recovery fails and blocks late replies on old or new sockets", async () => {
+    const server = new FakeServer();
+    let staleSignal: AbortSignal | undefined;
+    let resolveStale!: (value: string) => void;
+    let freshSignal: AbortSignal | undefined;
+    let resolveFresh!: (value: string) => void;
+    const client = make(server, {
+      backoff: () => 5000,
+      requestSecret: (method, _params, signal) =>
+        new Promise((resolve) => {
+          if (method === "secret") {
+            staleSignal = signal;
+            resolveStale = resolve;
+          } else {
+            freshSignal = signal;
+            resolveFresh = resolve;
+          }
+        }),
+    });
+
+    await client.connect();
+    await client.openSession("s");
+
+    let failRecovery = true;
+    server.custom = (socket, frame) => {
+      if (failRecovery && frame.method === "session.events.since") {
+        // Inbound server request arrives during the recovery window before recovery rejects.
+        socket.frame({
+          jsonrpc: "2.0",
+          id: "stale-secret",
+          method: "secret",
+          params: { prompt: "Enter secret" },
+        });
+        queueMicrotask(() =>
+          socket.frame({
+            id: frame.id,
+            error: { code: 4001, message: "denied", data: { reason: "permission_denied" } },
+          }),
+        );
+        return true;
+      }
+      return false;
+    };
+
+    server.socket.close();
+    await expect(client.reconnectNow()).rejects.toThrow();
+    const retiredSocket = server.socket;
+    expect(staleSignal?.aborted).toBe(true);
+    expect(retiredSocket.sent.some((f) => f.id === "stale-secret")).toBe(false);
+
+    // Connect a fresh replacement socket, then resolve the stale request late.
+    failRecovery = false;
+    await client.reconnectNow();
+    const freshSocket = server.socket;
+    expect(freshSocket).not.toBe(retiredSocket);
+
+    resolveStale("leaked-secret");
+    await sleep(20);
+    expect(retiredSocket.sent.some((f) => f.id === "stale-secret")).toBe(false);
+    expect(freshSocket.sent.some((f) => f.id === "stale-secret")).toBe(false);
+
+    // An intentional secure request on the current connection still works normally.
+    freshSocket.frame({
+      jsonrpc: "2.0",
+      id: "fresh-sudo",
+      method: "sudo",
+      params: { session_id: "s" },
+    });
+    await until(() => Boolean(freshSignal));
+    expect(freshSignal?.aborted).toBe(false);
+    resolveFresh("fresh-value");
+    await until(() => freshSocket.sent.some((f) => f.id === "fresh-sudo" && f.result));
+    expect(freshSocket.sent.find((f) => f.id === "fresh-sudo" && f.result)?.result).toEqual({
+      value: "fresh-value",
+    });
+    client.close();
+  });
 });
 
 describe("session.create snapshot adoption", () => {
