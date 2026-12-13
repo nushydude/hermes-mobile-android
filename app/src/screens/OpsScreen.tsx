@@ -13,6 +13,15 @@ import {
 } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { actionHaptic } from "../components/haptics";
+import {
+  buildSessionStopConfirmation,
+  canApproveRoomAction,
+  formatCronToggleError,
+  formatRoomActionPreview,
+  formatRoomMemberDisplay,
+  formatSessionLabel,
+} from "../components/opsHelpers";
+import { Sheet } from "../components/Sheet";
 import { Button, Card } from "../components/UI";
 import { appManager, useAppStore } from "../state";
 import {
@@ -25,7 +34,12 @@ import {
   type OpsUsage,
   type OpsUsageBar,
 } from "../state/opsStore";
-import { projectsStore, useProjectsStore, type GroupItem } from "../state/projectsStore";
+import {
+  approvalFlightKey,
+  projectsStore,
+  useProjectsStore,
+  type GroupItem,
+} from "../state/projectsStore";
 import { colors, spacing } from "../theme";
 
 type IconName = ComponentProps<typeof Ionicons>["name"];
@@ -128,6 +142,7 @@ export function OpsScreen({
   const ops = useOpsStore();
   const projects = useProjectsStore();
   const connection = useAppStore((s) => s.connection);
+  const sessions = useAppStore((s) => s.sessions);
   const endpointEpoch = useAppStore(() => appManager.getEndpointEpoch());
   const { fontScale, width } = useWindowDimensions();
   const wrapTabs = width < 400 || fontScale > 1.15;
@@ -234,9 +249,18 @@ export function OpsScreen({
           </View>
         )}
 
-        {tab === "cron" && <CronTab jobs={ops.cronJobs} refreshing={ops.refreshing} />}
+        {tab === "cron" && (
+          <CronTab jobs={ops.cronJobs} cronError={ops.cronError} refreshing={ops.refreshing} />
+        )}
         {tab === "processes" && (
-          <ProcessesTab processes={ops.processes} refreshing={ops.refreshing} />
+          <ProcessesTab
+            processes={ops.processes}
+            sessions={sessions}
+            stale={ops.processesStale}
+            inventoryPartial={ops.processesInventoryPartial}
+            processesNotice={ops.processesNotice}
+            refreshing={ops.refreshing}
+          />
         )}
         {tab === "usage" && <UsageTab usage={ops.usage} refreshing={ops.refreshing} />}
         {tab === "mcp" && (
@@ -246,7 +270,13 @@ export function OpsScreen({
             refreshing={ops.refreshing}
           />
         )}
-        {tab === "rooms" && <RoomsTab groups={projects.groups} refreshing={projects.refreshing} />}
+        {tab === "rooms" && (
+          <RoomsTab
+            groups={projects.groups}
+            inFlightApprovalKeys={projects.inFlightApprovalKeys}
+            refreshing={projects.refreshing}
+          />
+        )}
       </ScrollView>
     </View>
   );
@@ -303,27 +333,117 @@ function EmptyCard({
   );
 }
 
-function CronTab({ jobs, refreshing }: { jobs: OpsCronJob[]; refreshing: boolean }) {
+function CronTab({
+  jobs,
+  cronError,
+  refreshing,
+}: {
+  jobs: OpsCronJob[];
+  cronError: string | null;
+  refreshing: boolean;
+}) {
   const [busyMap, setBusyMap] = useState<Record<string, "run" | "toggle">>({});
   const [noticeMap, setNoticeMap] = useState<Record<string, string>>({});
+  const [toggleErrorMap, setToggleErrorMap] = useState<
+    Record<string, { message: string; targetEnabled: boolean }>
+  >({});
+
+  const runToggle = (job: OpsCronJob, targetEnabled: boolean) => {
+    actionHaptic();
+    setBusyMap((prev) => ({ ...prev, [job.jobId]: "toggle" }));
+    setToggleErrorMap((prev) => {
+      const next = { ...prev };
+      delete next[job.jobId];
+      return next;
+    });
+    const epoch = appManager.getEndpointEpoch();
+    void opsStore
+      .toggleCronJob(job.jobId, targetEnabled, epoch)
+      .then(() => {
+        if (appManager.getEndpointEpoch() !== epoch) return;
+        setNoticeMap((prev) => ({
+          ...prev,
+          [job.jobId]: targetEnabled ? "Job resumed" : "Job paused",
+        }));
+      })
+      .catch((err) => {
+        if (appManager.getEndpointEpoch() !== epoch) return;
+        setNoticeMap((prev) => {
+          const next = { ...prev };
+          delete next[job.jobId];
+          return next;
+        });
+        setToggleErrorMap((prev) => ({
+          ...prev,
+          [job.jobId]: {
+            message: formatCronToggleError(err, targetEnabled),
+            targetEnabled,
+          },
+        }));
+      })
+      .finally(() => {
+        setBusyMap((prev) => {
+          const next = { ...prev };
+          delete next[job.jobId];
+          return next;
+        });
+      });
+  };
 
   if (jobs.length === 0) {
     return (
-      <EmptyCard
-        icon="time-outline"
-        color={colors.lavender}
-        surface={colors.lavenderSurface}
-        title={refreshing ? "Loading scheduled jobs..." : "No scheduled jobs"}
-        description="Cron jobs configured on this gateway will appear here so you can trigger, pause, or resume them."
-      />
+      <>
+        {cronError && (
+          <View style={styles.errorBanner}>
+            <Ionicons name="alert-circle-outline" size={18} color={colors.danger} />
+            <Text style={styles.errorBannerText}>{cronError}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading scheduled jobs"
+              onPress={() => {
+                actionHaptic();
+                void opsStore.refresh(appManager.getEndpointEpoch());
+              }}
+              style={({ pressed }) => [styles.inlineRetryBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.inlineRetryText}>Retry</Text>
+            </Pressable>
+          </View>
+        )}
+        <EmptyCard
+          icon="time-outline"
+          color={colors.lavender}
+          surface={colors.lavenderSurface}
+          title={refreshing ? "Loading scheduled jobs..." : "No scheduled jobs"}
+          description="Cron jobs configured on this gateway will appear here so you can trigger, pause, or resume them."
+        />
+      </>
     );
   }
 
   return (
     <>
+      {cronError && (
+        <View style={styles.errorBanner}>
+          <Ionicons name="alert-circle-outline" size={18} color={colors.danger} />
+          <Text style={styles.errorBannerText}>{cronError}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Retry loading scheduled jobs"
+            onPress={() => {
+              actionHaptic();
+              void opsStore.refresh(appManager.getEndpointEpoch());
+            }}
+            style={({ pressed }) => [styles.inlineRetryBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.inlineRetryText}>Retry</Text>
+          </Pressable>
+        </View>
+      )}
       {jobs.map((job) => {
         const busy = busyMap[job.jobId];
         const notice = noticeMap[job.jobId];
+        const toggleError = toggleErrorMap[job.jobId];
         return (
           <SectionCard
             key={job.jobId}
@@ -361,6 +481,27 @@ function CronTab({ jobs, refreshing }: { jobs: OpsCronJob[]; refreshing: boolean
                 </Text>
               )}
               {job.lastError && <Text style={styles.errorText}>{job.lastError}</Text>}
+              {toggleError && (
+                <View style={styles.testBannerFail}>
+                  <View style={styles.inlineErrorRow}>
+                    <Ionicons name="alert-circle-outline" size={17} color={colors.danger} />
+                    <Text style={styles.inlineErrorText}>{toggleError.message}</Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Retry ${toggleError.targetEnabled ? "resuming" : "pausing"} ${job.name}`}
+                      disabled={Boolean(busy)}
+                      onPress={() => runToggle(job, toggleError.targetEnabled)}
+                      style={({ pressed }) => [
+                        styles.inlineRetryBtn,
+                        Boolean(busy) && styles.disabled,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.inlineRetryText}>Retry</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              )}
               {notice && <Text style={styles.noticeText}>{notice}</Text>}
             </View>
 
@@ -406,24 +547,7 @@ function CronTab({ jobs, refreshing }: { jobs: OpsCronJob[]; refreshing: boolean
                   secondary
                   label={busy === "toggle" ? "Updating..." : job.enabled ? "Pause" : "Resume"}
                   disabled={Boolean(busy)}
-                  onPress={() => {
-                    actionHaptic();
-                    setBusyMap((prev) => ({ ...prev, [job.jobId]: "toggle" }));
-                    const epoch = appManager.getEndpointEpoch();
-                    void opsStore
-                      .toggleCronJob(job.name, !job.enabled, epoch)
-                      .catch((err) => {
-                        if (appManager.getEndpointEpoch() !== epoch) return;
-                        notifyError("Could not update job", err);
-                      })
-                      .finally(() => {
-                        setBusyMap((prev) => {
-                          const next = { ...prev };
-                          delete next[job.jobId];
-                          return next;
-                        });
-                      });
-                  }}
+                  onPress={() => runToggle(job, !job.enabled)}
                 />
               </View>
             </View>
@@ -434,26 +558,97 @@ function CronTab({ jobs, refreshing }: { jobs: OpsCronJob[]; refreshing: boolean
   );
 }
 
-function ProcessesTab({ processes, refreshing }: { processes: OpsProcess[]; refreshing: boolean }) {
+function ProcessesTab({
+  processes,
+  sessions,
+  stale,
+  inventoryPartial,
+  processesNotice,
+  refreshing,
+}: {
+  processes: OpsProcess[];
+  sessions: Array<{ id: string; title?: string | null }>;
+  stale: boolean;
+  inventoryPartial: boolean;
+  processesNotice: string | null;
+  refreshing: boolean;
+}) {
   const [busyMap, setBusyMap] = useState<Record<string, "stop" | "kill">>({});
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+  const sessionTitleById = new Map<string, string>();
+  for (const session of sessions) {
+    if (session.id && typeof session.title === "string" && session.title.trim()) {
+      sessionTitleById.set(session.id, session.title.trim());
+    }
+  }
+
+  const bannerText = actionNotice ?? processesNotice;
 
   if (processes.length === 0) {
     return (
-      <EmptyCard
-        icon="terminal-outline"
-        color={colors.accent}
-        surface={colors.accentSurface}
-        title={refreshing ? "Checking background processes..." : "No active processes"}
-        description="Background commands and subagent processes running on this gateway will appear here."
-      />
+      <>
+        {(stale || inventoryPartial || bannerText) && (
+          <View style={stale ? styles.errorBanner : styles.warningBanner}>
+            <Ionicons
+              name={stale ? "alert-circle-outline" : "information-circle-outline"}
+              size={18}
+              color={stale ? colors.danger : colors.warning}
+            />
+            <Text style={stale ? styles.errorBannerText : styles.warningBannerText}>
+              {bannerText ??
+                (stale
+                  ? "Process inventory may be stale."
+                  : "Process inventory is partial; additional sessions may have running commands.")}
+            </Text>
+          </View>
+        )}
+        <EmptyCard
+          icon="terminal-outline"
+          color={colors.accent}
+          surface={colors.accentSurface}
+          title={refreshing ? "Checking background processes..." : "No active processes"}
+          description="Background commands and subagent processes running on this gateway will appear here."
+        />
+      </>
     );
   }
 
   return (
     <>
+      {(stale || inventoryPartial || bannerText) && (
+        <View style={stale ? styles.errorBanner : styles.warningBanner}>
+          <Ionicons
+            name={stale ? "alert-circle-outline" : "information-circle-outline"}
+            size={18}
+            color={stale ? colors.danger : colors.warning}
+          />
+          <Text style={stale ? styles.errorBannerText : styles.warningBannerText}>
+            {bannerText ??
+              (stale
+                ? "Process inventory may be stale; refresh before stopping."
+                : "Process inventory is partial; additional unlisted processes may exist.")}
+          </Text>
+          {(stale || inventoryPartial) && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Refresh process list"
+              onPress={() => {
+                actionHaptic();
+                void opsStore.refresh(appManager.getEndpointEpoch());
+              }}
+              style={({ pressed }) => [styles.inlineRetryBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.inlineRetryText}>Refresh</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
       {processes.map((proc) => {
         const busy = busyMap[proc.id];
         const uptime = formatUptime(proc.uptimeSeconds);
+        const sessionTitle = proc.sessionTitle ?? sessionTitleById.get(proc.sessionId);
+        const sessionDisplay = formatSessionLabel(proc.sessionId, sessionTitle);
         return (
           <SectionCard
             key={proc.id}
@@ -468,6 +663,7 @@ function ProcessesTab({ processes, refreshing }: { processes: OpsProcess[]; refr
             }
           >
             <View style={styles.metaList}>
+              <Text style={styles.monoMeta}>Session: {sessionDisplay}</Text>
               <Text style={styles.monoMeta}>
                 {proc.pid !== null ? `PID ${proc.pid}` : `ID ${proc.id}`}
                 {uptime ? `  •  Up ${uptime}` : ""}
@@ -488,23 +684,35 @@ function ProcessesTab({ processes, refreshing }: { processes: OpsProcess[]; refr
               <View style={styles.actionItem}>
                 <Button
                   secondary
-                  label={busy === "stop" ? "Stopping..." : "Stop"}
+                  label={busy === "stop" ? "Stopping session..." : "Stop session processes"}
                   disabled={Boolean(busy)}
                   onPress={() => {
                     const epoch = appManager.getEndpointEpoch();
+                    const confirmation = buildSessionStopConfirmation(proc, processes, {
+                      inventoryPartial,
+                      stale,
+                      sessionTitle,
+                    });
                     confirmAction(
-                      "Stop process?",
-                      `Gracefully stop background processes for "${proc.command}"?`,
-                      "Stop",
+                      confirmation.title,
+                      confirmation.message,
+                      confirmation.confirmLabel,
                       () => {
                         if (appManager.getEndpointEpoch() !== epoch) return;
                         actionHaptic();
                         setBusyMap((prev) => ({ ...prev, [proc.id]: "stop" }));
                         void opsStore
-                          .stopProcess(proc.id, false, epoch)
+                          .stopProcess(proc.id, false, epoch, {
+                            expectedSessionId: proc.sessionId,
+                            expectedCommand: proc.command,
+                          })
+                          .then((outcome) => {
+                            if (appManager.getEndpointEpoch() !== epoch || !outcome) return;
+                            setActionNotice(outcome.message);
+                          })
                           .catch((err) => {
                             if (appManager.getEndpointEpoch() !== epoch) return;
-                            notifyError("Could not stop process", err);
+                            notifyError("Could not stop session processes", err);
                           })
                           .finally(() => {
                             setBusyMap((prev) => {
@@ -521,21 +729,28 @@ function ProcessesTab({ processes, refreshing }: { processes: OpsProcess[]; refr
               <View style={styles.actionItem}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`Kill ${proc.command}`}
+                  accessibilityLabel={`Force kill ${proc.command}`}
                   accessibilityState={{ disabled: Boolean(busy) }}
                   disabled={Boolean(busy)}
                   onPress={() => {
                     const epoch = appManager.getEndpointEpoch();
                     confirmAction(
                       "Force kill process?",
-                      `Immediately terminate "${proc.command}"${proc.pid !== null ? ` (PID ${proc.pid})` : ""}?`,
+                      `Immediately terminate "${proc.command}"${proc.pid !== null ? ` (PID ${proc.pid})` : ""} in session ${sessionDisplay}?`,
                       "Kill",
                       () => {
                         if (appManager.getEndpointEpoch() !== epoch) return;
                         actionHaptic();
                         setBusyMap((prev) => ({ ...prev, [proc.id]: "kill" }));
                         void opsStore
-                          .stopProcess(proc.id, true, epoch)
+                          .stopProcess(proc.id, true, epoch, {
+                            expectedSessionId: proc.sessionId,
+                            expectedCommand: proc.command,
+                          })
+                          .then((outcome) => {
+                            if (appManager.getEndpointEpoch() !== epoch || !outcome) return;
+                            setActionNotice(outcome.message);
+                          })
                           .catch((err) => {
                             if (appManager.getEndpointEpoch() !== epoch) return;
                             notifyError("Could not kill process", err);
@@ -856,9 +1071,50 @@ function roomStatusBadgeStyle(status: string): { bg: string; fg: string } {
   return { bg: colors.raised, fg: colors.muted };
 }
 
-function RoomsTab({ groups, refreshing }: { groups: GroupItem[]; refreshing: boolean }) {
-  const [busyMap, setBusyMap] = useState<Record<string, "approve" | "stop">>({});
+function RoomsTab({
+  groups,
+  inFlightApprovalKeys,
+  refreshing,
+}: {
+  groups: GroupItem[];
+  inFlightApprovalKeys: string[];
+  refreshing: boolean;
+}) {
+  const [busyMap, setBusyMap] = useState<Record<string, "stop">>({});
   const [noticeMap, setNoticeMap] = useState<Record<string, string>>({});
+  const [reviewRoomId, setReviewRoomId] = useState<string | null>(null);
+  const [refreshingRoom, setRefreshingRoom] = useState(false);
+  const [sheetOutcome, setSheetOutcome] = useState<{
+    roomId: string;
+    message: string;
+    ok: boolean;
+  } | null>(null);
+
+  const reviewGroup = reviewRoomId ? (groups.find((g) => g.id === reviewRoomId) ?? null) : null;
+  const anySheetSubmitInFlight = reviewGroup
+    ? reviewGroup.pendingActions.some((item) =>
+        inFlightApprovalKeys.includes(approvalFlightKey(reviewGroup.id, item.actionId)),
+      )
+    : false;
+
+  const handleRefreshRoom = (roomId: string) => {
+    const epoch = appManager.getEndpointEpoch();
+    setRefreshingRoom(true);
+    void projectsStore
+      .refreshGroupState(roomId, epoch)
+      .catch((err) => {
+        if (appManager.getEndpointEpoch() !== epoch) return;
+        setSheetOutcome({
+          roomId,
+          message:
+            err instanceof Error && err.message ? err.message : "Could not refresh room state.",
+          ok: false,
+        });
+      })
+      .finally(() => {
+        setRefreshingRoom(false);
+      });
+  };
 
   if (groups.length === 0) {
     return (
@@ -867,7 +1123,7 @@ function RoomsTab({ groups, refreshing }: { groups: GroupItem[]; refreshing: boo
         color={colors.accent}
         surface={colors.accentSurface}
         title={refreshing ? "Loading rooms..." : "No multi-agent rooms"}
-        description="Multi-agent rooms hosted on this gateway will appear here so you can approve pending actions or stop active runs."
+        description="Multi-agent rooms hosted on this gateway will appear here so you can review pending actions or stop active runs."
       />
     );
   }
@@ -879,6 +1135,7 @@ function RoomsTab({ groups, refreshing }: { groups: GroupItem[]; refreshing: boo
         const notice = noticeMap[group.id];
         const pill = roomStatusBadgeStyle(group.status);
         const canStop = group.status !== "disbanded";
+        const hasPending = group.pendingApprovals > 0 || group.pendingActions.length > 0;
         return (
           <SectionCard
             key={group.id}
@@ -896,7 +1153,7 @@ function RoomsTab({ groups, refreshing }: { groups: GroupItem[]; refreshing: boo
               <Text style={styles.monoMeta}>
                 {group.memberCount} {group.memberCount === 1 ? "member" : "members"}
               </Text>
-              {group.pendingApprovals > 0 && (
+              {hasPending && (
                 <Text style={styles.warningText}>
                   {group.pendingApprovals} pending{" "}
                   {group.pendingApprovals === 1 ? "approval" : "approvals"}
@@ -906,37 +1163,16 @@ function RoomsTab({ groups, refreshing }: { groups: GroupItem[]; refreshing: boo
             </View>
 
             <View style={styles.actionRow}>
-              {group.pendingApprovals > 0 && (
+              {hasPending && (
                 <View style={styles.actionItem}>
                   <Button
-                    label={busy === "approve" ? "Approving..." : "Approve"}
+                    label={`Review (${Math.max(group.pendingApprovals, group.pendingActions.length)})`}
                     disabled={Boolean(busy)}
                     onPress={() => {
                       actionHaptic();
-                      setBusyMap((prev) => ({ ...prev, [group.id]: "approve" }));
-                      const epoch = appManager.getEndpointEpoch();
-                      void projectsStore
-                        .approveGroup(group.id, epoch)
-                        .then((ok) => {
-                          if (appManager.getEndpointEpoch() !== epoch) return;
-                          setNoticeMap((prev) => ({
-                            ...prev,
-                            [group.id]: ok
-                              ? "Approval submitted"
-                              : "Action unavailable on this gateway.",
-                          }));
-                        })
-                        .catch((err) => {
-                          if (appManager.getEndpointEpoch() !== epoch) return;
-                          notifyError("Could not approve room action", err);
-                        })
-                        .finally(() => {
-                          setBusyMap((prev) => {
-                            const next = { ...prev };
-                            delete next[group.id];
-                            return next;
-                          });
-                        });
+                      setSheetOutcome(null);
+                      setReviewRoomId(group.id);
+                      handleRefreshRoom(group.id);
                     }}
                   />
                 </View>
@@ -999,6 +1235,188 @@ function RoomsTab({ groups, refreshing }: { groups: GroupItem[]; refreshing: boo
           </SectionCard>
         );
       })}
+
+      <Sheet
+        visible={Boolean(reviewGroup)}
+        title={reviewGroup ? `Review · ${reviewGroup.name}` : "Review room approvals"}
+        onClose={() => setReviewRoomId(null)}
+        closeDisabled={anySheetSubmitInFlight}
+      >
+        {reviewGroup && (
+          <ScrollView contentContainerStyle={styles.sheetContent}>
+            <View style={styles.sheetHeaderMeta}>
+              <Text style={styles.monoMeta}>
+                Room: {reviewGroup.id} • {reviewGroup.pendingApprovals} pending
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Refresh room state"
+                disabled={refreshingRoom || anySheetSubmitInFlight}
+                onPress={() => {
+                  actionHaptic();
+                  handleRefreshRoom(reviewGroup.id);
+                }}
+                style={({ pressed }) => [
+                  styles.inlineRetryBtn,
+                  (refreshingRoom || anySheetSubmitInFlight) && styles.disabled,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.inlineRetryText}>
+                  {refreshingRoom ? "Refreshing..." : "Refresh"}
+                </Text>
+              </Pressable>
+            </View>
+
+            {sheetOutcome && sheetOutcome.roomId === reviewGroup.id && (
+              <View
+                style={[
+                  styles.testBanner,
+                  sheetOutcome.ok ? styles.testBannerOk : styles.testBannerFail,
+                ]}
+              >
+                <Ionicons
+                  name={sheetOutcome.ok ? "checkmark-circle-outline" : "alert-circle-outline"}
+                  size={17}
+                  color={sheetOutcome.ok ? colors.accent : colors.danger}
+                />
+                <Text
+                  style={[
+                    styles.testBannerText,
+                    { color: sheetOutcome.ok ? colors.accent : colors.danger },
+                  ]}
+                >
+                  {sheetOutcome.message}
+                </Text>
+              </View>
+            )}
+
+            {reviewGroup.pendingActions.length === 0 ? (
+              reviewGroup.pendingApprovals > 0 || reviewGroup.pendingDetailsMissing ? (
+                <View style={styles.warningBanner}>
+                  <Ionicons name="warning-outline" size={18} color={colors.warning} />
+                  <Text style={styles.warningBannerText}>
+                    Action details are missing from this gateway&apos;s room status. Refresh room
+                    state or open the room on Desktop for authoritative review before approving.
+                  </Text>
+                </View>
+              ) : (
+                <Text style={styles.description}>
+                  No pending approval requests remain in this room.
+                </Text>
+              )
+            ) : (
+              reviewGroup.pendingActions.map((item) => {
+                const flightKey = approvalFlightKey(reviewGroup.id, item.actionId);
+                const isSubmitting = inFlightApprovalKeys.includes(flightKey);
+                const approvable = canApproveRoomAction(item);
+                const preview = formatRoomActionPreview(item);
+
+                const submitDecision = (choice: "once" | "deny") => {
+                  if (item.executionGeneration === null) return;
+                  actionHaptic();
+                  const epoch = appManager.getEndpointEpoch();
+                  void projectsStore
+                    .submitGroupApproval(
+                      {
+                        roomId: reviewGroup.id,
+                        actionId: item.actionId,
+                        memberId: item.memberId,
+                        taskId: item.taskId,
+                        executionGeneration: item.executionGeneration,
+                        choice,
+                      },
+                      epoch,
+                    )
+                    .then((outcome) => {
+                      if (appManager.getEndpointEpoch() !== epoch) return;
+                      const ok = outcome.approved || outcome.status === "denied";
+                      setSheetOutcome({
+                        roomId: reviewGroup.id,
+                        message: outcome.message,
+                        ok,
+                      });
+                      setNoticeMap((prev) => ({
+                        ...prev,
+                        [reviewGroup.id]: outcome.message,
+                      }));
+                    })
+                    .catch((err) => {
+                      if (appManager.getEndpointEpoch() !== epoch) return;
+                      const msg =
+                        err instanceof Error && err.message
+                          ? err.message
+                          : "Could not submit room approval decision.";
+                      setSheetOutcome({
+                        roomId: reviewGroup.id,
+                        message: msg,
+                        ok: false,
+                      });
+                    });
+                };
+
+                return (
+                  <Card key={item.actionId} style={styles.reviewItemCard}>
+                    <View style={styles.metaList}>
+                      <Text style={styles.monoMeta}>Member: {formatRoomMemberDisplay(item)}</Text>
+                      <Text style={styles.description}>
+                        Task: {item.taskId || "(missing)"} • Action:{" "}
+                        {item.requestId ?? item.actionId}
+                      </Text>
+                      <Text style={styles.description}>
+                        Scope: {item.scope ?? "Not specified"} • Generation:{" "}
+                        {item.executionGeneration !== null
+                          ? String(item.executionGeneration)
+                          : "(missing)"}
+                      </Text>
+                      {preview && <Text style={styles.previewText}>{preview}</Text>}
+                      {item.description && item.description !== preview && (
+                        <Text style={styles.description}>{item.description}</Text>
+                      )}
+                    </View>
+
+                    {!approvable ? (
+                      <View style={styles.warningBanner}>
+                        <Ionicons name="warning-outline" size={18} color={colors.warning} />
+                        <Text style={styles.warningBannerText}>
+                          Action details are missing. Blind approval is disabled — refresh room
+                          state or review this request on Desktop.
+                        </Text>
+                      </View>
+                    ) : (
+                      <View style={styles.actionRow}>
+                        <View style={styles.actionItem}>
+                          <Button
+                            label={isSubmitting ? "Submitting..." : "Allow once"}
+                            disabled={isSubmitting}
+                            onPress={() => submitDecision("once")}
+                          />
+                        </View>
+                        <View style={styles.actionItem}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Deny ${formatRoomMemberDisplay(item)}`}
+                            accessibilityState={{ disabled: isSubmitting }}
+                            disabled={isSubmitting}
+                            onPress={() => submitDecision("deny")}
+                            style={({ pressed }) => [
+                              styles.dangerButton,
+                              isSubmitting && styles.disabled,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={styles.dangerButtonText}>Deny</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    )}
+                  </Card>
+                );
+              })
+            )}
+          </ScrollView>
+        )}
+      </Sheet>
     </>
   );
 }
@@ -1171,6 +1589,58 @@ const styles = StyleSheet.create({
   testBannerOk: { backgroundColor: colors.accentSurface },
   testBannerFail: { backgroundColor: colors.peachSurface },
   testBannerText: { flex: 1, fontSize: 13, fontWeight: "600" },
+  warningBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: colors.warningSurface,
+    borderColor: colors.warning,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  warningBannerText: { flex: 1, color: colors.warning, fontSize: 13, fontWeight: "600" },
+  inlineErrorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+  },
+  inlineErrorText: { flex: 1, color: colors.danger, fontSize: 13, fontWeight: "600" },
+  inlineRetryBtn: {
+    backgroundColor: colors.raised,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    minHeight: 34,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  inlineRetryText: { color: colors.text, fontSize: 12, fontWeight: "700" },
+  sheetContent: {
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 24,
+    gap: 12,
+  },
+  sheetHeaderMeta: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  reviewItemCard: {
+    backgroundColor: colors.raised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    padding: 14,
+    gap: 10,
+  },
   disabled: { opacity: 0.45 },
   pressed: { opacity: 0.7 },
 });
