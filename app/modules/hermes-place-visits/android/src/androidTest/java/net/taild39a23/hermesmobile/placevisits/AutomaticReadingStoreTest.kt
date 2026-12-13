@@ -136,6 +136,34 @@ class AutomaticReadingStoreTest {
     val replacement = CredentialStore.Credential(credential.origin, "pv1_" + "b".repeat(42) + "A")
     CredentialStore.save(context, replacement.origin, replacement.token)
     assertFalse(PlaceVisitSync.revokeCredential(context, credential, oldGeneration))
+    assertEquals(CredentialReadResult.Present(replacement), CredentialStore.read(context))
     assertEquals(replacement, CredentialStore.load(context))
+  }
+
+  @Test fun transientCredentialReadUnavailablePreservesConsentAndReadingsUntilRecovery() {
+    val store = AutomaticReadingStore(context)
+    val generation = store.enable(credential)
+    store.add(generation, listOf(reading(System.currentTimeMillis() + 1)))
+    assertEquals(1, store.status()["pendingCount"])
+
+    val credFile = File(context.noBackupFilesDir, "place-visits-credential-v1")
+    val backupBytes = credFile.readBytes()
+    try {
+      // Corrupt file bytes to simulate a transient Keystore/IO read failure on cold cache.
+      credFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+      CredentialStore.setBackendForTest(null)
+      assertTrue(CredentialStore.read(context) is CredentialReadResult.Unavailable)
+      assertEquals(AutomaticBatchResult.Unavailable, store.batchResult(generation))
+      assertNull(store.generation())
+      assertEquals(true, store.status()["enabled"])
+      assertEquals(1, store.status()["pendingCount"])
+    } finally {
+      credFile.writeBytes(backupBytes)
+      CredentialStore.setBackendForTest(null)
+    }
+
+    assertEquals(CredentialReadResult.Present(credential), CredentialStore.read(context))
+    assertEquals(generation, store.generation())
+    assertEquals(1, store.batch(generation)?.readings?.size)
   }
 }

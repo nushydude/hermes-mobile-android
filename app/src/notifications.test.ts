@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   seen: new Set<string>(),
@@ -37,10 +38,17 @@ const m = vi.hoisted(() => ({
   failDisplay: false,
   queries: [] as string[],
   ntfyHandlers: {} as {
-    onMessage?: (frame: any) => void | Promise<void>;
-    onClear?: (sequenceId: string) => void | Promise<void>;
+    onMessage?: (frame: any, context?: { subscriptionGeneration: number }) => void | Promise<void>;
+    onClear?: (
+      sequenceId: string,
+      context?: { subscriptionGeneration: number },
+    ) => void | Promise<void>;
+    onSubscriptionChange?: (subscriptionGeneration: number) => void;
   },
   ntfyActiveCalls: [] as boolean[],
+  openSession: vi.fn(async (_sessionId: string, _opts?: any) => {
+    if (m.openFail) throw Error("open");
+  }),
 }));
 vi.mock("@notifee/react-native", () => ({
   default: {
@@ -115,9 +123,7 @@ vi.mock("./state", () => ({
       return () => {};
     },
     initialize: async () => {},
-    openSession: async () => {
-      if (m.openFail) throw Error("open");
-    },
+    openSession: m.openSession,
   },
 }));
 vi.mock("./preferences", () => ({
@@ -166,6 +172,7 @@ beforeEach(() => {
   m.state.chats = {};
   m.state.connection = "ready";
   m.ntfyActiveCalls = [];
+  m.openSession.mockClear();
 });
 describe("native notification adapter", () => {
   it("persists a child terminal identity across replays and ignores unconfirmed outcomes", async () => {
@@ -543,7 +550,9 @@ describe("native notification adapter", () => {
     expect(m.seen.has("ntfy:ntfy-2")).toBe(true);
     m.state.activeSessionId = null;
 
-    // Cross-path dedup: live gateway alert for session "s" suppresses ntfy alert within 15s while ready
+    // Cross-path dedup: correlated ntfy frame for same (origin, session, prompt_id) is suppressed,
+    // while legacy frame lacking strong per-event correlation ID is delivered rather than dropped.
+    const crossSeq = createHash("sha256").update("s-cross\0p-cross").digest("hex").slice(0, 32);
     await notifyEvent(m.origin, {
       ...event,
       session_id: "s-cross",
@@ -553,14 +562,28 @@ describe("native notification adapter", () => {
     expect(m.display).toHaveBeenCalledTimes(2);
     await m.ntfyHandlers.onMessage?.({
       event: "message",
-      id: "ntfy-3",
+      id: "ntfy-3-correlated",
       title: "Hermes",
       message: "Duplicate from PC hook",
       priority: 4,
       click: "hermesmobile://session/s-cross",
+      sequence_id: crossSeq,
+      tags: ["rotating_light", `hermes-event:req:${crossSeq}`],
     });
     expect(m.display).toHaveBeenCalledTimes(2);
-    expect(m.seen.has("ntfy:ntfy-3")).toBe(true);
+    expect(m.seen.has("ntfy:ntfy-3-correlated")).toBe(true);
+
+    // Legacy frame without correlation ID for the same session is delivered (mixed-version fallback)
+    await m.ntfyHandlers.onMessage?.({
+      event: "message",
+      id: "ntfy-3-legacy",
+      title: "Hermes",
+      message: "Legacy PC alert without correlation",
+      priority: 4,
+      click: "hermesmobile://session/s-cross",
+    });
+    expect(m.display).toHaveBeenCalledTimes(3);
+    expect(m.seen.has("ntfy:ntfy-3-legacy")).toBe(true);
 
     // When gateway is not ready, ntfy alert for same session is delivered on normal channel (priority 3)
     m.state.connection = "reconnecting";
@@ -572,11 +595,244 @@ describe("native notification adapter", () => {
       priority: 3,
       click: "hermesmobile://session/s-cross",
     });
-    expect(m.display).toHaveBeenCalledTimes(3);
-    expect(m.display.mock.calls[2][0]).toMatchObject({
+    expect(m.display).toHaveBeenCalledTimes(4);
+    expect(m.display.mock.calls[3][0]).toMatchObject({
       id: "ntfy:ntfy-4",
       android: { channelId: "hermes-events" },
     });
+
+    cleanup();
+  });
+
+  it("AUD-602 probe: unrelated completion within 15s never suppresses a priority-4 input request", async () => {
+    m.mode = "off";
+    const cleanup = setupNotifications();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Gateway emits message.complete for session "s-probe" while connection is ready
+    await notifyEvent(m.origin, {
+      type: "message.complete",
+      session_id: "s-probe",
+      replay_epoch: "e1",
+      seq: 1,
+      payload: { status: "complete", text: "Turn done.", turn_id: "turn-probe-1" },
+    });
+    expect(m.display).toHaveBeenCalledTimes(1);
+
+    // Immediately (< 15s), PC hook delivers an urgent priority-4 input request for the SAME session
+    const reqSeq = createHash("sha256").update("s-probe\0req-probe-2").digest("hex").slice(0, 32);
+    await m.ntfyHandlers.onMessage?.({
+      event: "message",
+      id: "ntfy-probe-urgent",
+      title: "Hermes",
+      message: "Hermes needs your input",
+      priority: 4,
+      click: "hermesmobile://session/s-probe",
+      sequence_id: reqSeq,
+      tags: ["rotating_light", `hermes-event:req:${reqSeq}`],
+    });
+    expect(m.display).toHaveBeenCalledTimes(2);
+    expect(m.display.mock.calls[1][0]).toMatchObject({
+      id: `ntfy-seq:${reqSeq}`,
+      android: { channelId: "hermes-urgent" },
+    });
+
+    cleanup();
+  });
+
+  it("deduplicates matching event IDs in both arrival orders and isolates concurrent sessions and origins", async () => {
+    m.mode = "off";
+    const cleanup = setupNotifications();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Order A: ntfy arrives FIRST, then gateway arrives for same (origin, session, prompt_id)
+    const seqA = createHash("sha256").update("sess-order-a\0prompt-a").digest("hex").slice(0, 32);
+    await m.ntfyHandlers.onMessage?.({
+      event: "message",
+      id: "ntfy-order-a",
+      title: "Hermes",
+      message: "Hermes needs your input",
+      priority: 4,
+      click: "hermesmobile://session/sess-order-a",
+      sequence_id: seqA,
+      tags: ["rotating_light", `hermes-event:req:${seqA}`],
+    });
+    await notifyEvent(m.origin, {
+      type: "approval.request",
+      session_id: "sess-order-a",
+      replay_epoch: "e1",
+      seq: 1,
+      execution_generation: 1,
+      payload: { prompt_id: "prompt-a", choices: ["once", "deny"] },
+    });
+    expect(m.display).toHaveBeenCalledTimes(1);
+
+    // Order B: gateway message.complete with turn_id arrives FIRST, then correlated ntfy frame arrives
+    const turnHash = createHash("sha256")
+      .update("sess-order-b\0turn\0turn-b-1")
+      .digest("hex")
+      .slice(0, 32);
+    await notifyEvent(m.origin, {
+      type: "message.complete",
+      session_id: "sess-order-b",
+      replay_epoch: "e1",
+      seq: 2,
+      payload: { status: "complete", text: "Finished", turn_id: "turn-b-1" },
+    });
+    await m.ntfyHandlers.onMessage?.({
+      event: "message",
+      id: "ntfy-order-b",
+      title: "Hermes",
+      message: "Hermes turn finished",
+      priority: 3,
+      click: "hermesmobile://session/sess-order-b",
+      sequence_id: `turn-${turnHash}`,
+      tags: ["white_check_mark", `hermes-event:turn:${turnHash}`],
+    });
+    expect(m.display).toHaveBeenCalledTimes(2);
+
+    // Concurrent session "sess-order-c" with the SAME prompt_id is NOT suppressed by "sess-order-a"
+    const seqC = createHash("sha256").update("sess-order-c\0prompt-a").digest("hex").slice(0, 32);
+    await m.ntfyHandlers.onMessage?.({
+      event: "message",
+      id: "ntfy-order-c",
+      title: "Hermes",
+      message: "Hermes needs your input",
+      priority: 4,
+      click: "hermesmobile://session/sess-order-c",
+      sequence_id: seqC,
+      tags: ["rotating_light", `hermes-event:req:${seqC}`],
+    });
+    expect(m.display).toHaveBeenCalledTimes(3);
+
+    // Different gateway origin with identical (session, prompt_id) is NOT suppressed across origins
+    m.origin = "https://other-gateway.test";
+    await notifyEvent(m.origin, {
+      type: "approval.request",
+      session_id: "sess-order-a",
+      replay_epoch: "e1",
+      seq: 1,
+      execution_generation: 1,
+      payload: { prompt_id: "prompt-a", choices: ["once", "deny"] },
+    });
+    expect(m.display).toHaveBeenCalledTimes(4);
+
+    cleanup();
+  });
+
+  it("discards delayed ntfy deliveries and blocks tap routing across gateway switch or subscription replacement", async () => {
+    m.mode = "off";
+    const cleanup = setupNotifications();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 1. Gateway switch while ntfy frame is blocked on channels()
+    let release!: () => void;
+    m.gate = new Promise<void>((r) => {
+      release = r;
+    });
+    m.ntfyHandlers.onSubscriptionChange?.(1);
+    const pendingOriginSwitch = m.ntfyHandlers.onMessage?.(
+      {
+        event: "message",
+        id: "ntfy-stale-origin",
+        title: "Hermes",
+        message: "Old origin alert",
+        priority: 4,
+        click: "hermesmobile://session/old-sess",
+      },
+      { subscriptionGeneration: 1 },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    m.origin = "https://switched.test";
+    release();
+    await pendingOriginSwitch;
+    expect(m.display).not.toHaveBeenCalled();
+    expect(m.seen.has("ntfy:ntfy-stale-origin")).toBe(false);
+
+    // 2. Subscription replacement while ntfy frame is blocked on channels()
+    m.gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const pendingSubReplace = m.ntfyHandlers.onMessage?.(
+      {
+        event: "message",
+        id: "ntfy-stale-sub",
+        title: "Hermes",
+        message: "Old subscription alert",
+        priority: 4,
+        click: "hermesmobile://session/sub-sess",
+        sequence_id: "seq-stale-sub",
+      },
+      { subscriptionGeneration: 1 },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    m.ntfyHandlers.onSubscriptionChange?.(2);
+    release();
+    await pendingSubReplace;
+    expect(m.display).not.toHaveBeenCalled();
+    expect(m.seen.has("ntfy:ntfy-stale-sub")).toBe(false);
+
+    // Delayed clear from replaced subscription is also discarded
+    await m.ntfyHandlers.onClear?.("seq-stale-sub", { subscriptionGeneration: 1 });
+    expect(m.cancel).not.toHaveBeenCalled();
+
+    // 3. Notification tap routing blocks stale origin & replaced subscriptionGeneration, allows current
+    m.gate = null;
+    await m.ntfyHandlers.onMessage?.(
+      {
+        event: "message",
+        id: "ntfy-current",
+        title: "Hermes",
+        message: "Current alert",
+        priority: 4,
+        click: "hermesmobile://session/cur-sess",
+      },
+      { subscriptionGeneration: 2 },
+    );
+    expect(m.display).toHaveBeenCalledTimes(1);
+    const shownData = m.display.mock.calls[0][0].data;
+    expect(shownData).toMatchObject({
+      origin: "https://switched.test",
+      source: "ntfy",
+      subscriptionGeneration: 2,
+    });
+
+    // Tapping a notification from an old origin or unoriginated legacy ntfy alert must NOT open on new origin
+    m.fg({
+      type: 1,
+      detail: {
+        notification: {
+          data: { url: "hermesmobile://session/old-sess", origin: "", source: "ntfy" },
+        },
+      },
+    });
+    m.fg({
+      type: 1,
+      detail: {
+        notification: {
+          data: {
+            url: "hermesmobile://session/old-sess",
+            origin: "https://switched.test",
+            source: "ntfy",
+            subscriptionGeneration: 1,
+          },
+        },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.openSession).not.toHaveBeenCalled();
+
+    // Tapping matching current notification routes cleanly
+    m.fg({
+      type: 1,
+      detail: {
+        notification: { data: shownData },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.openSession).toHaveBeenCalledWith("cur-sess", expect.any(Object));
 
     cleanup();
   });

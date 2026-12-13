@@ -3,6 +3,7 @@ import type { AppState, ChatState } from "../types";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { emptyChat } from "./reducer";
 
+export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
 export const PROVISIONAL_SESSION_PREFIX = "creating:";
 export function isProvisionalSessionId(id: string | null | undefined): boolean {
   return typeof id === "string" && id.startsWith(PROVISIONAL_SESSION_PREFIX);
@@ -162,6 +163,147 @@ if (scenario === "markdown") {
     },
   };
 }
+if (scenario === "steer") {
+  state = {
+    ...state,
+    drafts: { ...state.drafts, design: "" },
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        running: true,
+        snapshot: {
+          session_id: "design",
+          subscription_id: "sub-design",
+          replay_epoch: "epoch-1",
+          last_sequence: 1,
+          revision: 1,
+          execution_generation: 2,
+        },
+        messages: [
+          { role: "user", text: "Let's review the design.", row_id: 1 },
+          { role: "assistant", text: "Looking at the layout now...", row_id: 2 },
+        ],
+      },
+    },
+  };
+}
+if (scenario === "review-cue") {
+  state = {
+    ...state,
+    drafts: { ...state.drafts, design: "" },
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        messages: [
+          { role: "user", text: "Which desktop option should I pick?", row_id: 1 },
+          { role: "assistant", text: "Uncheck GNOME and select Xfce.", row_id: 2 },
+        ],
+        reviewSummaries: [
+          {
+            id: "rev-1",
+            text: "💾 Self-improvement review: Skill 'personal-computer-upgrade-assessment' patched · Skill 'blocked-page-recovery' patched",
+          },
+          {
+            id: "rev-2",
+            text: "💾 Self-improvement review: Skill 'personal-computer-upgrade-assessment' patched · Skill 'product-price-monitor' patched",
+          },
+        ],
+      },
+    },
+  };
+}
+if (scenario === "markdown-images") {
+  state = {
+    ...state,
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        messages: [
+          {
+            role: "user",
+            text: "> Quoted screenshot: ![User quoted](https://offorigin.invalid/user-quoted.png)",
+            row_id: 1,
+          },
+          {
+            role: "assistant",
+            text: [
+              "Here is the architecture diagram:",
+              "",
+              "![Architecture diagram](https://assets.offorigin.invalid/diagram.png)",
+              "",
+              "> Quoted metric: ![Tracker pixel](https://tracker.offorigin.invalid/pixel.png)",
+            ].join("\n"),
+            row_id: 2,
+          },
+        ],
+      },
+    },
+  };
+}
+if (scenario === "since-you-left") {
+  const baseNow = Date.now();
+  state = {
+    ...state,
+    sessions: [
+      {
+        id: "design",
+        title: "Design review",
+        preview: "Layout proposal ready",
+        cwd: "/workspace/hermes",
+        unread: true,
+        last_active_at: new Date(baseNow - 10 * 60_000).toISOString(),
+      },
+      {
+        id: "travel",
+        title: "Travel planning",
+        preview: "Waiting on test run approval",
+        cwd: "/workspace/travel",
+        running: true,
+        needs_attention: true,
+        last_active_at: new Date(baseNow - 5 * 60_000).toISOString(),
+      },
+      {
+        id: "failed",
+        title: "Release notes",
+        preview: "A message needs attention",
+        last_active_at: new Date(baseNow - 3 * 60_000).toISOString(),
+      },
+      {
+        id: "blocked",
+        title: "Gateway audit",
+        preview: "Checking gateway state",
+        last_active_at: new Date(baseNow - 15 * 60_000).toISOString(),
+      },
+    ],
+    chats: {
+      ...state.chats,
+      travel: {
+        ...emptyChat(),
+        running: true,
+        snapshot: {
+          session_id: "travel",
+          subscription_id: "sub-travel",
+          replay_epoch: "epoch-1",
+          last_sequence: 1,
+          revision: 1,
+          execution_generation: 2,
+        },
+        prompts: [
+          {
+            prompt_id: "apr-1",
+            kind: "approval",
+            command: "node tools/smoke/probe.ts",
+            description: "Run smoke check",
+            execution_generation: 2,
+          },
+        ],
+      },
+    },
+  };
+}
 const listeners = new Set<() => void>();
 const voiceListeners = new Set<(event: CompletionEvent) => void>();
 const typedAudioFixture = scenario === "typed-audio";
@@ -174,7 +316,41 @@ if (scenario === "destination-share" && typeof globalThis.addEventListener === "
     update({ activeSessionId: target });
   });
 }
+if (scenario === "steer" && typeof globalThis.addEventListener === "function") {
+  globalThis.addEventListener("hermes-fixture-steer", (event) => {
+    if ((event as CustomEvent<string>).detail === "complete") {
+      const chat = state.chats.design ?? emptyChat();
+      update({
+        chats: {
+          ...state.chats,
+          design: { ...chat, running: false },
+        },
+      });
+    }
+  });
+}
+if (scenario === "review-cue" && typeof globalThis.addEventListener === "function") {
+  globalThis.addEventListener("hermes-fixture-review-cue", (event) => {
+    const text = (event as CustomEvent<string>).detail;
+    const chat = state.chats.design ?? emptyChat();
+    update({
+      chats: {
+        ...state.chats,
+        design: {
+          ...chat,
+          reviewSummaries: [
+            ...(chat.reviewSummaries ?? []),
+            { id: `rev-${++nextSubmission}`, text },
+          ],
+        },
+      },
+    });
+  });
+}
 const draftVersions = new Map<string, number>();
+const draftOperations = new Map<string, { token: symbol; kind: "send" | "steer" | "btw" }>();
+const draftOpKey = (epoch: number, sessionId: string, version: number) =>
+  JSON.stringify([epoch, sessionId, version]);
 const update = (next: Partial<AppState>) => {
   state = { ...state, ...next };
   listeners.forEach((listener) => listener());
@@ -182,6 +358,23 @@ const update = (next: Partial<AppState>) => {
 const unavailable = async () => {
   throw new Error("Unavailable in the browser preview");
 };
+function dismissWebChatEntry<K extends "btwReplies" | "riskAlerts" | "reviewSummaries">(
+  sessionId: string,
+  key: K,
+  id?: string,
+): void {
+  const chat = state.chats[sessionId];
+  const current = chat?.[key] as Array<{ id: string }> | undefined;
+  if (!current?.length) return;
+  const next = id === undefined ? [] : current.filter((entry) => entry.id !== id);
+  if (next.length === current.length) return;
+  update({
+    chats: {
+      ...state.chats,
+      [sessionId]: { ...chat, [key]: next as ChatState[K] },
+    },
+  });
+}
 export const appManager = {
   getState: () => state,
   subscribe: (listener: () => void) => {
@@ -227,18 +420,42 @@ export const appManager = {
   replaceDraftIfUnchanged: (id: string, old: string, value: string) => {
     if ((state.drafts[id] ?? "") === old) appManager.setDraft(id, value);
   },
-  captureDraft: (id: string) => ({
+  captureDraft: (id: string): CapturedDraft => ({
     epoch: 0,
     version: draftVersions.get(id) ?? 0,
     text: state.drafts[id] ?? "",
+    origin: "https://preview.invalid",
   }),
-  replaceCapturedDraft: (
+  isDraftVersionInFlight: (id: string, version: number): boolean =>
+    draftOperations.has(draftOpKey(0, id, version)),
+  beginDraftOperation: (
     id: string,
-    captured: { epoch: number; version: number; text: string },
-    value: string,
-  ) => {
+    captured: CapturedDraft,
+    kind: "send" | "steer" | "btw",
+  ): (() => void) => {
+    if (
+      captured.epoch !== 0 ||
+      (captured.origin !== undefined && captured.origin !== "https://preview.invalid")
+    ) {
+      throw new Error("Draft belongs to a previous gateway connection.");
+    }
+    const key = draftOpKey(captured.epoch, id, captured.version);
+    if (draftOperations.has(key)) {
+      throw new Error("An operation is already in flight for this draft.");
+    }
+    const token = Symbol(kind);
+    draftOperations.set(key, { token, kind });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (draftOperations.get(key)?.token === token) draftOperations.delete(key);
+    };
+  },
+  replaceCapturedDraft: (id: string, captured: CapturedDraft, value: string) => {
     if (
       captured.epoch === 0 &&
+      (captured.origin === undefined || captured.origin === "https://preview.invalid") &&
       captured.version === (draftVersions.get(id) ?? 0) &&
       captured.text === (state.drafts[id] ?? "")
     )
@@ -280,24 +497,75 @@ export const appManager = {
   getNewChatModelScope: () => "web-fixture",
   getNewChatModelCatalogue: () => null,
   loadNewChatModelCatalogue: unavailable,
-  request: unavailable,
-  mutate: unavailable,
-  send: async (id: string, text: string, _attachments?: { path: string; mime: string }[]) => {
-    if (!typedAudioFixture) return unavailable();
-    const submission = `fixture-${++nextSubmission}`;
-    appManager.setDraft(id, "");
-    for (const listener of voiceListeners) {
-      listener({
-        type: "message.complete",
-        session_id: id,
-        payload: {
-          status: "complete",
-          text: `Synthetic reply to ${text}.`,
-          persisted_turn: { submission_id: submission },
-        },
-      });
+  request: async <T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> => {
+    if (scenario === "since-you-left") {
+      if (method === "subagent.roster") {
+        return {
+          sessions: [
+            { session_id: "design", subagents: 1, processes: 0 },
+            { session_id: "travel", subagents: 0, processes: 1 },
+            { session_id: "blocked", subagents: 0, processes: 0 },
+          ],
+        } as T;
+      }
+      if (method === "delegation.status") {
+        return { paused: false, max_concurrent_children: 4, active: [] } as T;
+      }
+      if (method === "approval.pending") {
+        const sid = typeof params?.session_id === "string" ? params.session_id : "";
+        if (sid === "blocked") {
+          throw new Error("Timed out checking session");
+        }
+        return { approvals: [] } as T;
+      }
+      if (method === "projects.list") return { projects: [] } as T;
+      if (method === "groups.list") return { groups: [] } as T;
+      if (method === "cron.manage") return { jobs: [] } as T;
+      if (method === "agents.list") return { agents: [] } as T;
+      if (method === "usage.bars") return { bars: [] } as T;
+      if (method === "mcp.servers.status") return { servers: [] } as T;
+      if (method === "process.list") return { processes: [] } as T;
     }
-    return submission;
+    return unavailable() as Promise<T>;
+  },
+  mutate: unavailable,
+  send: async (
+    id: string,
+    text: string,
+    _attachments?: { path: string; mime: string }[],
+    options?: {
+      preserveDraft?: boolean;
+      consumeAttachments?: boolean;
+      valid?: () => boolean;
+      diagnosticTrace?: number | null;
+      captured?: CapturedDraft;
+    },
+  ) => {
+    if (!typedAudioFixture) return unavailable();
+    const release = options?.captured
+      ? appManager.beginDraftOperation(id, options.captured, "send")
+      : undefined;
+    try {
+      const submission = `fixture-${++nextSubmission}`;
+      if (!options?.preserveDraft) {
+        if (options?.captured) appManager.replaceCapturedDraft(id, options.captured, "");
+        else appManager.setDraft(id, "");
+      }
+      for (const listener of voiceListeners) {
+        listener({
+          type: "message.complete",
+          session_id: id,
+          payload: {
+            status: "complete",
+            text: `Synthetic reply to ${text}.`,
+            persisted_turn: { submission_id: submission },
+          },
+        });
+      }
+      return submission;
+    } finally {
+      release?.();
+    }
   },
   createSession: unavailable,
   beginCreateSession: () => {
@@ -306,54 +574,73 @@ export const appManager = {
   retryCreateSession: unavailable,
   resolvePendingCreate: async (id: string) => id,
   command: unavailable,
-  sendBtw: async (sessionId: string, text: string): Promise<void> => {
+  sendBtw: async (sessionId: string, text: string, captured?: CapturedDraft): Promise<void> => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    const chat = state.chats[sessionId] ?? emptyChat();
-    const entry = {
-      id: `btw-${++nextSubmission}`,
-      text: `Side reply to "${trimmed}"`,
-      ok: true,
-      kind: "btw" as const,
-    };
-    update({
-      chats: {
-        ...state.chats,
-        [sessionId]: {
-          ...chat,
-          btwReplies: [...(chat.btwReplies ?? []), entry],
+    const release = captured
+      ? appManager.beginDraftOperation(sessionId, captured, "btw")
+      : undefined;
+    try {
+      const chat = state.chats[sessionId] ?? emptyChat();
+      const entry = {
+        id: `btw-${++nextSubmission}`,
+        text: `Side reply to "${trimmed}"`,
+        ok: true,
+        kind: "btw" as const,
+      };
+      update({
+        chats: {
+          ...state.chats,
+          [sessionId]: {
+            ...chat,
+            btwReplies: [...(chat.btwReplies ?? []), entry],
+          },
         },
-      },
-    });
+      });
+      if (captured) appManager.replaceCapturedDraft(sessionId, captured, "");
+    } finally {
+      release?.();
+    }
   },
   dismissBtw: (sessionId: string, id: string): void => {
-    const chat = state.chats[sessionId];
-    if (!chat?.btwReplies?.length) return;
-    const btwReplies = chat.btwReplies.filter((entry) => entry.id !== id);
-    if (btwReplies.length === chat.btwReplies.length) return;
-    update({
-      chats: {
-        ...state.chats,
-        [sessionId]: { ...chat, btwReplies },
-      },
-    });
+    dismissWebChatEntry(sessionId, "btwReplies", id);
   },
   dismissRiskAlert: (sessionId: string, id: string): void => {
-    const chat = state.chats[sessionId];
-    if (!chat?.riskAlerts?.length) return;
-    const riskAlerts = chat.riskAlerts.filter((entry) => entry.id !== id);
-    if (riskAlerts.length === chat.riskAlerts.length) return;
-    update({
-      chats: {
-        ...state.chats,
-        [sessionId]: { ...chat, riskAlerts },
-      },
-    });
+    dismissWebChatEntry(sessionId, "riskAlerts", id);
+  },
+  dismissReviewSummary: (sessionId: string, id?: string): void => {
+    dismissWebChatEntry(sessionId, "reviewSummaries", id);
   },
   stop: unavailable,
   setConversationMode: unavailable,
-  respondApproval: unavailable,
-  respondClarify: unavailable,
+  respondApproval: async (
+    _sessionId: string,
+    _promptId: string,
+    _choice: string,
+    _options?: { expectedGeneration?: number; expectedOrigin?: string; revalidate?: boolean },
+  ): Promise<void> => unavailable(),
+  respondClarify: async (
+    _sessionId: string,
+    _promptId: string,
+    _answer: unknown,
+    _options?: { expectedGeneration?: number; expectedOrigin?: string; revalidate?: boolean },
+  ): Promise<void> => unavailable(),
+  lockClarifyQuestion: async (
+    _sessionId: string,
+    _promptId: string,
+    _questionId: string,
+    _options?: {
+      answer?: unknown;
+      expectedGeneration?: number;
+      expectedOrigin?: string;
+      revalidate?: boolean;
+    },
+  ): Promise<{
+    locked: boolean;
+    expired: boolean;
+    remaining?: number;
+    raw: Record<string, unknown>;
+  }> => unavailable(),
   speakAudio: unavailable,
   uploadImage: unavailable,
   attachDocument: async (
@@ -368,23 +655,56 @@ export const appManager = {
   loadEarlier: async (id: string) => {
     if (scenario !== "transcript-history") return unavailable();
     const chat = state.chats[id];
-    if (id !== "design" || chat.cursor !== "older") return;
+    if (
+      id !== "design" ||
+      (chat.cursor !== "older" && !chat.transcriptIncomplete && !chat.transcriptSyncError)
+    )
+      return;
     update({
       chats: {
         ...state.chats,
         [id]: {
           ...chat,
           cursor: null,
+          transcriptIncomplete: false,
+          transcriptSyncError: null,
           messages: [{ role: "user", text: "The original brief.", row_id: 0 }, ...chat.messages],
         },
       },
     });
   },
+  loadOlder: async (id: string) => appManager.loadEarlier(id),
   readImage: unavailable,
   replaceQueued: unavailable,
   retryOutbox: unavailable,
   retryQueuedEdit: unavailable,
-  steer: unavailable,
+  steer: async (sessionId: string, text: string, captured?: CapturedDraft) => {
+    if (scenario !== "steer") return unavailable();
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error("Enter a message before steering.");
+    const release = captured
+      ? appManager.beginDraftOperation(sessionId, captured, "steer")
+      : undefined;
+    try {
+      const chat = state.chats[sessionId] ?? emptyChat();
+      update({
+        chats: {
+          ...state.chats,
+          [sessionId]: {
+            ...chat,
+            messages: [
+              ...chat.messages,
+              { role: "user", text: `Steered: ${trimmed}`, row_id: chat.messages.length + 1 },
+            ],
+          },
+        },
+      });
+      if (captured) appManager.replaceCapturedDraft(sessionId, captured, "");
+      return { status: "queued" };
+    } finally {
+      release?.();
+    }
+  },
   steerQueued: unavailable,
 };
 export function useAppStore(): AppState;

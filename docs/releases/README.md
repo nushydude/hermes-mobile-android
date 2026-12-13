@@ -1,6 +1,6 @@
 # Release records
 
-The latest handset installation is [0.4.0 (26)](0.4.0.md), built from committed `main` source on 10 December 2026 and installed with a verified APK hash.
+The latest validated Preview artifact is [0.4.3 (29)](0.4.3.md), built from committed `fix/audit-2026-12-14-remediation` source (`032750a`) on 14 December 2026 (pending handset installation). The latest handset installation is [0.4.2 (28)](0.4.2.md), built from committed `feat/steer-ux-and-skill-cue` source (`f96cc3a`) on 13 December 2026 and installed with a verified APK hash.
 The latest public download is the 0.3.14 [GitHub prerelease](https://github.com/nushydude/hermes-mobile-android/releases/tag/v0.3.14).
 
 Release records describe the source, artifact, verification and installation for each build.
@@ -9,7 +9,9 @@ The current checkout can carry different version metadata or uncommitted code. S
 
 | Version | Android code | Main change | Recorded installation |
 | --- | --- | --- | --- |
-| [0.4.1](0.4.1.md) | 27 | Embedded tailnet-only ntfy listener (single app) in Settings → Connection | Pending handset install |
+| [0.4.3](0.4.3.md) | 29 | 2026-12-14 audit remediation suite and **Since you left** catch-up briefing | Pending handset installation |
+| [0.4.2](0.4.2.md) | 28 | Hybrid Steer UX & delivery resilience, subtle dismissible skill-update cue, and build cache cleanup script | Success |
+| [0.4.1](0.4.1.md) | 27 | Embedded tailnet-only ntfy listener (single app) in Settings → Connection | Installed (`2026-12-12`); superseded by 0.4.2 |
 | [0.4.0](0.4.0.md) | 26 | Pocket Mission Control supervision suite (Phases 1–6), native Android widget/tile/shortcuts, Ops cockpit, diffs/rollback, and `/btw` | Success |
 | [0.3.18](0.3.18.md) | 25 | Dark-theme Markdown styling for blockquotes, code, tables, rules, headings, and links | Success |
 | [0.3.17](0.3.17.md) | 24 | Reviewed outbound destination sharing plus combined 0.3.15/0.3.16 source | Success |

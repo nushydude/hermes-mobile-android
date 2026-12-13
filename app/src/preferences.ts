@@ -121,3 +121,111 @@ export function usePlaceBriefingTriggers() {
     () => false,
   );
 }
+
+const widgetShowTitlesRow = readPreference("widget_show_titles");
+let widgetShowTitles = widgetShowTitlesRow === "1";
+const widgetShowTitlesListeners = new Set<() => void>();
+export function getWidgetShowTitles() {
+  return widgetShowTitles;
+}
+export function subscribeWidgetShowTitles(listener: () => void) {
+  widgetShowTitlesListeners.add(listener);
+  return () => {
+    widgetShowTitlesListeners.delete(listener);
+  };
+}
+export function setWidgetShowTitles(value: boolean) {
+  writePreference("widget_show_titles", value ? "1" : "0");
+  widgetShowTitles = value;
+  widgetShowTitlesListeners.forEach((listener) => listener());
+}
+export function useWidgetShowTitles() {
+  return useSyncExternalStore(subscribeWidgetShowTitles, getWidgetShowTitles, () => false);
+}
+
+const SINCE_YOU_LEFT_PREF_KEY = "since_you_left_reviewed_v1";
+const MAX_REVIEWED_ORIGINS = 32;
+
+function parseReviewedMap(raw: string | undefined): Record<string, number> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [origin, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const key = origin.trim();
+      if (!key) continue;
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+        out[key] = Math.floor(value);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+let reviewedByOrigin: Record<string, number> = parseReviewedMap(
+  readPreference(SINCE_YOU_LEFT_PREF_KEY),
+);
+const sinceYouLeftListeners = new Set<() => void>();
+
+function normalizeOriginKey(origin: string): string {
+  return typeof origin === "string" ? origin.trim() : "";
+}
+
+function persistReviewedMap(next: Record<string, number>) {
+  const entries = Object.entries(next);
+  if (entries.length > MAX_REVIEWED_ORIGINS) {
+    entries.sort((a, b) => b[1] - a[1]);
+    next = Object.fromEntries(entries.slice(0, MAX_REVIEWED_ORIGINS));
+  }
+  reviewedByOrigin = next;
+  writePreference(SINCE_YOU_LEFT_PREF_KEY, JSON.stringify(next));
+  sinceYouLeftListeners.forEach((listener) => listener());
+}
+
+export function getSinceYouLeftLastReviewedAt(origin: string): number | null {
+  const key = normalizeOriginKey(origin);
+  if (!key) return null;
+  const value = reviewedByOrigin[key];
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function markSinceYouLeftReviewed(origin: string, timestamp: number = Date.now()): number {
+  const key = normalizeOriginKey(origin);
+  const ts =
+    typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0
+      ? Math.floor(timestamp)
+      : Date.now();
+  if (!key) return ts;
+  persistReviewedMap({
+    ...reviewedByOrigin,
+    [key]: ts,
+  });
+  return ts;
+}
+
+export function clearSinceYouLeftHistory(origin: string): void {
+  const key = normalizeOriginKey(origin);
+  if (!key || !(key in reviewedByOrigin)) return;
+  const next = { ...reviewedByOrigin };
+  delete next[key];
+  persistReviewedMap(next);
+}
+
+export function subscribeSinceYouLeft(listener: () => void) {
+  sinceYouLeftListeners.add(listener);
+  return () => {
+    sinceYouLeftListeners.delete(listener);
+  };
+}
+
+export function useSinceYouLeftLastReviewedAt(origin: string): number | null {
+  const key = normalizeOriginKey(origin);
+  return useSyncExternalStore(
+    subscribeSinceYouLeft,
+    () => getSinceYouLeftLastReviewedAt(key),
+    () => null,
+  );
+}

@@ -36,13 +36,28 @@ class HermesWidgetProvider : AppWidgetProvider() {
     private fun tempSnapshotFile(context: Context): File =
       File(context.noBackupFilesDir, SNAPSHOT_TMP_FILE_NAME)
 
-    fun loadSnapshot(context: Context): MissionControlSnapshot = synchronized(storageLock) {
+    private fun loadStoreStateLocked(context: Context): SnapshotStoreState {
       val file = snapshotFile(context)
-      if (!file.isFile) return MissionControlSnapshot.EMPTY
-      try {
+      if (!file.isFile) return SnapshotStoreState()
+      return try {
         val raw = file.readText(Charsets.UTF_8)
-        if (raw.isBlank()) return MissionControlSnapshot.EMPTY
+        if (raw.isBlank()) return SnapshotStoreState()
         val json = JSONObject(raw)
+        val highWaterEpoch = json.optLong(MissionControlSnapshot.KEY_SNAPSHOT_EPOCH, 0L).coerceAtLeast(0L)
+        val cleared = json.optBoolean(MissionControlSnapshot.KEY_CLEARED, false)
+        val originHash = if (json.isNull(MissionControlSnapshot.KEY_ORIGIN_HASH)) {
+          ""
+        } else {
+          json.optString(MissionControlSnapshot.KEY_ORIGIN_HASH, "")
+        }
+        if (cleared) {
+          return SnapshotStoreState(
+            snapshot = MissionControlSnapshot.EMPTY,
+            highWaterEpoch = highWaterEpoch,
+            cleared = true,
+            originHash = originHash,
+          )
+        }
         val connection = if (json.isNull(MissionControlSnapshot.KEY_CONNECTION)) {
           MissionControlSnapshot.CONNECTION_OFFLINE
         } else {
@@ -53,7 +68,8 @@ class HermesWidgetProvider : AppWidgetProvider() {
         } else {
           json.optString(MissionControlSnapshot.KEY_HEADLINE, "")
         }
-        MissionControlSnapshot.sanitize(
+        val showTitles = json.optBoolean(MissionControlSnapshot.KEY_SHOW_TITLES, false)
+        val snapshot = MissionControlSnapshot.sanitize(
           runningCount = json.optInt(MissionControlSnapshot.KEY_RUNNING_COUNT, 0),
           attentionCount = json.optInt(MissionControlSnapshot.KEY_ATTENTION_COUNT, 0),
           subagentCount = json.optInt(MissionControlSnapshot.KEY_SUBAGENT_COUNT, 0),
@@ -62,23 +78,22 @@ class HermesWidgetProvider : AppWidgetProvider() {
           connection = connection,
           headline = headline,
           updatedAtMs = json.optLong(MissionControlSnapshot.KEY_UPDATED_AT_MS, 0L),
+          showTitles = showTitles,
+          snapshotEpoch = highWaterEpoch,
+        )
+        SnapshotStoreState(
+          snapshot = snapshot,
+          highWaterEpoch = highWaterEpoch,
+          cleared = false,
+          originHash = originHash,
         )
       } catch (_: Exception) {
-        MissionControlSnapshot.EMPTY
+        SnapshotStoreState()
       }
     }
 
-    fun saveSnapshot(context: Context, snapshot: MissionControlSnapshot) {
-      val clean = MissionControlSnapshot.sanitize(
-        runningCount = snapshot.runningCount,
-        attentionCount = snapshot.attentionCount,
-        subagentCount = snapshot.subagentCount,
-        processCount = snapshot.processCount,
-        delegationPaused = snapshot.delegationPaused,
-        connection = snapshot.connection,
-        headline = snapshot.headline,
-        updatedAtMs = snapshot.updatedAtMs,
-      )
+    private fun writeStoreStateLocked(context: Context, state: SnapshotStoreState) {
+      val clean = state.snapshot
       val payload = JSONObject()
         .put(MissionControlSnapshot.KEY_RUNNING_COUNT, clean.runningCount)
         .put(MissionControlSnapshot.KEY_ATTENTION_COUNT, clean.attentionCount)
@@ -88,30 +103,51 @@ class HermesWidgetProvider : AppWidgetProvider() {
         .put(MissionControlSnapshot.KEY_CONNECTION, clean.connection)
         .put(MissionControlSnapshot.KEY_HEADLINE, clean.headline)
         .put(MissionControlSnapshot.KEY_UPDATED_AT_MS, clean.updatedAtMs)
-      synchronized(storageLock) {
-        val dir = context.noBackupFilesDir
-        if (!dir.exists()) dir.mkdirs()
-        val temporary = tempSnapshotFile(context)
-        val target = snapshotFile(context)
-        try {
-          FileOutputStream(temporary).use { output ->
-            output.write(payload.toString().toByteArray(Charsets.UTF_8))
-            output.fd.sync()
-          }
-          if (!temporary.renameTo(target)) {
-            throw IllegalStateException("Could not save mission control snapshot")
-          }
-        } finally {
-          if (temporary.exists()) temporary.delete()
+        .put(MissionControlSnapshot.KEY_SHOW_TITLES, clean.showTitles)
+        .put(MissionControlSnapshot.KEY_SNAPSHOT_EPOCH, state.highWaterEpoch)
+        .put(MissionControlSnapshot.KEY_CLEARED, state.cleared)
+        .put(MissionControlSnapshot.KEY_ORIGIN_HASH, state.originHash)
+      val dir = context.noBackupFilesDir
+      if (!dir.exists()) dir.mkdirs()
+      val temporary = tempSnapshotFile(context)
+      val target = snapshotFile(context)
+      try {
+        FileOutputStream(temporary).use { output ->
+          output.write(payload.toString().toByteArray(Charsets.UTF_8))
+          output.fd.sync()
         }
+        if (!temporary.renameTo(target)) {
+          throw IllegalStateException("Could not save mission control snapshot")
+        }
+      } finally {
+        if (temporary.exists()) temporary.delete()
       }
     }
 
-    fun clearSnapshot(context: Context) {
-      synchronized(storageLock) {
-        snapshotFile(context).delete()
-        tempSnapshotFile(context).delete()
-      }
+    fun loadSnapshot(context: Context): MissionControlSnapshot = synchronized(storageLock) {
+      loadStoreStateLocked(context).snapshot
+    }
+
+    fun saveSnapshot(
+      context: Context,
+      snapshot: MissionControlSnapshot,
+      origin: String? = null,
+    ): Boolean = synchronized(storageLock) {
+      val current = loadStoreStateLocked(context)
+      val next = SnapshotStoreFence.applyWrite(current, snapshot, origin) ?: return false
+      writeStoreStateLocked(context, next)
+      true
+    }
+
+    fun clearSnapshot(
+      context: Context,
+      snapshotEpoch: Long? = null,
+      origin: String? = null,
+    ): Boolean = synchronized(storageLock) {
+      val current = loadStoreStateLocked(context)
+      val next = SnapshotStoreFence.applyClear(current, snapshotEpoch, origin) ?: return false
+      writeStoreStateLocked(context, next)
+      true
     }
 
     fun requestUpdate(context: Context) {
@@ -146,9 +182,10 @@ class HermesWidgetProvider : AppWidgetProvider() {
       appWidgetId: Int,
       snapshot: MissionControlSnapshot,
     ): RemoteViews {
+      val nowMs = System.currentTimeMillis()
       val views = RemoteViews(context.packageName, R.layout.hermes_widget)
-      views.setTextViewText(R.id.hermes_widget_headline, snapshot.formatWidgetHeadline())
-      views.setTextViewText(R.id.hermes_widget_subtitle, snapshot.formatWidgetSubtitle())
+      views.setTextViewText(R.id.hermes_widget_headline, snapshot.formatWidgetHeadline(nowMs))
+      views.setTextViewText(R.id.hermes_widget_subtitle, snapshot.formatWidgetSubtitle(nowMs))
 
       val badge = snapshot.formatAttentionBadge()
       if (badge != null) {

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { evaluatePlaceTrigger, sanitizePlaceName } from "./placeTriggers";
 
@@ -186,5 +187,19 @@ describe("evaluatePlaceTrigger", () => {
       title: "Welcome home · Hermes update",
       body: "1 running — tap to review.",
     });
+  });
+});
+
+describe("AUD-624 inert arrival briefing switch removal", () => {
+  it("keeps the inactive arrival/departure briefing toggle absent from PlaceVisitsSettings while retaining Saved places and Automatic stops", () => {
+    const source = readFileSync(new URL("./PlaceVisitsSettings.tsx", import.meta.url), "utf8");
+    expect(source).not.toContain("usePlaceBriefingTriggers");
+    expect(source).not.toContain("setPlaceBriefingTriggers");
+    expect(source).not.toContain("Hermes arrival & departure briefings");
+    expect(source).not.toContain("Local arrival & departure summaries");
+    expect(source).not.toMatch(/<Switch\b/);
+    expect(source).toContain("Saved places");
+    expect(source).toContain("Automatic stops");
+    expect(source).toContain("AUD-624");
   });
 });

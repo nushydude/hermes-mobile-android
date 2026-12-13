@@ -7,6 +7,11 @@ export interface MonitorPulse {
   runningCount: number;
 }
 
+export interface MonitorPulseOptions {
+  showTitles?: boolean;
+  attentionCount?: number;
+}
+
 const TERMINAL_TOOL_TYPE =
   /(complete|completed|result|error|failed|cancel|cancelled|output_risk)$/i;
 
@@ -62,9 +67,18 @@ function latestRunningTool(chat: ChatState | undefined): string {
   return "";
 }
 
+function formatAnonymousCounts(urgentCount: number, runningCount: number): string {
+  const parts: string[] = [];
+  if (urgentCount > 0) parts.push(`${urgentCount} waiting`);
+  if (runningCount > 0) parts.push(`${runningCount} running`);
+  return parts.join(" · ");
+}
+
 export function formatMonitorPulse(
   state: Pick<AppState, "connection" | "sessions" | "chats">,
+  options?: MonitorPulseOptions,
 ): MonitorPulse {
+  const showTitles = options?.showTitles !== false;
   const runningIds = new Set<string>();
   for (const row of state.sessions) {
     if (row?.id && row.running === true) runningIds.add(row.id);
@@ -74,10 +88,14 @@ export function formatMonitorPulse(
   }
   const runningCount = runningIds.size;
 
-  let urgentCount = 0;
+  let chatUrgentCount = 0;
   for (const chat of Object.values(state.chats)) {
-    if (Array.isArray(chat?.prompts)) urgentCount += chat.prompts.length;
+    if (Array.isArray(chat?.prompts)) chatUrgentCount += chat.prompts.length;
   }
+  const urgentCount =
+    typeof options?.attentionCount === "number" && Number.isFinite(options.attentionCount)
+      ? Math.max(chatUrgentCount, Math.max(0, Math.floor(options.attentionCount)))
+      : chatUrgentCount;
 
   let firstWaitingId: string | null = null;
   for (const row of state.sessions) {
@@ -113,6 +131,15 @@ export function formatMonitorPulse(
             : state.connection === "incompatible"
               ? "Gateway update required"
               : "Waiting for connection";
+    if (!showTitles) {
+      const anon = formatAnonymousCounts(urgentCount, runningCount);
+      return {
+        title,
+        body: anon ? `${base} · ${anon}` : base,
+        urgentCount,
+        runningCount,
+      };
+    }
     const counts: string[] = [];
     if (urgentCount > 0) counts.push(`${urgentCount} needs you`);
     if (runningCount > 0) counts.push(`${runningCount} running`);
@@ -129,6 +156,14 @@ export function formatMonitorPulse(
       runningCount > 0
         ? `Hermes · ${urgentCount} needs you · ${runningCount} running`
         : `Hermes · ${urgentCount} needs you`;
+    if (!showTitles) {
+      return {
+        title,
+        body: formatAnonymousCounts(urgentCount, runningCount),
+        urgentCount,
+        runningCount,
+      };
+    }
     const sessionTitle = sessionTitleFor(state, firstWaitingId);
     const body = sessionTitle
       ? `${sessionTitle} · Waiting for your approval or answer.`
@@ -138,6 +173,14 @@ export function formatMonitorPulse(
 
   if (runningCount > 0) {
     const title = `Hermes · ${runningCount} running`;
+    if (!showTitles) {
+      return {
+        title,
+        body: formatAnonymousCounts(0, runningCount),
+        urgentCount,
+        runningCount,
+      };
+    }
     const orderedRunning = Array.from(runningIds);
     const primaryId =
       orderedRunning.find((id) => latestRunningTool(state.chats[id])) ?? orderedRunning[0] ?? null;
@@ -152,7 +195,7 @@ export function formatMonitorPulse(
 
   return {
     title: "Hermes · Connected",
-    body: "Monitoring for approvals and updates",
+    body: showTitles ? "Monitoring for approvals and updates" : "Connected and idle",
     urgentCount,
     runningCount,
   };

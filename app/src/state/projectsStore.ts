@@ -8,27 +8,68 @@ export interface ProjectItem {
   sessionIds: string[];
 }
 
+export interface PendingGroupApproval {
+  actionId: string;
+  requestId?: string;
+  memberId: string;
+  memberLabel?: string;
+  taskId: string;
+  executionGeneration: number | null;
+  commandPreview?: string;
+  description?: string;
+  scope?: string;
+  tool?: string;
+  hasActionDetails: boolean;
+}
+
 export interface GroupItem {
   id: string;
   name: string;
   status: string;
   pendingApprovals: number;
   memberCount: number;
+  pendingActions: PendingGroupApproval[];
+  pendingDetailsMissing?: boolean;
 }
 
 export interface ProjectsState {
   projects: ProjectItem[];
   groups: GroupItem[];
   refreshing: boolean;
+  inFlightApprovalKeys: string[];
   lastUpdatedAt: number | null;
   error: string | null;
 }
 
-interface PendingGroupApproval {
+export interface SubmitGroupApprovalInput {
+  roomId: string;
+  actionId: string;
   memberId: string;
   taskId: string;
   executionGeneration: number;
-  requestId: string;
+  choice: "once" | "deny";
+}
+
+export type GroupApprovalOutcomeStatus =
+  | "approved"
+  | "denied"
+  | "rejected"
+  | "already_resolved"
+  | "stale_generation"
+  | "stale_epoch"
+  | "in_flight"
+  | "invalid_request"
+  | "unsupported"
+  | "ambiguous"
+  | "lost_ack";
+
+export interface GroupApprovalOutcome {
+  status: GroupApprovalOutcomeStatus;
+  approved: boolean;
+  reconciled: boolean;
+  stillPending: boolean;
+  message: string;
+  result?: Record<string, unknown>;
 }
 
 const MAX_PROJECT_SESSION_FETCHES = 12;
@@ -37,11 +78,16 @@ const MAX_GROUP_STATE_FETCHES = 12;
 let approveSeq = 0;
 let stopSeq = 0;
 
+export function approvalFlightKey(roomId: string, actionId: string): string {
+  return `${roomId}::${actionId}`;
+}
+
 function initialState(): ProjectsState {
   return {
     projects: [],
     groups: [],
     refreshing: false,
+    inFlightApprovalKeys: [],
     lastUpdatedAt: null,
     error: null,
   };
@@ -55,6 +101,12 @@ function optionalString(value: unknown): string | undefined {
 
 function nonNegativeInt(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
+}
+
+function finiteNonNegativeInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : null;
 }
 
 function isUnsupportedRpcError(error: unknown): boolean {
@@ -188,10 +240,33 @@ function parseProjectSessions(raw: unknown): string[] {
   return ids;
 }
 
-function parsePendingApprovals(driverStatus: Record<string, unknown>): PendingGroupApproval[] {
+function extractMemberLabels(room: Record<string, unknown> | null): Map<string, string> {
+  const labels = new Map<string, string>();
+  if (!room || !Array.isArray(room.members)) return labels;
+  for (const member of room.members) {
+    if (!member || typeof member !== "object" || Array.isArray(member)) continue;
+    const row = member as Record<string, unknown>;
+    const memberId = optionalString(row.member_id) ?? optionalString(row.id);
+    if (!memberId) continue;
+    const label =
+      optionalString(row.display_name) ??
+      optionalString(row.name) ??
+      optionalString(row.handle) ??
+      optionalString(row.profile);
+    if (label) labels.set(memberId, label);
+  }
+  return labels;
+}
+
+function parsePendingApprovals(
+  driverStatus: Record<string, unknown>,
+  memberLabels: Map<string, string>,
+): PendingGroupApproval[] {
   const actions = driverStatus.pending_actions;
   if (!Array.isArray(actions)) return [];
   const parsed: PendingGroupApproval[] = [];
+  const seenActionIds = new Map<string, number>();
+
   for (const action of actions) {
     if (!action || typeof action !== "object" || Array.isArray(action)) continue;
     const row = action as Record<string, unknown>;
@@ -199,20 +274,69 @@ function parsePendingApprovals(driverStatus: Record<string, unknown>): PendingGr
     if (kind !== "approval") continue;
 
     const memberId = optionalString(row.member_id) ?? "";
+    const memberLabel =
+      optionalString(row.member_display_name) ??
+      optionalString(row.member_name) ??
+      optionalString(row.display_name) ??
+      optionalString(row.handle) ??
+      (memberId ? memberLabels.get(memberId) : undefined);
     const taskId = optionalString(row.task_id) ?? "";
-    const executionGeneration = nonNegativeInt(row.execution_generation);
+    const executionGeneration = finiteNonNegativeInt(row.execution_generation);
     const requestId =
       optionalString(row.request_id) ??
       optionalString(row.approval_id) ??
-      optionalString(row.prompt_id) ??
-      `group-approve-${Date.now()}-${++approveSeq}`;
+      optionalString(row.prompt_id);
+    const explicitActionId = optionalString(row.action_id) ?? optionalString(row.id) ?? requestId;
 
-    parsed.push({
+    const commandPreview =
+      optionalString(row.command) ??
+      optionalString(row.command_preview) ??
+      optionalString(row.action_preview) ??
+      optionalString(row.action) ??
+      optionalString(row.prompt) ??
+      optionalString(row.summary) ??
+      optionalString(row.title) ??
+      optionalString(row.label);
+    const tool = optionalString(row.tool_name) ?? optionalString(row.tool);
+    const description =
+      optionalString(row.description) ?? optionalString(row.reason) ?? optionalString(row.message);
+    const threadId = optionalString(row.thread_id);
+    const scope =
+      optionalString(row.scope) ??
+      optionalString(row.cwd) ??
+      optionalString(row.workdir) ??
+      optionalString(row.path) ??
+      optionalString(row.session_id) ??
+      (threadId ? `thread:${threadId}` : undefined);
+
+    const baseIdentity =
+      explicitActionId ??
+      `${memberId}::${taskId}::${executionGeneration ?? "missing"}::${commandPreview ?? tool ?? description ?? ""}`;
+    const dupCount = seenActionIds.get(baseIdentity) ?? 0;
+    seenActionIds.set(baseIdentity, dupCount + 1);
+    const actionId = dupCount === 0 ? baseIdentity : `${baseIdentity}::${dupCount}`;
+
+    const hasIdentity = memberId.length > 0 && taskId.length > 0 && executionGeneration !== null;
+    const hasPreview = Boolean(commandPreview || tool || description);
+    const hasActionDetails = hasIdentity && hasPreview;
+
+    const entry: PendingGroupApproval = {
+      actionId,
       memberId,
       taskId,
       executionGeneration,
-      requestId,
-    });
+      hasActionDetails,
+    };
+    if (requestId !== undefined) entry.requestId = requestId;
+    if (memberLabel !== undefined) entry.memberLabel = memberLabel;
+    if (commandPreview !== undefined) entry.commandPreview = commandPreview;
+    if (description !== undefined && description !== commandPreview) {
+      entry.description = description;
+    }
+    if (scope !== undefined) entry.scope = scope;
+    if (tool !== undefined) entry.tool = tool;
+
+    parsed.push(entry);
   }
   return parsed;
 }
@@ -245,6 +369,8 @@ function parseGroupsList(raw: unknown): GroupItem[] {
       status,
       pendingApprovals,
       memberCount,
+      pendingActions: [],
+      pendingDetailsMissing: pendingApprovals > 0,
     });
   }
   return groups;
@@ -255,18 +381,19 @@ function applyGroupState(
   raw: unknown,
 ): { group: GroupItem; pendingActions: PendingGroupApproval[] } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { group: base, pendingActions: [] };
+    return { group: base, pendingActions: base.pendingActions };
   }
   const res = raw as Record<string, unknown>;
   let memberCount = base.memberCount;
   let name = base.name;
   let disbanded = base.status === "disbanded";
+  let roomRecord: Record<string, unknown> | null = null;
 
   if (res.room && typeof res.room === "object" && !Array.isArray(res.room)) {
-    const room = res.room as Record<string, unknown>;
-    name = optionalString(room.name) ?? name;
-    if (Array.isArray(room.members)) memberCount = room.members.length;
-    if (typeof room.disbanded_at === "number" && Number.isFinite(room.disbanded_at)) {
+    roomRecord = res.room as Record<string, unknown>;
+    name = optionalString(roomRecord.name) ?? name;
+    if (Array.isArray(roomRecord.members)) memberCount = roomRecord.members.length;
+    if (typeof roomRecord.disbanded_at === "number" && Number.isFinite(roomRecord.disbanded_at)) {
       disbanded = true;
     }
   }
@@ -274,6 +401,7 @@ function applyGroupState(
   let status = disbanded ? "disbanded" : base.status;
   let pendingApprovals = base.pendingApprovals;
   let pendingActions: PendingGroupApproval[] = [];
+  let pendingDetailsMissing = false;
 
   if (
     res.driver_status &&
@@ -281,8 +409,14 @@ function applyGroupState(
     !Array.isArray(res.driver_status)
   ) {
     const driver = res.driver_status as Record<string, unknown>;
-    pendingActions = parsePendingApprovals(driver);
-    pendingApprovals = pendingActions.length;
+    const memberLabels = extractMemberLabels(roomRecord);
+    if (Array.isArray(driver.pending_actions)) {
+      pendingActions = parsePendingApprovals(driver, memberLabels);
+      pendingApprovals = pendingActions.length;
+      pendingDetailsMissing = pendingActions.some((item) => !item.hasActionDetails);
+    } else {
+      pendingDetailsMissing = pendingApprovals > 0 || driver.blocked === true;
+    }
 
     if (!disbanded) {
       if (pendingApprovals > 0 || driver.blocked === true) {
@@ -293,6 +427,8 @@ function applyGroupState(
         status = "idle";
       }
     }
+  } else {
+    pendingDetailsMissing = pendingApprovals > 0;
   }
 
   return {
@@ -302,6 +438,8 @@ function applyGroupState(
       status,
       pendingApprovals,
       memberCount,
+      pendingActions,
+      pendingDetailsMissing,
     },
     pendingActions,
   };
@@ -309,7 +447,7 @@ function applyGroupState(
 
 let state: ProjectsState = initialState();
 let activeRefresh: object | null = null;
-let pendingApprovalMap = new Map<string, PendingGroupApproval[]>();
+const inFlightApprovals = new Set<string>();
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -319,6 +457,65 @@ function emit() {
 function setState(next: ProjectsState) {
   state = next;
   emit();
+}
+
+function upsertGroupFromState(roomId: string, stateRes: unknown): GroupItem {
+  const existing = state.groups.find((g) => g.id === roomId);
+  const base: GroupItem = existing ?? {
+    id: roomId,
+    name: roomId,
+    status: "idle",
+    pendingApprovals: 0,
+    memberCount: 0,
+    pendingActions: [],
+  };
+  const { group } = applyGroupState(base, stateRes);
+  const nextGroups = existing
+    ? state.groups.map((item) => (item.id === roomId ? group : item))
+    : [...state.groups, group];
+  setState({
+    ...state,
+    groups: nextGroups,
+  });
+  return group;
+}
+
+function isPositiveApprovalReceipt(res: unknown): {
+  positive: boolean;
+  result: Record<string, unknown>;
+  error?: string;
+} {
+  if (!res || typeof res !== "object" || Array.isArray(res)) {
+    return { positive: false, result: {} };
+  }
+  const obj = res as Record<string, unknown>;
+  const nested =
+    obj.result && typeof obj.result === "object" && !Array.isArray(obj.result)
+      ? (obj.result as Record<string, unknown>)
+      : {};
+  const resultError = optionalString(nested.error) ?? optionalString(obj.error);
+  const positive =
+    obj.approved === true && !resultError && nested.approved !== false && nested.denied !== true;
+  return {
+    positive,
+    result: nested,
+    ...(resultError ? { error: resultError } : {}),
+  };
+}
+
+function findMatchingPendingAction(
+  actions: PendingGroupApproval[],
+  input: SubmitGroupApprovalInput,
+): PendingGroupApproval | undefined {
+  const byActionId = actions.find((item) => item.actionId === input.actionId);
+  if (byActionId) return byActionId;
+  return actions.find(
+    (item) =>
+      item.memberId === input.memberId &&
+      item.taskId === input.taskId &&
+      (item.requestId === input.actionId ||
+        (item.requestId === undefined && item.executionGeneration === input.executionGeneration)),
+  );
 }
 
 export const projectsStore = {
@@ -355,7 +552,6 @@ export const projectsStore = {
 
     let nextProjects = state.projects;
     let nextGroups = state.groups;
-    let nextPendingMap = new Map(pendingApprovalMap);
     let succeededCount = 0;
     const errors: string[] = [];
 
@@ -372,7 +568,6 @@ export const projectsStore = {
     if (groupsResult.status === "fulfilled") {
       succeededCount++;
       nextGroups = parseGroupsList(groupsResult.value);
-      nextPendingMap = new Map();
       groupsToHydrate = nextGroups
         .filter((g) => g.status !== "disbanded")
         .slice(0, MAX_GROUP_STATE_FETCHES);
@@ -419,11 +614,8 @@ export const projectsStore = {
         const res = secondaryResults[offset + i];
         const baseGroup = groupsToHydrate[i];
         if (res.status === "fulfilled") {
-          const { group, pendingActions } = applyGroupState(baseGroup, res.value);
+          const { group } = applyGroupState(baseGroup, res.value);
           hydratedGroups.set(group.id, group);
-          if (pendingActions.length > 0) {
-            nextPendingMap.set(group.id, pendingActions);
-          }
         }
       }
       if (hydratedGroups.size > 0) {
@@ -432,7 +624,6 @@ export const projectsStore = {
     }
 
     activeRefresh = null;
-    pendingApprovalMap = nextPendingMap;
 
     setState({
       ...state,
@@ -444,78 +635,336 @@ export const projectsStore = {
     });
   },
 
-  async approveGroup(roomId: string, epoch: number): Promise<boolean> {
-    if (appManager.getEndpointEpoch() !== epoch) return false;
+  async refreshGroupState(roomId: string, epoch: number): Promise<GroupItem | null> {
+    if (appManager.getEndpointEpoch() !== epoch) return null;
+    try {
+      const stateRes = await appManager.request<unknown>("groups.state", { room_id: roomId });
+      if (appManager.getEndpointEpoch() !== epoch) return null;
+      return upsertGroupFromState(roomId, stateRes);
+    } catch (error) {
+      if (isUnsupportedRpcError(error)) return null;
+      throw error;
+    }
+  },
 
-    let queue = pendingApprovalMap.get(roomId) ?? [];
-    if (queue.length === 0) {
-      try {
-        const stateRes = await appManager.request<unknown>("groups.state", { room_id: roomId });
-        if (appManager.getEndpointEpoch() !== epoch) return false;
-        const base = state.groups.find((g) => g.id === roomId) ?? {
-          id: roomId,
-          name: roomId,
-          status: "blocked",
-          pendingApprovals: 1,
-          memberCount: 0,
-        };
-        const { pendingActions } = applyGroupState(base, stateRes);
-        queue = pendingActions;
-        if (queue.length > 0) {
-          pendingApprovalMap.set(roomId, queue);
-        }
-      } catch (err) {
-        if (isUnsupportedRpcError(err)) return false;
-        throw err;
-      }
+  async submitGroupApproval(
+    input: SubmitGroupApprovalInput,
+    epoch: number,
+  ): Promise<GroupApprovalOutcome> {
+    if (appManager.getEndpointEpoch() !== epoch) {
+      return {
+        status: "stale_epoch",
+        approved: false,
+        reconciled: false,
+        stillPending: true,
+        message: "Gateway connection changed before submitting.",
+      };
     }
 
-    if (appManager.getEndpointEpoch() !== epoch) return false;
+    const roomId = optionalString(input.roomId);
+    const actionId = optionalString(input.actionId);
+    const memberId = optionalString(input.memberId);
+    const taskId = optionalString(input.taskId);
+    const executionGeneration = finiteNonNegativeInt(input.executionGeneration);
+    const choice = input.choice;
 
-    const target = queue.find((item) => item.memberId.length > 0 && item.taskId.length > 0);
-    if (!target) {
-      pendingApprovalMap.delete(roomId);
-      return false;
+    if (
+      !roomId ||
+      !actionId ||
+      !memberId ||
+      !taskId ||
+      executionGeneration === null ||
+      (choice !== "once" && choice !== "deny")
+    ) {
+      return {
+        status: "invalid_request",
+        approved: false,
+        reconciled: false,
+        stillPending: true,
+        message: "Approval request details are incomplete; review room state before deciding.",
+      };
     }
+
+    const normalizedInput: SubmitGroupApprovalInput = {
+      roomId,
+      actionId,
+      memberId,
+      taskId,
+      executionGeneration,
+      choice,
+    };
+
+    const flightKey = approvalFlightKey(roomId, actionId);
+    if (inFlightApprovals.has(flightKey)) {
+      return {
+        status: "in_flight",
+        approved: false,
+        reconciled: false,
+        stillPending: true,
+        message: "Submission already in progress for this action.",
+      };
+    }
+
+    inFlightApprovals.add(flightKey);
+    setState({
+      ...state,
+      inFlightApprovalKeys: Array.from(inFlightApprovals),
+    });
 
     try {
-      await appManager.request<unknown>("groups.approve", {
-        room_id: roomId,
-        member_id: target.memberId,
-        task_id: target.taskId,
-        execution_generation: target.executionGeneration,
-        choice: "once",
-        request_id: target.requestId,
-      });
-
-      if (appManager.getEndpointEpoch() !== epoch) return false;
-
-      const remaining = queue.filter((item) => item !== target);
-      if (remaining.length > 0) {
-        pendingApprovalMap.set(roomId, remaining);
-      } else {
-        pendingApprovalMap.delete(roomId);
+      // Revalidate against authoritative room state before sending groups.approve
+      let currentGroup: GroupItem;
+      try {
+        const preState = await appManager.request<unknown>("groups.state", { room_id: roomId });
+        if (appManager.getEndpointEpoch() !== epoch) {
+          return {
+            status: "stale_epoch",
+            approved: false,
+            reconciled: false,
+            stillPending: true,
+            message: "Gateway connection changed while revalidating room state.",
+          };
+        }
+        currentGroup = upsertGroupFromState(roomId, preState);
+      } catch (err) {
+        if (appManager.getEndpointEpoch() !== epoch) {
+          return {
+            status: "stale_epoch",
+            approved: false,
+            reconciled: false,
+            stillPending: true,
+            message: "Gateway connection changed while revalidating room state.",
+          };
+        }
+        if (isUnsupportedRpcError(err)) {
+          return {
+            status: "unsupported",
+            approved: false,
+            reconciled: false,
+            stillPending: true,
+            message: "Action unavailable on this gateway.",
+          };
+        }
+        throw err;
       }
 
-      const nextGroups = state.groups.map((group) => {
-        if (group.id !== roomId) return group;
-        const nextPending = Math.max(0, group.pendingApprovals - 1);
+      const matched = findMatchingPendingAction(currentGroup.pendingActions, normalizedInput);
+      if (!matched) {
         return {
-          ...group,
-          pendingApprovals: nextPending,
-          status: nextPending === 0 && group.status === "blocked" ? "running" : group.status,
+          status: "already_resolved",
+          approved: false,
+          reconciled: true,
+          stillPending: false,
+          message: "Request is no longer pending (it may have been resolved elsewhere).",
         };
-      });
+      }
 
+      if (matched.memberId !== memberId || matched.taskId !== taskId) {
+        return {
+          status: "already_resolved",
+          approved: false,
+          reconciled: true,
+          stillPending: false,
+          message: "Pending request identity changed; review the updated room state.",
+        };
+      }
+
+      if (matched.executionGeneration !== executionGeneration) {
+        return {
+          status: "stale_generation",
+          approved: false,
+          reconciled: true,
+          stillPending: true,
+          message: `Request generation changed (reviewed ${executionGeneration}, current ${matched.executionGeneration ?? "unknown"}). Review the updated request.`,
+        };
+      }
+
+      const rpcRequestId = matched.requestId ?? `group-approve-${Date.now()}-${++approveSeq}`;
+
+      let approveRes: unknown;
+      try {
+        approveRes = await appManager.request<unknown>("groups.approve", {
+          room_id: roomId,
+          member_id: matched.memberId,
+          task_id: matched.taskId,
+          execution_generation: executionGeneration,
+          choice,
+          request_id: rpcRequestId,
+        });
+      } catch (error) {
+        if (appManager.getEndpointEpoch() !== epoch) {
+          return {
+            status: "stale_epoch",
+            approved: false,
+            reconciled: false,
+            stillPending: true,
+            message: "Gateway connection changed before acknowledgment arrived.",
+          };
+        }
+        if (isUnsupportedRpcError(error)) {
+          return {
+            status: "unsupported",
+            approved: false,
+            reconciled: false,
+            stillPending: true,
+            message: "Action unavailable on this gateway.",
+          };
+        }
+
+        // Lost ack / transport failure: reconcile via groups.state without optimistic decrement
+        const errMsg = errorMessage(error, "Acknowledgment lost");
+        try {
+          const postState = await appManager.request<unknown>("groups.state", { room_id: roomId });
+          if (appManager.getEndpointEpoch() !== epoch) {
+            return {
+              status: "stale_epoch",
+              approved: false,
+              reconciled: false,
+              stillPending: true,
+              message: "Gateway connection changed during reconciliation.",
+            };
+          }
+          const reconciledGroup = upsertGroupFromState(roomId, postState);
+          const stillPending = reconciledGroup.pendingActions.some(
+            (item) =>
+              item.actionId === matched.actionId &&
+              item.executionGeneration === executionGeneration,
+          );
+          return {
+            status: "lost_ack",
+            approved: false,
+            reconciled: true,
+            stillPending,
+            message: stillPending
+              ? `Acknowledgment lost (${errMsg}); request is still pending.`
+              : `Acknowledgment lost (${errMsg}); refreshed room state shows request was resolved.`,
+          };
+        } catch {
+          return {
+            status: "lost_ack",
+            approved: false,
+            reconciled: false,
+            stillPending: true,
+            message: `Acknowledgment lost (${errMsg}) and room state could not be refreshed.`,
+          };
+        }
+      }
+
+      if (appManager.getEndpointEpoch() !== epoch) {
+        return {
+          status: "stale_epoch",
+          approved: false,
+          reconciled: false,
+          stillPending: true,
+          message: "Gateway connection changed while processing approval.",
+        };
+      }
+
+      const receipt = isPositiveApprovalReceipt(approveRes);
+
+      if (choice === "once" && receipt.positive) {
+        const nextGroups = state.groups.map((group) => {
+          if (group.id !== roomId) return group;
+          const remaining = group.pendingActions.filter(
+            (item) => item.actionId !== matched.actionId,
+          );
+          const nextPending = remaining.length;
+          return {
+            ...group,
+            pendingActions: remaining,
+            pendingApprovals: nextPending,
+            pendingDetailsMissing: remaining.some((item) => !item.hasActionDetails),
+            status: nextPending === 0 && group.status === "blocked" ? "running" : group.status,
+          };
+        });
+        setState({
+          ...state,
+          groups: nextGroups,
+          error: null,
+        });
+        return {
+          status: "approved",
+          approved: true,
+          reconciled: true,
+          stillPending: false,
+          message: "Approved once.",
+          result: receipt.result,
+        };
+      }
+
+      // Negative receipt ({ approved: false }), ambiguous receipt, or denial:
+      // never decrement optimistically — reconcile by refreshing groups.state.
+      try {
+        const postState = await appManager.request<unknown>("groups.state", { room_id: roomId });
+        if (appManager.getEndpointEpoch() !== epoch) {
+          return {
+            status: "stale_epoch",
+            approved: false,
+            reconciled: false,
+            stillPending: true,
+            message: "Gateway connection changed during reconciliation.",
+          };
+        }
+        const reconciledGroup = upsertGroupFromState(roomId, postState);
+        const stillPending = reconciledGroup.pendingActions.some(
+          (item) =>
+            item.actionId === matched.actionId && item.executionGeneration === executionGeneration,
+        );
+
+        if (choice === "deny") {
+          if (stillPending) {
+            return {
+              status: "rejected",
+              approved: false,
+              reconciled: true,
+              stillPending: true,
+              message:
+                receipt.error ?? "Denial was not confirmed by gateway; request remains pending.",
+              result: receipt.result,
+            };
+          }
+          return {
+            status: "denied",
+            approved: false,
+            reconciled: true,
+            stillPending: false,
+            message: "Request denied.",
+            result: receipt.result,
+          };
+        }
+
+        return {
+          status: "rejected",
+          approved: false,
+          reconciled: true,
+          stillPending,
+          message:
+            receipt.error ??
+            (stillPending
+              ? "Gateway did not approve the request; it remains pending."
+              : "Gateway returned a negative receipt; room state refreshed."),
+          result: receipt.result,
+        };
+      } catch {
+        return {
+          status: "ambiguous",
+          approved: false,
+          reconciled: false,
+          stillPending: true,
+          message:
+            receipt.error ??
+            (choice === "deny"
+              ? "Denial submitted, but room state could not be refreshed to confirm."
+              : "Gateway did not confirm approval and room state could not be refreshed."),
+          result: receipt.result,
+        };
+      }
+    } finally {
+      inFlightApprovals.delete(flightKey);
       setState({
         ...state,
-        groups: nextGroups,
-        error: null,
+        inFlightApprovalKeys: Array.from(inFlightApprovals),
       });
-      return true;
-    } catch (error) {
-      if (isUnsupportedRpcError(error)) return false;
-      throw error;
     }
   },
 
@@ -531,13 +980,14 @@ export const projectsStore = {
 
       if (appManager.getEndpointEpoch() !== epoch) return false;
 
-      pendingApprovalMap.delete(roomId);
       const nextGroups = state.groups.map((group) => {
         if (group.id !== roomId) return group;
         return {
           ...group,
           status: "stopped",
           pendingApprovals: 0,
+          pendingActions: [],
+          pendingDetailsMissing: false,
         };
       });
 
@@ -555,7 +1005,7 @@ export const projectsStore = {
 
   reset(): void {
     activeRefresh = null;
-    pendingApprovalMap = new Map();
+    inFlightApprovals.clear();
     setState(initialState());
   },
 };

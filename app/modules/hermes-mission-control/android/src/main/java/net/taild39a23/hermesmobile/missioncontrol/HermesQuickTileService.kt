@@ -35,10 +35,11 @@ class HermesQuickTileService : TileService() {
 
   private fun refreshTile() {
     val tile = qsTile ?: return
+    val nowMs = System.currentTimeMillis()
     val snapshot = HermesWidgetProvider.loadSnapshot(applicationContext)
-    tile.state = if (snapshot.isActive()) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+    tile.state = if (snapshot.isActive(nowMs)) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
     tile.label = TILE_LABEL
-    val subtitle = snapshot.formatTileSubtitle()
+    val subtitle = snapshot.formatTileSubtitle(nowMs)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       tile.subtitle = subtitle
     }

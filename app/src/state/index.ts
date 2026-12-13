@@ -7,6 +7,7 @@ import {
   CanonicalClient,
   JsonRpcGatewayError,
   SessionUnavailableError,
+  isUndeliveredCorrectionRefusal,
   randomUUID,
   type GatewayEvent,
   type PendingSubmission,
@@ -69,7 +70,50 @@ const mergeDraftImages = (
 ) => [...new Map([...a, ...b].map((image) => [image.path, image])).values()];
 const asObject = (v: unknown): Record<string, any> =>
   v && typeof v === "object" ? (v as Record<string, any>) : {};
+export const MAX_AUTO_CONFIRM_PAGES = 4;
+export const MAX_AUTO_CONFIRM_ROWS = 200;
+export const MAX_AUTO_CONFIRM_MS = 5000;
+export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
 type TranscriptPage = { rows: unknown[]; next_cursor: string | null; reset?: boolean };
+function isValidTranscriptPage(page: unknown): page is TranscriptPage {
+  if (!page || typeof page !== "object" || Array.isArray(page)) return false;
+  const candidate = page as Record<string, unknown>;
+  if (!Array.isArray(candidate.rows)) return false;
+  if (
+    candidate.next_cursor !== undefined &&
+    candidate.next_cursor !== null &&
+    typeof candidate.next_cursor !== "string"
+  )
+    return false;
+  return true;
+}
+function draftOperationKey(epoch: number, sessionId: string, version: number): string {
+  return JSON.stringify([epoch, sessionId, version]);
+}
+function extractPromptChoices(choices: unknown): string[] {
+  if (!Array.isArray(choices)) return [];
+  return choices
+    .map((c) =>
+      typeof c === "string"
+        ? c
+        : c && typeof c === "object"
+          ? String(
+              (c as Record<string, unknown>).value ??
+                (c as Record<string, unknown>).id ??
+                (c as Record<string, unknown>).label ??
+                "",
+            )
+          : "",
+    )
+    .filter((v) => v.length > 0);
+}
+function isClarifyPromptRecord(prompt: Record<string, unknown>): boolean {
+  return (
+    Boolean(prompt.question) ||
+    Array.isArray(prompt.questions) ||
+    String(prompt.kind ?? prompt.type ?? "").includes("clarify")
+  );
+}
 function prependTranscriptRows(older: unknown[], current: unknown[]) {
   const existing = new Set(current.map(historyRowKey));
   return [
@@ -153,6 +197,7 @@ export class AppManager {
   private initPromise: Promise<void> | null = null;
   private operationVersions = new Map<string, number>();
   private draftVersions = new Map<string, number>();
+  private draftOperations = new Map<string, { token: symbol; kind: "send" | "steer" | "btw" }>();
   private transcriptVersions = new Map<string, number>();
   private transcriptReads = new Map<string, { navigation?: number }>();
   private transcriptConnectionRevision = 0;
@@ -528,7 +573,16 @@ export class AppManager {
     const chats = Object.fromEntries(
       Object.entries(c.chats ?? {}).map(([id, value]) => {
         const chat = value as ChatState;
-        return [id, { ...chat, cursor: undefined, blocks: compactActivity(chat.blocks ?? []) }];
+        return [
+          id,
+          {
+            ...chat,
+            cursor: undefined,
+            transcriptIncomplete: false,
+            transcriptSyncError: null,
+            blocks: compactActivity(chat.blocks ?? []),
+          },
+        ];
       }),
     );
     this.recent = this.recent.filter((id) => !chats[id]?.sessionUnavailable);
@@ -585,6 +639,8 @@ export class AppManager {
           blocks: [],
           liveText: "",
           cursor: undefined,
+          transcriptIncomplete: false,
+          transcriptSyncError: null,
           usage: null,
           partialUnavailable: false,
           moaStatus: null,
@@ -903,6 +959,7 @@ export class AppManager {
         this.snapshotCutoffs.clear();
         this.transcriptVersions.clear();
         this.transcriptReads.clear();
+        this.draftOperations.clear();
         this.secret?.reject(new Error("Gateway changed"));
         this.secret = null;
         if (changing || binding) {
@@ -981,7 +1038,13 @@ export class AppManager {
           this.transcriptReads.clear();
           chats = { ...chats };
           for (const [id, chat] of Object.entries(chats)) {
-            if (chat.cursor != null) chats[id] = { ...chat, cursor: undefined };
+            if (chat.cursor != null || chat.transcriptIncomplete || chat.transcriptSyncError)
+              chats[id] = {
+                ...chat,
+                cursor: undefined,
+                transcriptIncomplete: false,
+                transcriptSyncError: null,
+              };
           }
         }
         if (connection === "connecting" || connection === "reconnecting")
@@ -1142,19 +1205,24 @@ export class AppManager {
           }
           this.secret?.reject(new Error("Superseded"));
           const request = { method, params };
-          this.secret = { request, resolve, reject };
+          const onAbort = () => {
+            if (this.secret?.resolve === settleResolve) {
+              this.secret = null;
+              this.update({ secureRequest: null });
+              reject(new Error("Request cancelled"));
+            }
+          };
+          const settleResolve = (value: string) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(value);
+          };
+          const settleReject = (error: Error) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(error);
+          };
+          this.secret = { request, resolve: settleResolve, reject: settleReject };
           this.update({ secureRequest: request });
-          signal.addEventListener(
-            "abort",
-            () => {
-              if (this.secret?.resolve === resolve) {
-                this.secret = null;
-                this.update({ secureRequest: null });
-                reject(new Error("Request cancelled"));
-              }
-            },
-            { once: true },
-          );
+          signal.addEventListener("abort", onAbort, { once: true });
         }),
     });
     return {
@@ -1539,7 +1607,12 @@ export class AppManager {
       read?.navigation !== this.navigationRevision
     ) {
       if (chat.snapshot.message_count === 0 && chat.messages.length === 0) {
-        this.setChat(sessionId, { ...chat, cursor: null });
+        this.setChat(sessionId, {
+          ...chat,
+          cursor: null,
+          transcriptIncomplete: false,
+          transcriptSyncError: null,
+        });
         return;
       }
       void this.refreshTranscript(sessionId, this.navigationRevision).catch(() => {});
@@ -1553,7 +1626,7 @@ export class AppManager {
       ...(cursor === undefined ? {} : { cursor }),
     });
   }
-  private async refreshTranscript(sessionId: string, navigation?: number) {
+  private async refreshTranscript(sessionId: string, navigation?: number, rethrow = false) {
     const client = this.requireClient();
     const version = this.transcriptVersions.get(sessionId);
     const connection = this.transcriptConnectionRevision;
@@ -1570,42 +1643,117 @@ export class AppManager {
       this.transcriptVersions.get(sessionId) === version &&
       this.transcriptReads.get(sessionId) === read &&
       (navigation === undefined || navigation === this.navigationRevision);
+
+    let oldestConfirmedCursor: string | null | undefined = before.cursor;
+    const recordIncomplete = (message: string) => {
+      if (!currentRead()) return;
+      this.flushEvents();
+      if (!currentRead()) return;
+      const chat = this.state.chats[sessionId] ?? emptyChat();
+      this.setChat(sessionId, {
+        ...chat,
+        cursor:
+          confirmAvailability && oldestConfirmedCursor !== undefined
+            ? oldestConfirmedCursor
+            : chat.cursor,
+        transcriptIncomplete: true,
+        transcriptSyncError: message,
+        liveText: chat.running ? chat.liveText : "",
+      });
+    };
+
     try {
       const previousKeys = new Set(before.messages.map(historyRowKey));
       previousKeys.delete(undefined);
       const boundary = previousKeys.values().next().value;
       let cursor: string | undefined;
-      let rows: unknown[] = [];
+      const pages: unknown[][] = [];
+      const seenKeys = new Set<string>();
       const readCursors = new Set<string>();
+      let pageCount = 0;
+      let fetchedRowCount = 0;
+      const startedAt = Date.now();
+
       for (;;) {
         const page = await this.requestTranscript(client, sessionId, cursor);
-        if (!currentRead() || !Array.isArray(page.rows)) return;
+        if (!currentRead()) return;
+        if (!isValidTranscriptPage(page)) {
+          const message = "Received a malformed transcript page.";
+          recordIncomplete(message);
+          if (rethrow) throw new Error(message);
+          return;
+        }
+
+        pageCount++;
+        fetchedRowCount += page.rows.length;
         const reset = cursor !== undefined && page.reset === true;
-        rows = reset ? page.rows : prependTranscriptRows(page.rows, rows);
+        if (reset) {
+          pages.length = 0;
+          seenKeys.clear();
+          pages.push(page.rows);
+          for (const row of page.rows) {
+            const key = historyRowKey(row);
+            if (key !== undefined) seenKeys.add(key);
+          }
+        } else {
+          const filtered = page.rows.filter((row) => {
+            const key = historyRowKey(row);
+            return key === undefined || !seenKeys.has(key);
+          });
+          for (const row of page.rows) {
+            const key = historyRowKey(row);
+            if (key !== undefined) seenKeys.add(key);
+          }
+          pages.unshift(filtered);
+        }
+
         // Resume can already include several pages. Find its oldest displayed row before
         // exposing a cursor. A live refresh only needs to reconnect to the existing tail.
         const reachedHistory = initial
           ? boundary === undefined || page.rows.some((row) => historyRowKey(row) === boundary)
           : page.rows.some((row) => previousKeys.has(historyRowKey(row)));
+
         if (reset || reachedHistory || page.next_cursor == null) {
           this.flushEvents();
+          if (!currentRead()) return;
           const chat = this.state.chats[sessionId] ?? emptyChat();
+          const rows = pages.length === 1 ? pages[0] : pages.flat();
           const incoming = new Set(rows.map(historyRowKey));
           incoming.delete(undefined);
           const overlap = chat.messages.findIndex((row) => incoming.has(historyRowKey(row)));
-          const keepBoundary = !initial && !reset && reachedHistory && overlap >= 0;
+          const hasExistingRows = previousKeys.size > 0;
+
+          if (!reset && !reachedHistory && hasExistingRows && overlap < 0) {
+            const message = "Could not confirm full transcript history.";
+            this.setChat(sessionId, {
+              ...chat,
+              cursor: confirmAvailability ? (page.next_cursor ?? chat.cursor ?? null) : chat.cursor,
+              transcriptIncomplete: true,
+              transcriptSyncError: message,
+              liveText: chat.running ? chat.liveText : "",
+            });
+            if (rethrow) throw new Error(message);
+            return;
+          }
+
+          const keepBoundary =
+            !reset &&
+            overlap >= 0 &&
+            ((!initial && reachedHistory) || (!reachedHistory && hasExistingRows));
+          let mergedRows = rows;
           if (keepBoundary) {
             const anchor = historyRowKey(chat.messages[overlap]);
             const tail = rows.findIndex((row) => historyRowKey(row) === anchor);
-            rows = [...chat.messages.slice(0, overlap), ...rows.slice(tail)];
+            mergedRows = [...chat.messages.slice(0, overlap), ...rows.slice(tail)];
           } else {
             this.transcriptVersions.set(sessionId, (version ?? 0) + 1);
           }
+
           // Keep the rendered resume projection for matching rows. Paging may omit inline
           // images or return a shortened version of a large row.
           const displayed = new Map(chat.messages.map((row) => [historyRowKey(row), row]));
           displayed.delete(undefined);
-          rows = rows.map((row) => {
+          mergedRows = mergedRows.map((row) => {
             const existing = displayed.get(historyRowKey(row));
             if (!existing) return row;
             if (asObject(row).truncated) return existing;
@@ -1618,23 +1766,68 @@ export class AppManager {
               return existing;
             return row;
           });
+
+          const incompleteOverlap = !reset && !reachedHistory && hasExistingRows;
+          const confirmedToEnd = reachedHistory && page.next_cursor == null;
+          const preserveExistingCursor =
+            (!initial && !rethrow && !reset && reachedHistory && overlap >= 0) ||
+            !confirmAvailability;
+          const nextIncomplete = incompleteOverlap
+            ? true
+            : confirmedToEnd || !keepBoundary || rethrow
+              ? false
+              : Boolean(chat.transcriptIncomplete);
+          const nextSyncError = incompleteOverlap
+            ? "Could not confirm full transcript history."
+            : confirmedToEnd || !keepBoundary || rethrow
+              ? null
+              : (chat.transcriptSyncError ?? null);
+
           this.setChat(sessionId, {
             ...chat,
-            messages: rows,
-            cursor: keepBoundary || !confirmAvailability ? chat.cursor : (page.next_cursor ?? null),
+            messages: mergedRows,
+            cursor: preserveExistingCursor ? chat.cursor : (page.next_cursor ?? null),
+            transcriptIncomplete: nextIncomplete,
+            transcriptSyncError: nextSyncError,
             localMessages: chat.localMessages.filter(
               (local) =>
                 !local.row_ids?.some((id) => incoming.has(`row:${id}`)) &&
-                !rows.some((row) => userSubmissionId(row) === local.submission_id),
+                !mergedRows.some((row) => userSubmissionId(row) === local.submission_id),
             ),
             liveText: chat.running ? chat.liveText : "",
           });
           return;
         }
-        if (readCursors.has(page.next_cursor)) return;
+
+        if (readCursors.has(page.next_cursor)) {
+          const message = "Transcript history stalled on a repeated cursor.";
+          recordIncomplete(message);
+          if (rethrow) throw new Error(message);
+          return;
+        }
         readCursors.add(page.next_cursor);
+        oldestConfirmedCursor = page.next_cursor;
         cursor = page.next_cursor;
+
+        if (
+          pageCount >= MAX_AUTO_CONFIRM_PAGES ||
+          fetchedRowCount >= MAX_AUTO_CONFIRM_ROWS ||
+          Date.now() - startedAt >= MAX_AUTO_CONFIRM_MS
+        ) {
+          recordIncomplete(
+            "History confirmation stopped at the automatic sync budget. Load earlier to continue.",
+          );
+          return;
+        }
       }
+    } catch (error) {
+      if (!currentRead()) return;
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : "Could not confirm transcript history.";
+      recordIncomplete(message);
+      if (rethrow) throw error;
     } finally {
       if (this.transcriptReads.get(sessionId) === read) this.transcriptReads.delete(sessionId);
     }
@@ -2167,9 +2360,13 @@ export class AppManager {
       valid?: () => boolean;
       /** A caller-owned diagnostic trace (voice) to mark submit_sent and first_delta on. */
       diagnosticTrace?: number | null;
+      captured?: CapturedDraft;
     },
-  ) =>
-    this.queueForEndpoint(() => {
+  ) => {
+    const release = options?.captured
+      ? this.beginDraftOperation(sessionId, options.captured, "send")
+      : undefined;
+    return this.queueForEndpoint(() => {
       if (options?.valid && !options.valid()) throw new Error("Voice session ended");
       return this.sendWork(
         sessionId,
@@ -2178,8 +2375,12 @@ export class AppManager {
         !!options?.preserveDraft,
         !!options?.consumeAttachments,
         options?.diagnosticTrace ?? null,
+        options?.captured,
       );
+    }).finally(() => {
+      release?.();
     });
+  };
   private sendWork = async (
     sessionId: string,
     text = this.state.drafts[sessionId] ?? "",
@@ -2187,6 +2388,7 @@ export class AppManager {
     preserveDraft = false,
     consumeAttachments = false,
     diagnosticTrace: number | null = null,
+    captured?: CapturedDraft,
   ) => {
     if (
       this.state.chats[sessionId]?.sessionUnavailable ||
@@ -2222,6 +2424,14 @@ export class AppManager {
     const sentPaths = new Set(
       preserveDraft && !consumeAttachments ? [] : (attachments ?? []).map((a) => a.path),
     );
+    const shouldClearCaptured =
+      !preserveDraft &&
+      (captured
+        ? captured.epoch === this.endpointEpoch &&
+          (captured.origin === undefined || captured.origin === this.baseUrl) &&
+          captured.version === draftVersion &&
+          captured.text === (previousDraft ?? "")
+        : previousDraft === text);
     const chat = {
       ...previousChat,
       draftAttachments: (previousChat.draftAttachments ?? []).filter((a) => !sentPaths.has(a.path)),
@@ -2235,7 +2445,7 @@ export class AppManager {
       outbox: [...this.state.outbox, submission],
       drafts: {
         ...this.state.drafts,
-        [sessionId]: !preserveDraft && previousDraft === text ? "" : (previousDraft ?? ""),
+        [sessionId]: shouldClearCaptured ? "" : (previousDraft ?? ""),
       },
     });
     try {
@@ -2276,6 +2486,9 @@ export class AppManager {
         await this.persist();
       } catch {}
       throw error;
+    }
+    if (shouldClearCaptured && (this.draftVersions.get(sessionId) ?? 0) === draftVersion) {
+      this.draftVersions.set(sessionId, draftVersion + 1);
     }
     void this.drain();
     return submission.submission_id;
@@ -2585,26 +2798,239 @@ export class AppManager {
     );
     this.assertEndpointEpoch(epoch);
   };
-  respondApproval = (sessionId: string, promptId: string, choice: string) =>
-    this.request("approval.respond", {
-      session_id: sessionId,
-      execution_generation: this.promptGeneration(sessionId, promptId),
-      prompt_id: promptId,
+  private async resolveAuthoritativePrompt(
+    sessionId: string,
+    promptId: string,
+    kind: "approval" | "clarify",
+    options?: {
+      expectedGeneration?: number;
+      expectedOrigin?: string;
+      revalidate?: boolean;
+    },
+  ): Promise<{
+    client: CanonicalClient;
+    epoch: number;
+    canonicalSessionId: string;
+    executionGeneration: number;
+    prompt: Record<string, any>;
+  }> {
+    if (this.state.chats[sessionId]?.localRecovery)
+      throw new Error("This local work is not in the loaded gateway sessions.");
+    if (this.state.chats[sessionId]?.sessionUnavailable)
+      throw new Error("This session is unavailable.");
+    const client = this.requireClient();
+    const epoch = this.endpointEpoch;
+    if (options?.expectedOrigin !== undefined && options.expectedOrigin !== this.baseUrl)
+      throw new Error("Request no longer matches the active gateway.");
+    if (
+      options?.expectedGeneration !== undefined &&
+      (typeof options.expectedGeneration !== "number" ||
+        !Number.isInteger(options.expectedGeneration))
+    )
+      throw new Error("Prompt generation is invalid.");
+
+    const localChat = this.state.chats[sessionId];
+    const attached = client.getSession(sessionId);
+    const localPrompt = localChat?.prompts.find((p) => {
+      const obj = asObject(p);
+      return obj.prompt_id === promptId || obj.request_id === promptId;
+    });
+    const localObj = localPrompt ? asObject(localPrompt) : null;
+    const localGen =
+      localObj?.execution_generation ??
+      localChat?.snapshot?.execution_generation ??
+      attached?.execution_generation;
+
+    let executionGeneration: number;
+    let prompt: Record<string, any>;
+    let canonicalSessionId: string;
+
+    if (
+      !options?.revalidate &&
+      this.state.connection === "ready" &&
+      attached &&
+      localChat?.snapshot &&
+      localObj &&
+      typeof localGen === "number" &&
+      Number.isInteger(localGen)
+    ) {
+      if (options?.expectedGeneration !== undefined && localGen !== options.expectedGeneration) {
+        throw new Error("Prompt is stale: execution generation changed.");
+      }
+      executionGeneration = localGen;
+      prompt = localObj;
+      canonicalSessionId = attached.session_id ?? sessionId;
+    } else {
+      const snapshot = await client.refreshSession(sessionId);
+      this.assertEndpointEpoch(epoch);
+      if (this.client !== client) throw new Error("Gateway changed");
+      if (options?.expectedOrigin !== undefined && options.expectedOrigin !== this.baseUrl)
+        throw new Error("Request no longer matches the active gateway.");
+      if (
+        typeof snapshot?.execution_generation !== "number" ||
+        !Number.isInteger(snapshot.execution_generation)
+      ) {
+        throw new Error("Session execution generation is missing.");
+      }
+      const matched = Array.isArray(snapshot.prompts)
+        ? snapshot.prompts.find((p) => {
+            const obj = asObject(p);
+            return obj.prompt_id === promptId || obj.request_id === promptId;
+          })
+        : undefined;
+      if (!matched) throw new Error("Prompt is no longer active or already resolved.");
+      const matchedObj = asObject(matched);
+      if (
+        matchedObj.execution_generation != null &&
+        (typeof matchedObj.execution_generation !== "number" ||
+          !Number.isInteger(matchedObj.execution_generation) ||
+          matchedObj.execution_generation !== snapshot.execution_generation)
+      ) {
+        throw new Error("Prompt is stale: execution generation mismatched.");
+      }
+      if (
+        options?.expectedGeneration !== undefined &&
+        snapshot.execution_generation !== options.expectedGeneration
+      ) {
+        throw new Error("Prompt is stale: execution generation changed.");
+      }
+      executionGeneration = snapshot.execution_generation;
+      prompt = matchedObj;
+      canonicalSessionId = snapshot.session_id ?? attached?.session_id ?? sessionId;
+    }
+
+    const isClarify = isClarifyPromptRecord(prompt);
+    if (kind === "approval" && isClarify) throw new Error("Prompt is not an approval request.");
+    if (kind === "clarify" && !isClarify) throw new Error("Prompt is not a clarification request.");
+
+    return { client, epoch, canonicalSessionId, executionGeneration, prompt };
+  }
+  respondApproval = async (
+    sessionId: string,
+    promptId: string,
+    choice: string,
+    options?: {
+      expectedGeneration?: number;
+      expectedOrigin?: string;
+      revalidate?: boolean;
+    },
+  ): Promise<void> => {
+    const { client, epoch, canonicalSessionId, executionGeneration, prompt } =
+      await this.resolveAuthoritativePrompt(sessionId, promptId, "approval", options);
+    if (typeof executionGeneration !== "number" || !Number.isInteger(executionGeneration)) {
+      throw new Error("Session execution generation is missing.");
+    }
+    const permitted = extractPromptChoices(prompt.choices);
+    if (permitted.length > 0 && !permitted.includes(choice)) {
+      throw new Error(`Choice "${choice}" is not permitted for this approval.`);
+    }
+    const authoritativePromptId =
+      typeof prompt.prompt_id === "string" && prompt.prompt_id.trim()
+        ? prompt.prompt_id.trim()
+        : promptId;
+    await client.request("approval.respond", {
+      session_id: canonicalSessionId,
+      execution_generation: executionGeneration,
+      prompt_id: authoritativePromptId,
       choice,
     });
-  respondClarify = (sessionId: string, promptId: string, answer: unknown) =>
-    this.request("clarify.respond", {
-      session_id: sessionId,
-      execution_generation: this.promptGeneration(sessionId, promptId),
-      prompt_id: promptId,
+    this.assertEndpointEpoch(epoch);
+  };
+  respondClarify = async (
+    sessionId: string,
+    promptId: string,
+    answer: unknown,
+    options?: {
+      expectedGeneration?: number;
+      expectedOrigin?: string;
+      revalidate?: boolean;
+    },
+  ): Promise<void> => {
+    const { client, epoch, canonicalSessionId, executionGeneration, prompt } =
+      await this.resolveAuthoritativePrompt(sessionId, promptId, "clarify", options);
+    if (typeof executionGeneration !== "number" || !Number.isInteger(executionGeneration)) {
+      throw new Error("Session execution generation is missing.");
+    }
+    const authoritativePromptId =
+      typeof prompt.prompt_id === "string" && prompt.prompt_id.trim()
+        ? prompt.prompt_id.trim()
+        : promptId;
+    await client.request("clarify.respond", {
+      session_id: canonicalSessionId,
+      execution_generation: executionGeneration,
+      prompt_id: authoritativePromptId,
       answer,
     });
-  private promptGeneration(sessionId: string, promptId: string) {
-    return (
-      asObject(this.state.chats[sessionId]?.prompts.find((p) => asObject(p).prompt_id === promptId))
-        .execution_generation ?? this.generation(sessionId)
+    this.assertEndpointEpoch(epoch);
+  };
+  lockClarifyQuestion = async (
+    sessionId: string,
+    promptId: string,
+    questionId: string,
+    options?: {
+      answer?: unknown;
+      expectedGeneration?: number;
+      expectedOrigin?: string;
+      revalidate?: boolean;
+    },
+  ): Promise<{
+    locked: boolean;
+    expired: boolean;
+    remaining?: number;
+    raw: Record<string, unknown>;
+  }> => {
+    if (typeof questionId !== "string" || !questionId.trim())
+      throw new Error("Question ID is required.");
+    const { client, epoch, prompt } = await this.resolveAuthoritativePrompt(
+      sessionId,
+      promptId,
+      "clarify",
+      options,
     );
-  }
+    if (Array.isArray(prompt.questions) && prompt.questions.length > 0) {
+      const matchedQuestion = prompt.questions.find((q: unknown) => {
+        const obj = asObject(q);
+        return obj.qid === questionId || obj.id === questionId || obj.question_id === questionId;
+      });
+      if (!matchedQuestion)
+        throw new Error("Question is no longer active on this clarification prompt.");
+    } else if (
+      (typeof prompt.question_id === "string" && prompt.question_id !== questionId) ||
+      (typeof prompt.qid === "string" && prompt.qid !== questionId)
+    ) {
+      throw new Error("Question is no longer active on this clarification prompt.");
+    }
+    const authoritativeRequestId =
+      typeof prompt.request_id === "string" && prompt.request_id.trim()
+        ? prompt.request_id.trim()
+        : typeof prompt.prompt_id === "string" && prompt.prompt_id.trim()
+          ? prompt.prompt_id.trim()
+          : promptId;
+    const rawResult = await client.request<Record<string, unknown>>("clarify.lock", {
+      request_id: authoritativeRequestId,
+      question_id: questionId,
+      ...(options?.answer !== undefined ? { answer: options.answer } : {}),
+    });
+    this.assertEndpointEpoch(epoch);
+    const raw = asObject(rawResult);
+    const expired = raw.status === "expired" || raw.expired === true;
+    const locked =
+      !expired &&
+      raw.locked !== false &&
+      (raw.status == null || raw.status === "ok" || raw.locked === true);
+    const remaining =
+      typeof raw.remaining === "number" && Number.isFinite(raw.remaining)
+        ? raw.remaining
+        : Array.isArray(raw.remaining)
+          ? raw.remaining.length
+          : undefined;
+    return {
+      locked,
+      expired,
+      ...(remaining !== undefined ? { remaining } : {}),
+      raw,
+    };
+  };
   private generation(sessionId: string) {
     return (
       this.state.chats[sessionId]?.snapshot?.execution_generation ??
@@ -2625,18 +3051,43 @@ export class AppManager {
     this.update({ secureRequest: null });
     pending.reject(new Error("Request cancelled"));
   };
-  captureDraft = (sessionId: string) => ({
+  captureDraft = (sessionId: string): CapturedDraft => ({
     epoch: this.endpointEpoch,
     version: this.draftVersions.get(sessionId) ?? 0,
     text: this.state.drafts[sessionId] ?? "",
+    origin: this.baseUrl,
   });
-  replaceCapturedDraft = (
+  isDraftVersionInFlight = (sessionId: string, version: number): boolean =>
+    this.draftOperations.has(draftOperationKey(this.endpointEpoch, sessionId, version));
+  beginDraftOperation = (
     sessionId: string,
-    captured: ReturnType<AppManager["captureDraft"]>,
-    replacement: string,
-  ) => {
+    captured: CapturedDraft,
+    kind: "send" | "steer" | "btw",
+  ): (() => void) => {
+    if (
+      captured.epoch !== this.endpointEpoch ||
+      (captured.origin !== undefined && captured.origin !== this.baseUrl)
+    ) {
+      throw new Error("Draft belongs to a previous gateway connection.");
+    }
+    const key = draftOperationKey(captured.epoch, sessionId, captured.version);
+    if (this.draftOperations.has(key)) {
+      throw new Error("An operation is already in flight for this draft.");
+    }
+    const token = Symbol(kind);
+    this.draftOperations.set(key, { token, kind });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const active = this.draftOperations.get(key);
+      if (active?.token === token) this.draftOperations.delete(key);
+    };
+  };
+  replaceCapturedDraft = (sessionId: string, captured: CapturedDraft, replacement: string) => {
     if (
       captured.epoch === this.endpointEpoch &&
+      (captured.origin === undefined || captured.origin === this.baseUrl) &&
       captured.version === (this.draftVersions.get(sessionId) ?? 0) &&
       captured.text === (this.state.drafts[sessionId] ?? "")
     ) {
@@ -2648,20 +3099,62 @@ export class AppManager {
       session_id: sessionId,
       execution_generation: this.generation(sessionId),
     });
-  steer = async (sessionId: string, text: string) => {
-    const epoch = this.endpointEpoch;
-    const result = await this.request<Record<string, unknown> | null>("session.steer", {
-      session_id: sessionId,
-      execution_generation: this.generation(sessionId),
-      text,
-    });
-    this.assertEndpointEpoch(epoch);
-    if (result?.status === "queued" || result?.status === "redirected") return result;
-    if (result?.status === "rejected" && result.delivered === false) {
-      await this.send(sessionId, text);
-      return result;
+  steer = async (sessionId: string, text: string, captured?: CapturedDraft) => {
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error("Enter a message before steering.");
+    if (
+      this.state.chats[sessionId]?.sessionUnavailable ||
+      this.state.chats[sessionId]?.localRecovery
+    ) {
+      throw new Error("This session is unavailable.");
     }
-    throw new Error("Steer delivery is uncertain. Your draft was kept.");
+    const release = captured ? this.beginDraftOperation(sessionId, captured, "steer") : undefined;
+    try {
+      const epoch = this.endpointEpoch;
+      const generation = this.generation(sessionId);
+      if (typeof generation !== "number" || !Number.isInteger(generation)) {
+        throw new Error("Session is still syncing. Wait a moment and try steering again.");
+      }
+      let result: Record<string, unknown> | null;
+      try {
+        result = await this.request<Record<string, unknown> | null>("session.steer", {
+          session_id: sessionId,
+          execution_generation: generation,
+          text: trimmed,
+        });
+      } catch (error) {
+        this.assertEndpointEpoch(epoch);
+        if (isUndeliveredCorrectionRefusal(error)) {
+          await this.send(
+            sessionId,
+            trimmed,
+            undefined,
+            captured ? { preserveDraft: true } : undefined,
+          );
+          if (captured) this.replaceCapturedDraft(sessionId, captured, "");
+          return { status: "rejected", delivered: false };
+        }
+        throw error;
+      }
+      this.assertEndpointEpoch(epoch);
+      if (result?.status === "queued" || result?.status === "redirected") {
+        if (captured) this.replaceCapturedDraft(sessionId, captured, "");
+        return result;
+      }
+      if (result?.status === "rejected" && result.delivered === false) {
+        await this.send(
+          sessionId,
+          trimmed,
+          undefined,
+          captured ? { preserveDraft: true } : undefined,
+        );
+        if (captured) this.replaceCapturedDraft(sessionId, captured, "");
+        return result;
+      }
+      throw new Error("Steer delivery is uncertain. Your draft was kept.");
+    } finally {
+      release?.();
+    }
   };
   cancelQueued = (sessionId: string, admissionId: string) =>
     this.request("prompt.cancel", { session_id: sessionId, admission_id: admissionId });
@@ -2903,16 +3396,22 @@ export class AppManager {
   };
   command = (sessionId: string, name: string, arg = "") =>
     this.request("command.dispatch", { session_id: sessionId, name, arg });
-  sendBtw = async (sessionId: string, text: string): Promise<void> => {
+  sendBtw = async (sessionId: string, text: string, captured?: CapturedDraft): Promise<void> => {
     if (!text.trim()) return;
-    const epoch = this.endpointEpoch;
-    const resolved = isProvisionalSessionId(sessionId)
-      ? await this.resolvePendingCreate(sessionId)
-      : sessionId;
-    this.assertEndpointEpoch(epoch);
-    const canonical = this.client?.getSession(resolved)?.session_id ?? resolved;
-    await this.request("prompt.btw", { session_id: canonical, text });
-    this.assertEndpointEpoch(epoch);
+    const release = captured ? this.beginDraftOperation(sessionId, captured, "btw") : undefined;
+    try {
+      const epoch = this.endpointEpoch;
+      const resolved = isProvisionalSessionId(sessionId)
+        ? await this.resolvePendingCreate(sessionId)
+        : sessionId;
+      this.assertEndpointEpoch(epoch);
+      const canonical = this.client?.getSession(resolved)?.session_id ?? resolved;
+      await this.request("prompt.btw", { session_id: canonical, text });
+      this.assertEndpointEpoch(epoch);
+      if (captured) this.replaceCapturedDraft(sessionId, captured, "");
+    } finally {
+      release?.();
+    }
   };
   attachDocument = async (
     sessionId: string,
@@ -2935,38 +3434,48 @@ export class AppManager {
     this.assertEndpointEpoch(epoch);
     return result;
   };
-  dismissBtw = (sessionId: string, id: string): void => {
+  private dismissChatEntry<K extends "btwReplies" | "riskAlerts" | "reviewSummaries">(
+    sessionId: string,
+    key: K,
+    id?: string,
+  ): void {
     const chat = this.state.chats[sessionId];
-    if (!chat?.btwReplies?.length) return;
-    const btwReplies = chat.btwReplies.filter((entry) => entry.id !== id);
-    if (btwReplies.length === chat.btwReplies.length) return;
+    const current = chat?.[key] as Array<{ id: string }> | undefined;
+    if (!current?.length) return;
+    const next = id === undefined ? [] : current.filter((entry) => entry.id !== id);
+    if (next.length === current.length) return;
     this.update({
       chats: {
         ...this.state.chats,
-        [sessionId]: { ...chat, btwReplies },
+        [sessionId]: { ...chat, [key]: next as ChatState[K] },
       },
     });
     this.scheduleCache();
+  }
+  dismissBtw = (sessionId: string, id: string): void => {
+    this.dismissChatEntry(sessionId, "btwReplies", id);
   };
   dismissRiskAlert = (sessionId: string, id: string): void => {
-    const chat = this.state.chats[sessionId];
-    if (!chat?.riskAlerts?.length) return;
-    const riskAlerts = chat.riskAlerts.filter((entry) => entry.id !== id);
-    if (riskAlerts.length === chat.riskAlerts.length) return;
-    this.update({
-      chats: {
-        ...this.state.chats,
-        [sessionId]: { ...chat, riskAlerts },
-      },
-    });
-    this.scheduleCache();
+    this.dismissChatEntry(sessionId, "riskAlerts", id);
+  };
+  dismissReviewSummary = (sessionId: string, id?: string): void => {
+    this.dismissChatEntry(sessionId, "reviewSummaries", id);
   };
   loadEarlier = async (sessionId: string) => {
     const chat = this.state.chats[sessionId];
     if (chat?.localRecovery)
       throw new Error("This local work is not in the loaded gateway sessions.");
-    if (chat?.cursor == null || chat.sessionUnavailable || this.state.connection !== "ready")
+    if (
+      !chat ||
+      chat.sessionUnavailable ||
+      this.state.connection !== "ready" ||
+      (chat.cursor == null && !chat.transcriptIncomplete && !chat.transcriptSyncError)
+    )
       return;
+    if (chat.cursor == null) {
+      await this.refreshTranscript(sessionId, this.navigationRevision, true);
+      return;
+    }
     const client = this.requireClient();
     const version = this.transcriptVersions.get(sessionId);
     const connection = this.transcriptConnectionRevision;
@@ -2982,17 +3491,42 @@ export class AppManager {
       result = await this.requestTranscript(client, sessionId, chat.cursor);
     } catch (error) {
       if (stale()) return;
+      const current = this.state.chats[sessionId];
+      if (current) {
+        this.setChat(sessionId, {
+          ...current,
+          transcriptSyncError:
+            error instanceof Error && error.message
+              ? error.message
+              : "Could not load earlier messages.",
+        });
+      }
       throw error;
     }
     if (stale()) return;
     const current = this.state.chats[sessionId];
+    if (!isValidTranscriptPage(result)) {
+      const message = "Received a malformed transcript page.";
+      if (current) {
+        this.setChat(sessionId, {
+          ...current,
+          transcriptIncomplete: true,
+          transcriptSyncError: message,
+        });
+      }
+      throw new Error(message);
+    }
     if (result.reset) this.transcriptVersions.set(sessionId, (version ?? 0) + 1);
     this.setChat(sessionId, {
       ...current,
       messages: result.reset ? result.rows : prependTranscriptRows(result.rows, current.messages),
-      cursor: result.next_cursor,
+      cursor: result.next_cursor ?? null,
+      transcriptIncomplete:
+        result.next_cursor == null || result.reset ? false : Boolean(current.transcriptIncomplete),
+      transcriptSyncError: null,
     });
   };
+  loadOlder = (sessionId: string) => this.loadEarlier(sessionId);
   readImage = async (sessionId: string, path: string, signal?: AbortSignal) => {
     if (this.state.chats[sessionId]?.localRecovery)
       throw new Error("This local work is not in the loaded gateway sessions.");
@@ -3176,6 +3710,7 @@ export class AppManager {
     this.events = [];
     this.operationVersions.clear();
     this.draftVersions.clear();
+    this.draftOperations.clear();
     this.transcriptVersions.clear();
     this.snapshotCutoffs.clear();
     this.cleanup.splice(0).forEach((fn) => fn());

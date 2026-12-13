@@ -6,17 +6,26 @@ export type MissionControlSnapshotPayload = {
   delegationPaused: boolean;
   connection: string;
   headline: string;
+  updatedAtMs?: number;
+  showTitles?: boolean;
+  snapshotEpoch?: number;
+  origin?: string;
+};
+
+export type MissionControlClearOptions = {
+  snapshotEpoch?: number;
+  origin?: string;
 };
 
 type HermesMissionControlModule = {
   updateSnapshot(payload: MissionControlSnapshotPayload): Promise<void>;
-  clearSnapshot(): Promise<void>;
+  clearSnapshot(options?: MissionControlClearOptions): Promise<void>;
 };
 
 export type MissionControlNativeBridge = {
   readonly available: boolean;
   updateSnapshot(payload: MissionControlSnapshotPayload): Promise<void>;
-  clearSnapshot(): Promise<void>;
+  clearSnapshot(options?: MissionControlClearOptions): Promise<void>;
 };
 
 let cachedModule: HermesMissionControlModule | null | undefined;
@@ -54,11 +63,15 @@ export const missionControlNative: MissionControlNativeBridge = {
       // Degrade gracefully when the native mission-control module is unlinked or rejects.
     }
   },
-  async clearSnapshot(): Promise<void> {
+  async clearSnapshot(options?: MissionControlClearOptions): Promise<void> {
     const mod = loadNativeModule();
     if (!mod) return;
     try {
-      await mod.clearSnapshot();
+      if (options !== undefined) {
+        await mod.clearSnapshot(options);
+      } else {
+        await mod.clearSnapshot();
+      }
     } catch {
       // Degrade gracefully when the native mission-control module is unlinked or rejects.
     }

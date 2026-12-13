@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ComponentRef, type RefObject } from "react";
 import { TextInput, useWindowDimensions } from "react-native";
 import { colors } from "../theme";
 import { useRenderCounter } from "../state/conversationDiagnostics";
@@ -7,9 +7,13 @@ import { useRenderCounter } from "../state/conversationDiagnostics";
 export function MessageInput({
   value,
   onChangeText,
+  inputRef,
+  placeholder = "Message Hermes…",
 }: {
   value: string;
   onChangeText: (value: string) => void;
+  inputRef?: RefObject<ComponentRef<typeof TextInput> | null>;
+  placeholder?: string;
 }) {
   useRenderCounter("message_input");
   const [contentHeight, setContentHeight] = useState(48);
@@ -20,6 +24,7 @@ export function MessageInput({
 
   return (
     <TextInput
+      ref={inputRef}
       accessibilityLabel="Message"
       multiline
       submitBehavior="newline"
@@ -28,7 +33,7 @@ export function MessageInput({
       onContentSizeChange={({ nativeEvent }) =>
         setContentHeight(Math.ceil(nativeEvent.contentSize.height))
       }
-      placeholder="Message Hermes…"
+      placeholder={placeholder}
       placeholderTextColor={colors.muted}
       underlineColorAndroid="transparent"
       style={{

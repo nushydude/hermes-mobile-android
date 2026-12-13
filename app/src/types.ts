@@ -38,6 +38,10 @@ export interface ChatState {
   partialUnavailable: boolean;
   /** Undefined until checked; null once the visible history reaches the oldest page. */
   cursor: string | null | undefined;
+  /** True when auto-confirmation stopped at budget or errored without full overlap. */
+  transcriptIncomplete?: boolean;
+  /** Human-readable error when confirmation or load-older failed. */
+  transcriptSyncError?: string | null;
   draftAlternatives?: string[];
   sessionUnavailable?: boolean;
   /** Local work whose session has not been established by the bounded inventory. */

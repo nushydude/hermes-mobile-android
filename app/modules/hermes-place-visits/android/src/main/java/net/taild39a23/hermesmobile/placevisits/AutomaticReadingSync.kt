@@ -53,14 +53,26 @@ class AutomaticReadingWorker(context: Context, params: WorkerParameters) : Worke
     while (!isStopped) {
       synchronized(AutomaticReadingSync.transportLock) {
         if (isStopped) return Result.retry()
-        val batch = store.batch(generation)
-        if (batch == null) {
-          if (store.generation() != generation) AutomaticReadingSync.cancel(context, generation)
-          return Result.success()
+        val batch = when (val batchResult = store.batchResult(generation)) {
+          is AutomaticBatchResult.Ready -> batchResult.batch
+          is AutomaticBatchResult.Empty -> return Result.success()
+          is AutomaticBatchResult.Unavailable -> return Result.retry()
+          is AutomaticBatchResult.Stale -> {
+            AutomaticReadingSync.cancel(context, generation)
+            return Result.success()
+          }
         }
         val body = "{\"readings\":[" + batch.readings.joinToString(",") { it.second } + "]}"
         val response = try {
-          if (isStopped || store.generation() != generation) return Result.success()
+          if (isStopped) return Result.retry()
+          when (CredentialStore.read(context)) {
+            is CredentialReadResult.Unavailable -> return Result.retry()
+            is CredentialReadResult.Absent -> {
+              AutomaticReadingSync.cancel(context, generation)
+              return Result.success()
+            }
+            is CredentialReadResult.Present -> if (store.generation() != generation) return Result.success()
+          }
           PlaceVisitSync.post(batch.credential.origin, "/api/place-visits/v2/readings", body, batch.credential.token)
         } catch (error: java.io.IOException) {
           return when (AutomaticSyncPolicy.transportFailure(error)) {
@@ -76,6 +88,7 @@ class AutomaticReadingWorker(context: Context, params: WorkerParameters) : Worke
             store.acknowledge(batch)
           response.status == 429 || response.status in 500..599 -> return Result.retry()
           AutomaticSyncPolicy.auth(response.status) == AutomaticSyncPolicy.Auth.PAIR_AGAIN -> {
+            if (CredentialStore.read(context) is CredentialReadResult.Unavailable) return Result.retry()
             PlaceVisitSync.revokeCredential(context, batch.credential, generation)
             return Result.failure()
           }
