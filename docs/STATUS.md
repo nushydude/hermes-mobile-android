@@ -1,8 +1,8 @@
 # Current implementation and acceptance
 
-Updated 10 December 2026, Australia/Sydney.
+Updated 13 December 2026, Australia/Sydney.
 
-The latest handset installation is [0.4.0 (26)](releases/0.4.0.md), built from committed `main` source and installed with a verified base APK hash. The latest published GitHub prerelease is [0.3.14 (21)](releases/0.3.14.md) (`v0.3.14`). See the [release index](releases/README.md) for each build's provenance and evidence.
+The latest handset installation is [0.4.2 (28)](releases/0.4.2.md), built from committed `feat/steer-ux-and-skill-cue` source (PR #11 pending merge into `main`) and installed with a verified base APK hash. The latest published GitHub prerelease is [0.3.14 (21)](releases/0.3.14.md) (`v0.3.14`). See the [release index](releases/README.md) for each build's provenance and evidence.
 
 ## What the app supports
 
