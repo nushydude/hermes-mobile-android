@@ -214,6 +214,96 @@ if (scenario === "review-cue") {
     },
   };
 }
+if (scenario === "markdown-images") {
+  state = {
+    ...state,
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        messages: [
+          {
+            role: "user",
+            text: "> Quoted screenshot: ![User quoted](https://offorigin.invalid/user-quoted.png)",
+            row_id: 1,
+          },
+          {
+            role: "assistant",
+            text: [
+              "Here is the architecture diagram:",
+              "",
+              "![Architecture diagram](https://assets.offorigin.invalid/diagram.png)",
+              "",
+              "> Quoted metric: ![Tracker pixel](https://tracker.offorigin.invalid/pixel.png)",
+            ].join("\n"),
+            row_id: 2,
+          },
+        ],
+      },
+    },
+  };
+}
+if (scenario === "since-you-left") {
+  const baseNow = Date.now();
+  state = {
+    ...state,
+    sessions: [
+      {
+        id: "design",
+        title: "Design review",
+        preview: "Layout proposal ready",
+        cwd: "/workspace/hermes",
+        unread: true,
+        last_active_at: new Date(baseNow - 10 * 60_000).toISOString(),
+      },
+      {
+        id: "travel",
+        title: "Travel planning",
+        preview: "Waiting on test run approval",
+        cwd: "/workspace/travel",
+        running: true,
+        needs_attention: true,
+        last_active_at: new Date(baseNow - 5 * 60_000).toISOString(),
+      },
+      {
+        id: "failed",
+        title: "Release notes",
+        preview: "A message needs attention",
+        last_active_at: new Date(baseNow - 3 * 60_000).toISOString(),
+      },
+      {
+        id: "blocked",
+        title: "Gateway audit",
+        preview: "Checking gateway state",
+        last_active_at: new Date(baseNow - 15 * 60_000).toISOString(),
+      },
+    ],
+    chats: {
+      ...state.chats,
+      travel: {
+        ...emptyChat(),
+        running: true,
+        snapshot: {
+          session_id: "travel",
+          subscription_id: "sub-travel",
+          replay_epoch: "epoch-1",
+          last_sequence: 1,
+          revision: 1,
+          execution_generation: 2,
+        },
+        prompts: [
+          {
+            prompt_id: "apr-1",
+            kind: "approval",
+            command: "node tools/smoke/probe.ts",
+            description: "Run smoke check",
+            execution_generation: 2,
+          },
+        ],
+      },
+    },
+  };
+}
 const listeners = new Set<() => void>();
 const voiceListeners = new Set<(event: CompletionEvent) => void>();
 const typedAudioFixture = scenario === "typed-audio";
@@ -407,7 +497,37 @@ export const appManager = {
   getNewChatModelScope: () => "web-fixture",
   getNewChatModelCatalogue: () => null,
   loadNewChatModelCatalogue: unavailable,
-  request: unavailable,
+  request: async <T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> => {
+    if (scenario === "since-you-left") {
+      if (method === "subagent.roster") {
+        return {
+          sessions: [
+            { session_id: "design", subagents: 1, processes: 0 },
+            { session_id: "travel", subagents: 0, processes: 1 },
+            { session_id: "blocked", subagents: 0, processes: 0 },
+          ],
+        } as T;
+      }
+      if (method === "delegation.status") {
+        return { paused: false, max_concurrent_children: 4, active: [] } as T;
+      }
+      if (method === "approval.pending") {
+        const sid = typeof params?.session_id === "string" ? params.session_id : "";
+        if (sid === "blocked") {
+          throw new Error("Timed out checking session");
+        }
+        return { approvals: [] } as T;
+      }
+      if (method === "projects.list") return { projects: [] } as T;
+      if (method === "groups.list") return { groups: [] } as T;
+      if (method === "cron.manage") return { jobs: [] } as T;
+      if (method === "agents.list") return { agents: [] } as T;
+      if (method === "usage.bars") return { bars: [] } as T;
+      if (method === "mcp.servers.status") return { servers: [] } as T;
+      if (method === "process.list") return { processes: [] } as T;
+    }
+    return unavailable() as Promise<T>;
+  },
   mutate: unavailable,
   send: async (
     id: string,
