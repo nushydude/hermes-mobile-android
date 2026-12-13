@@ -86,12 +86,21 @@ class Notifier:
     def _identity(value):
         return isinstance(value, str) and 0 < len(value) <= 512 and not any(ord(c) < 32 for c in value)
 
+    @staticmethod
+    def _correlation_digest(*parts):
+        payload = "\0".join(parts).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()[:32]
+
+    @staticmethod
+    def _request_sequence(sid, rid):
+        return hashlib.sha256((sid + "\0" + rid).encode("utf-8")).hexdigest()[:32]
+
     def human_request(self, **kw):
         sid, rid, kind = kw.get("session_id"), kw.get("request_id"), kw.get("kind")
         if not self._identity(sid) or not self._identity(rid) or kind not in ("approval", "clarify", "sudo"):
             return
-        seq = hashlib.sha256((sid + "\0" + rid).encode()).hexdigest()[:32]
-        meta = {"priority": "high", "tags": "rotating_light"}
+        seq = self._request_sequence(sid, rid)
+        meta = {"priority": "high", "tags": f"rotating_light,hermes-event:req:{seq}"}
         title = _sanitize_title(kw.get("session_title"))
         if title:
             meta["title"] = title
@@ -143,11 +152,13 @@ class Notifier:
                 priority, tags = "default", "white_check_mark"
             else:
                 return
-            meta = {"priority": priority, "tags": tags}
+            turn_hash = self._correlation_digest(sid, "turn", tid)
+            seq = f"turn-{turn_hash}"
+            meta = {"priority": priority, "tags": f"{tags},hermes-event:turn:{turn_hash}"}
             title = _sanitize_title(kw.get("session_title"))
             if title:
                 meta["title"] = title
-            if self._enqueue(("publish", sid, None, meta, body)):
+            if self._enqueue(("publish", sid, seq, meta, body)):
                 self._remember(self.seen, key)
 
     def cron_failed(self, **kw):
@@ -155,7 +166,13 @@ class Notifier:
         sid = raw_sid if self._identity(raw_sid) else None
         raw_jid = kw.get("run_id") or kw.get("job_id") or kw.get("id")
         jid = raw_jid if self._identity(raw_jid) else None
-        meta = {"priority": "high", "tags": "warning"}
+        seq = None
+        tags = "warning"
+        if jid is not None:
+            cron_hash = self._correlation_digest(sid or "", "cron", jid)
+            seq = f"cron-{cron_hash}"
+            tags = f"warning,hermes-event:cron:{cron_hash}"
+        meta = {"priority": "high", "tags": tags}
         title = _sanitize_title(kw.get("session_title"))
         if title:
             meta["title"] = title
@@ -164,7 +181,7 @@ class Notifier:
                 key = ("cron_failed", sid, jid)
                 if key in self.seen:
                     return
-                if self._enqueue(("publish", sid, None, meta, "Hermes scheduled job failed")):
+                if self._enqueue(("publish", sid, seq, meta, "Hermes scheduled job failed")):
                     self._remember(self.seen, key)
             else:
                 self._enqueue(("publish", None, None, meta, "Hermes scheduled job failed"))
@@ -174,7 +191,13 @@ class Notifier:
         sid = raw_sid if self._identity(raw_sid) else None
         raw_tid = kw.get("task_id") or kw.get("subagent_id") or kw.get("id")
         tid = raw_tid if self._identity(raw_tid) else None
-        meta = {"priority": "high", "tags": "warning"}
+        seq = None
+        tags = "warning"
+        if tid is not None:
+            sub_hash = self._correlation_digest(sid or "", "subagent", tid)
+            seq = f"subagent-{sub_hash}"
+            tags = f"warning,hermes-event:subagent:{sub_hash}"
+        meta = {"priority": "high", "tags": tags}
         title = _sanitize_title(kw.get("session_title"))
         if title:
             meta["title"] = title
@@ -183,7 +206,7 @@ class Notifier:
                 key = ("subagent_failed", sid, tid)
                 if key in self.seen:
                     return
-                if self._enqueue(("publish", sid, None, meta, "Hermes background task failed")):
+                if self._enqueue(("publish", sid, seq, meta, "Hermes background task failed")):
                     self._remember(self.seen, key)
             else:
                 self._enqueue(("publish", None, None, meta, "Hermes background task failed"))
