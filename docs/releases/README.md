@@ -9,6 +9,7 @@ The current checkout can carry different version metadata or uncommitted code. S
 
 | Version | Android code | Main change | Recorded installation |
 | --- | --- | --- | --- |
+| 0.4.3 | 29 | 2026-12-14 audit remediation suite and **Since you left** catch-up briefing | Local preview build pending |
 | [0.4.2](0.4.2.md) | 28 | Hybrid Steer UX & delivery resilience, subtle dismissible skill-update cue, and build cache cleanup script | Success |
 | [0.4.1](0.4.1.md) | 27 | Embedded tailnet-only ntfy listener (single app) in Settings → Connection | Installed (`2026-12-12`); superseded by 0.4.2 |
 | [0.4.0](0.4.0.md) | 26 | Pocket Mission Control supervision suite (Phases 1–6), native Android widget/tile/shortcuts, Ops cockpit, diffs/rollback, and `/btw` | Success |

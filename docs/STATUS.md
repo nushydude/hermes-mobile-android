@@ -2,7 +2,7 @@
 
 Updated 14 December 2026, Australia/Sydney.
 
-The latest handset installation is [0.4.2 (28)](releases/0.4.2.md), built from committed `feat/steer-ux-and-skill-cue` source (PR #11 pending merge into `main`) and installed with a verified base APK hash. The latest published GitHub prerelease is [0.3.14 (21)](releases/0.3.14.md) (`v0.3.14`). See the [release index](releases/README.md) for each build's provenance and evidence.
+The `0.4.3 (29)` release source is prepared on `fix/audit-2026-12-14-remediation` (addressing the 2026-12-14 audit findings and adding **Since you left** catch-up briefings). The latest handset installation remains [0.4.2 (28)](releases/0.4.2.md), built from committed `feat/steer-ux-and-skill-cue` source (`f96cc3a`). The latest published GitHub prerelease is [0.3.14 (21)](releases/0.3.14.md) (`v0.3.14`). See the [release index](releases/README.md) for each build's provenance and evidence.
 
 ## What the app supports
 

@@ -136,7 +136,7 @@ test("CHANGELOG.md and docs/releases/0.4.0.md preserve provenance and clarify he
 
   const changelog = readFileSync(join(REPO_ROOT, "CHANGELOG.md"), "utf8");
   assert.match(changelog, /^## 0\.4\.0 \(26\) - 10 December 2026 local preview/m);
-  assert.doesNotMatch(changelog, /^## 0\.4\.3\b/m);
+  assert.match(changelog, /^## 0\.4\.3 \(29\) - 14 December 2026 local preview/m);
   assert.match(changelog, /helper-only/i);
   assert.match(changelog, /streamingTts\.ts/);
   assert.match(changelog, /attachDocument/);
