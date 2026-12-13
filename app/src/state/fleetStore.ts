@@ -6,6 +6,13 @@ export interface FleetRosterCounts {
   processes: number;
 }
 
+export interface SessionCoverageEntry {
+  lastCheckedAt: number | null;
+  status: "ok" | "error" | "unchecked";
+  error?: string;
+  pendingCount: number;
+}
+
 export interface FleetApprovalItem {
   session_id: string;
   prompt_id: string;
@@ -17,6 +24,11 @@ export interface FleetApprovalItem {
   multi_select?: boolean;
   questions?: Array<{ id?: string; question: string; choices?: unknown[]; locked?: boolean }>;
   execution_generation?: number;
+  origin?: string;
+  source?: "canonical" | "legacy";
+  verified?: boolean;
+  stale?: boolean;
+  lastCheckedAt?: number | null;
 }
 
 export interface FleetState {
@@ -26,6 +38,13 @@ export interface FleetState {
   activeProcesses: number;
   maxConcurrent: number | null;
   pendingApprovals: FleetApprovalItem[];
+  sessionCoverage: Record<string, SessionCoverageEntry>;
+  checkedCount: number;
+  totalEligibleCount: number;
+  failedSessionIds: string[];
+  partialCoverage: boolean;
+  lastRefreshAt: number | null;
+  approvalDiscoverySupported: boolean | null;
   refreshing: boolean;
   lastUpdatedAt: number | null;
   error: string | null;
@@ -33,6 +52,7 @@ export interface FleetState {
 
 const MAX_RECEIVED_ACK_KEYS = 500;
 const MAX_APPROVAL_SESSIONS = 12;
+const MAX_APPROVAL_CONCURRENCY = 4;
 
 function initialState(): FleetState {
   return {
@@ -42,6 +62,13 @@ function initialState(): FleetState {
     activeProcesses: 0,
     maxConcurrent: null,
     pendingApprovals: [],
+    sessionCoverage: {},
+    checkedCount: 0,
+    totalEligibleCount: 0,
+    failedSessionIds: [],
+    partialCoverage: false,
+    lastRefreshAt: null,
+    approvalDiscoverySupported: null,
     refreshing: false,
     lastUpdatedAt: null,
     error: null,
@@ -54,6 +81,13 @@ function nonNegativeInt(value: unknown): number {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function configuredOrigin(): string | undefined {
+  const fn = (appManager as { getConfiguredOrigin?: () => string }).getConfiguredOrigin;
+  if (typeof fn !== "function") return undefined;
+  const origin = fn().trim();
+  return origin.length > 0 ? origin : undefined;
 }
 
 function isUnsupportedRpcError(error: unknown): boolean {
@@ -102,7 +136,12 @@ function parseRoster(raw: unknown): {
   return { roster, subagents: totalSubagents, processes: totalProcesses };
 }
 
-function parseApprovals(raw: unknown, fallbackSessionId?: string): FleetApprovalItem[] {
+function parseApprovals(
+  raw: unknown,
+  fallbackSessionId?: string,
+  origin?: string,
+  checkedAt?: number | null,
+): FleetApprovalItem[] {
   const rows =
     raw && typeof raw === "object" && Array.isArray((raw as { approvals?: unknown }).approvals)
       ? (raw as { approvals: unknown[] }).approvals
@@ -122,7 +161,13 @@ function parseApprovals(raw: unknown, fallbackSessionId?: string): FleetApproval
       session_id: sessionId,
       prompt_id: promptId,
       kind: row.kind === "clarify" ? "clarify" : "approval",
+      source: "legacy",
+      verified: false,
+      stale: false,
     };
+
+    if (origin) item.origin = origin;
+    if (checkedAt !== undefined) item.lastCheckedAt = checkedAt;
 
     const command = optionalString(row.command);
     if (command !== undefined) item.command = command;
@@ -153,7 +198,11 @@ function parseApprovals(raw: unknown, fallbackSessionId?: string): FleetApproval
       if (questions.length > 0) item.questions = questions;
     }
 
-    if (typeof row.execution_generation === "number" && Number.isFinite(row.execution_generation)) {
+    if (
+      typeof row.execution_generation === "number" &&
+      Number.isSafeInteger(row.execution_generation) &&
+      row.execution_generation >= 0
+    ) {
       item.execution_generation = row.execution_generation;
     }
 
@@ -162,8 +211,74 @@ function parseApprovals(raw: unknown, fallbackSessionId?: string): FleetApproval
   return items;
 }
 
+function collectEligibleSessionIds(roster: Record<string, FleetRosterCounts>): string[] {
+  const eligible: string[] = [];
+  const seen = new Set<string>();
+  const add = (rawId: unknown) => {
+    const sid = typeof rawId === "string" ? rawId.trim() : "";
+    if (!sid || sid.startsWith("creating:") || seen.has(sid)) return;
+    seen.add(sid);
+    eligible.push(sid);
+  };
+
+  const appSessions = appManager.getState().sessions;
+  for (const session of appSessions) {
+    if (session && (session.is_live || session.running)) {
+      add(session.id);
+    }
+  }
+  for (const sid of Object.keys(roster)) {
+    add(sid);
+  }
+  return eligible;
+}
+
+function selectRotatingBatch(
+  eligibleIds: readonly string[],
+  offset: number,
+): {
+  batch: string[];
+  nextOffset: number;
+} {
+  const total = eligibleIds.length;
+  if (total === 0) return { batch: [], nextOffset: 0 };
+  if (total <= MAX_APPROVAL_SESSIONS) {
+    return { batch: [...eligibleIds], nextOffset: 0 };
+  }
+  const start = ((offset % total) + total) % total;
+  const batch: string[] = [];
+  for (let i = 0; i < MAX_APPROVAL_SESSIONS; i++) {
+    batch.push(eligibleIds[(start + i) % total]);
+  }
+  return {
+    batch,
+    nextOffset: (start + MAX_APPROVAL_SESSIONS) % total,
+  };
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex++;
+        results[idx] = await worker(items[idx], idx);
+      }
+    }),
+  );
+  return results;
+}
+
 let state: FleetState = initialState();
 let activeRefresh: object | null = null;
+let rotationCursor = 0;
 const receivedApprovals = new Set<string>();
 const listeners = new Set<() => void>();
 
@@ -174,6 +289,166 @@ function emit() {
 function setState(next: FleetState) {
   state = next;
   emit();
+}
+
+function summarizeCoverage(
+  eligibleIds: readonly string[],
+  coverage: Record<string, SessionCoverageEntry>,
+  extraPartial: boolean,
+  discoverySupported: boolean | null,
+): {
+  checkedCount: number;
+  totalEligibleCount: number;
+  failedSessionIds: string[];
+  partialCoverage: boolean;
+} {
+  let checkedCount = 0;
+  const failedSessionIds: string[] = [];
+  for (const sid of eligibleIds) {
+    const entry = coverage[sid];
+    if (entry?.status === "ok") checkedCount++;
+    else if (entry?.status === "error") failedSessionIds.push(sid);
+  }
+  const totalEligibleCount = eligibleIds.length;
+  const partialCoverage =
+    extraPartial ||
+    failedSessionIds.length > 0 ||
+    checkedCount < totalEligibleCount ||
+    (totalEligibleCount > 0 && discoverySupported === false);
+  return {
+    checkedCount,
+    totalEligibleCount,
+    failedSessionIds,
+    partialCoverage,
+  };
+}
+
+function groupApprovalsBySession(
+  items: readonly FleetApprovalItem[],
+): Map<string, FleetApprovalItem[]> {
+  const grouped = new Map<string, FleetApprovalItem[]>();
+  for (const item of items) {
+    const list = grouped.get(item.session_id);
+    if (list) list.push(item);
+    else grouped.set(item.session_id, [item]);
+  }
+  return grouped;
+}
+
+async function queryApprovalBatch(
+  batchIds: readonly string[],
+): Promise<Array<PromiseSettledResult<unknown>>> {
+  return mapWithConcurrency(batchIds, MAX_APPROVAL_CONCURRENCY, async (sid) => {
+    try {
+      const value = await appManager.request<unknown>("approval.pending", { session_id: sid });
+      return { status: "fulfilled" as const, value };
+    } catch (reason) {
+      return { status: "rejected" as const, reason };
+    }
+  });
+}
+
+function reconcileApprovalResults(params: {
+  eligibleIds: readonly string[];
+  prevCoverage: Record<string, SessionCoverageEntry>;
+  prevApprovals: readonly FleetApprovalItem[];
+  queriedResults: ReadonlyMap<string, PromiseSettledResult<unknown>>;
+  initialDiscoverySupported: boolean | null;
+  origin: string | undefined;
+  now: number;
+}): {
+  nextCoverage: Record<string, SessionCoverageEntry>;
+  nextPendingApprovals: FleetApprovalItem[];
+  nextDiscoverySupported: boolean | null;
+  errors: string[];
+  succeededCount: number;
+} {
+  const prevBySession = groupApprovalsBySession(params.prevApprovals);
+  const nextCoverage: Record<string, SessionCoverageEntry> = {};
+  const nextPendingApprovals: FleetApprovalItem[] = [];
+  const seenApprovals = new Set<string>();
+  const errors: string[] = [];
+  let nextDiscoverySupported = params.initialDiscoverySupported;
+  let succeededCount = 0;
+
+  const pushUniqueItems = (items: readonly FleetApprovalItem[]) => {
+    for (const item of items) {
+      const key = `${item.session_id}\0${item.prompt_id}`;
+      if (seenApprovals.has(key)) continue;
+      seenApprovals.add(key);
+      nextPendingApprovals.push(item);
+    }
+  };
+
+  for (const sid of params.eligibleIds) {
+    const priorEntry = params.prevCoverage[sid];
+    const priorItems = prevBySession.get(sid) ?? [];
+    const res = params.queriedResults.get(sid);
+
+    if (!res) {
+      if (nextDiscoverySupported === false) {
+        const staleItems = priorItems.map((item) => ({ ...item, stale: true }));
+        pushUniqueItems(staleItems);
+        nextCoverage[sid] = {
+          lastCheckedAt: priorEntry?.lastCheckedAt ?? null,
+          status: "unchecked",
+          error: "Cross-session prompt discovery is not supported by this gateway",
+          pendingCount: staleItems.length,
+        };
+      } else if (priorEntry) {
+        pushUniqueItems(priorItems);
+        nextCoverage[sid] = priorEntry;
+      } else {
+        nextCoverage[sid] = {
+          lastCheckedAt: null,
+          status: "unchecked",
+          pendingCount: 0,
+        };
+      }
+      continue;
+    }
+
+    if (res.status === "fulfilled") {
+      succeededCount++;
+      nextDiscoverySupported = true;
+      const parsedItems = parseApprovals(res.value, sid, params.origin, params.now);
+      pushUniqueItems(parsedItems);
+      nextCoverage[sid] = {
+        lastCheckedAt: params.now,
+        status: "ok",
+        pendingCount: parsedItems.length,
+      };
+    } else if (isUnsupportedRpcError(res.reason)) {
+      nextDiscoverySupported = false;
+      const staleItems = priorItems.map((item) => ({ ...item, stale: true }));
+      pushUniqueItems(staleItems);
+      nextCoverage[sid] = {
+        lastCheckedAt: priorEntry?.lastCheckedAt ?? null,
+        status: "unchecked",
+        error: "Cross-session prompt discovery is not supported by this gateway",
+        pendingCount: staleItems.length,
+      };
+    } else {
+      const msg = errorMessage(res.reason);
+      errors.push(msg);
+      const staleItems = priorItems.map((item) => ({ ...item, stale: true }));
+      pushUniqueItems(staleItems);
+      nextCoverage[sid] = {
+        lastCheckedAt: priorEntry?.lastCheckedAt ?? null,
+        status: "error",
+        error: msg,
+        pendingCount: staleItems.length,
+      };
+    }
+  }
+
+  return {
+    nextCoverage,
+    nextPendingApprovals,
+    nextDiscoverySupported,
+    errors,
+    succeededCount,
+  };
 }
 
 export const fleetStore = {
@@ -207,9 +482,9 @@ export const fleetStore = {
     let nextActiveSubagents = state.activeSubagents;
     let nextActiveProcesses = state.activeProcesses;
     let nextMaxConcurrent = state.maxConcurrent;
-    let nextPendingApprovals = state.pendingApprovals;
 
     let succeededCount = 0;
+    let rosterFailed = false;
     const errors: string[] = [];
 
     let rosterSubagents: number | null = null;
@@ -220,6 +495,7 @@ export const fleetStore = {
       rosterSubagents = parsed.subagents;
       nextActiveProcesses = parsed.processes;
     } else if (!isUnsupportedRpcError(rosterResult.reason)) {
+      rosterFailed = true;
       errors.push(errorMessage(rosterResult.reason));
     }
 
@@ -251,62 +527,42 @@ export const fleetStore = {
       nextActiveSubagents = statusActiveSubagents;
     }
 
-    const approvalSessionIds: string[] = [];
-    const seenSessionIds = new Set<string>();
-    const addSessionId = (rawId: unknown) => {
-      if (approvalSessionIds.length >= MAX_APPROVAL_SESSIONS) return;
-      const sid = typeof rawId === "string" ? rawId.trim() : "";
-      if (!sid || sid.startsWith("creating:") || seenSessionIds.has(sid)) return;
-      seenSessionIds.add(sid);
-      approvalSessionIds.push(sid);
-    };
+    const eligibleIds = collectEligibleSessionIds(nextRoster);
+    const queriedResults = new Map<string, PromiseSettledResult<unknown>>();
 
-    const appSessions = appManager.getState().sessions;
-    for (const session of appSessions) {
-      if (session && (session.is_live || session.running)) {
-        addSessionId(session.id);
-      }
-    }
-    for (const sid of Object.keys(nextRoster)) {
-      addSessionId(sid);
-    }
-
-    if (approvalSessionIds.length > 0) {
-      const approvalResults = await Promise.allSettled(
-        approvalSessionIds.map((sid) =>
-          appManager.request<unknown>("approval.pending", { session_id: sid }),
-        ),
-      );
+    if (eligibleIds.length > 0 && state.approvalDiscoverySupported !== false) {
+      const { batch, nextOffset } = selectRotatingBatch(eligibleIds, rotationCursor);
+      rotationCursor = nextOffset;
+      const results = await queryApprovalBatch(batch);
 
       if (appManager.getEndpointEpoch() !== epoch || activeRefresh !== flight) return;
 
-      let approvalsSucceeded = 0;
-      const collectedApprovals: FleetApprovalItem[] = [];
-      const seenApprovals = new Set<string>();
-
-      for (let i = 0; i < approvalResults.length; i++) {
-        const res = approvalResults[i];
-        const sid = approvalSessionIds[i];
-        if (res.status === "fulfilled") {
-          approvalsSucceeded++;
-          succeededCount++;
-          for (const item of parseApprovals(res.value, sid)) {
-            const key = `${item.session_id}\0${item.prompt_id}`;
-            if (seenApprovals.has(key)) continue;
-            seenApprovals.add(key);
-            collectedApprovals.push(item);
-          }
-        } else if (!isUnsupportedRpcError(res.reason)) {
-          errors.push(errorMessage(res.reason));
-        }
+      for (let i = 0; i < batch.length; i++) {
+        queriedResults.set(batch[i], results[i]);
       }
-
-      if (approvalsSucceeded > 0) {
-        nextPendingApprovals = collectedApprovals;
-      }
-    } else if (succeededCount > 0) {
-      nextPendingApprovals = [];
+    } else if (eligibleIds.length === 0) {
+      rotationCursor = 0;
     }
+
+    const now = Date.now();
+    const reconciled = reconcileApprovalResults({
+      eligibleIds,
+      prevCoverage: state.sessionCoverage,
+      prevApprovals: state.pendingApprovals,
+      queriedResults,
+      initialDiscoverySupported: state.approvalDiscoverySupported,
+      origin: configuredOrigin(),
+      now,
+    });
+    succeededCount += reconciled.succeededCount;
+    errors.push(...reconciled.errors);
+
+    const summary = summarizeCoverage(
+      eligibleIds,
+      reconciled.nextCoverage,
+      rosterFailed,
+      reconciled.nextDiscoverySupported,
+    );
 
     activeRefresh = null;
 
@@ -316,10 +572,89 @@ export const fleetStore = {
       activeSubagents: nextActiveSubagents,
       activeProcesses: nextActiveProcesses,
       maxConcurrent: nextMaxConcurrent,
-      pendingApprovals: nextPendingApprovals,
+      pendingApprovals: reconciled.nextPendingApprovals,
+      sessionCoverage: reconciled.nextCoverage,
+      checkedCount: summary.checkedCount,
+      totalEligibleCount: summary.totalEligibleCount,
+      failedSessionIds: summary.failedSessionIds,
+      partialCoverage: summary.partialCoverage,
+      lastRefreshAt: now,
+      approvalDiscoverySupported: reconciled.nextDiscoverySupported,
       refreshing: false,
-      lastUpdatedAt: succeededCount > 0 ? Date.now() : state.lastUpdatedAt,
-      error: succeededCount === 0 && errors.length > 0 ? errors[0] : null,
+      lastUpdatedAt: succeededCount > 0 ? now : state.lastUpdatedAt,
+      error: errors.length > 0 ? errors[0] : null,
+    });
+  },
+
+  async retrySessions(sessionIds: readonly string[], epoch: number): Promise<void> {
+    if (appManager.getEndpointEpoch() !== epoch) return;
+
+    const eligibleIds = collectEligibleSessionIds(state.roster);
+    const eligibleSet = new Set(eligibleIds);
+    const targets: string[] = [];
+    const seenTargets = new Set<string>();
+    for (const rawId of sessionIds) {
+      const sid = typeof rawId === "string" ? rawId.trim() : "";
+      if (!sid || !eligibleSet.has(sid) || seenTargets.has(sid)) continue;
+      seenTargets.add(sid);
+      targets.push(sid);
+    }
+
+    if (targets.length === 0 || state.approvalDiscoverySupported === false) {
+      return;
+    }
+
+    const flight = {};
+    activeRefresh = flight;
+    setState({ ...state, refreshing: true });
+
+    const results = await queryApprovalBatch(targets);
+    if (appManager.getEndpointEpoch() !== epoch || activeRefresh !== flight) return;
+
+    const now = Date.now();
+    const queriedResults = new Map<string, PromiseSettledResult<unknown>>();
+    for (let i = 0; i < targets.length; i++) {
+      queriedResults.set(targets[i], results[i]);
+    }
+
+    const reconciled = reconcileApprovalResults({
+      eligibleIds,
+      prevCoverage: state.sessionCoverage,
+      prevApprovals: state.pendingApprovals,
+      queriedResults,
+      initialDiscoverySupported: state.approvalDiscoverySupported,
+      origin: configuredOrigin(),
+      now,
+    });
+
+    const summary = summarizeCoverage(
+      eligibleIds,
+      reconciled.nextCoverage,
+      false,
+      reconciled.nextDiscoverySupported,
+    );
+    const remainingError =
+      reconciled.errors[0] ??
+      (summary.failedSessionIds.length > 0
+        ? (reconciled.nextCoverage[summary.failedSessionIds[0]]?.error ??
+          "Unable to check fleet sessions")
+        : null);
+
+    activeRefresh = null;
+
+    setState({
+      ...state,
+      pendingApprovals: reconciled.nextPendingApprovals,
+      sessionCoverage: reconciled.nextCoverage,
+      checkedCount: summary.checkedCount,
+      totalEligibleCount: summary.totalEligibleCount,
+      failedSessionIds: summary.failedSessionIds,
+      partialCoverage: summary.partialCoverage,
+      lastRefreshAt: now,
+      approvalDiscoverySupported: reconciled.nextDiscoverySupported,
+      refreshing: false,
+      lastUpdatedAt: reconciled.succeededCount > 0 ? now : state.lastUpdatedAt,
+      error: remainingError,
     });
   },
 
@@ -355,6 +690,7 @@ export const fleetStore = {
 
   reset(): void {
     activeRefresh = null;
+    rotationCursor = 0;
     receivedApprovals.clear();
     setState(initialState());
   },

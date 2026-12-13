@@ -222,4 +222,43 @@ describe("formatMonitorPulse", () => {
     expect(sanitized.body).toContain("running run _shell _cmd");
     expect(sanitized.body.length).toBeLessThan(120);
   });
+
+  it("omits session titles and active tool names when showTitles is false", () => {
+    const pulse = formatMonitorPulse(
+      {
+        connection: "ready",
+        sessions: [
+          { id: "s1", title: "Payroll Secret Chat", running: true },
+          { id: "s2", title: "Private HR", running: false },
+        ],
+        chats: {
+          s1: makeChat({
+            running: true,
+            blocks: [{ type: "tool.start", payload: { name: "bash" } } as any],
+          }),
+          s2: makeChat({
+            prompts: [{ prompt_id: "p1", command: "cat /secret" }],
+          }),
+        },
+      },
+      { showTitles: false, attentionCount: 2 },
+    );
+
+    expect(pulse.urgentCount).toBe(2);
+    expect(pulse.runningCount).toBe(1);
+    expect(pulse.body).toBe("2 waiting · 1 running");
+    expect(pulse.body).not.toContain("Payroll");
+    expect(pulse.body).not.toContain("Private HR");
+    expect(pulse.body).not.toContain("bash");
+
+    const idleAnon = formatMonitorPulse(
+      {
+        connection: "ready",
+        sessions: [],
+        chats: {},
+      },
+      { showTitles: false },
+    );
+    expect(idleAnon.body).toBe("Connected and idle");
+  });
 });

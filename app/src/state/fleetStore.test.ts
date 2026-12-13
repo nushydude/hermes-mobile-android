@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
   epoch: 1,
+  origin: "https://gateway-a.example",
   request: vi.fn(),
   sessions: [] as Array<{ id: string; is_live?: boolean; running?: boolean }>,
 }));
@@ -9,6 +10,7 @@ const m = vi.hoisted(() => ({
 vi.mock("./index", () => ({
   appManager: {
     getEndpointEpoch: () => m.epoch,
+    getConfiguredOrigin: () => m.origin,
     getState: () => ({ sessions: m.sessions }),
     request: m.request,
   },
@@ -28,13 +30,14 @@ const deferred = <T = unknown>() => {
 
 beforeEach(() => {
   m.epoch++;
+  m.origin = "https://gateway-a.example";
   m.request.mockReset();
   m.sessions = [];
   fleetStore.reset();
 });
 
 describe("fleetStore", () => {
-  it("aggregates roster, delegation status, and session-scoped pending approvals with fallback session_id binding", async () => {
+  it("aggregates roster, delegation status, and session-scoped pending approvals with AUD-601 metadata", async () => {
     const listener = vi.fn();
     const unsub = fleetStore.subscribe(listener);
 
@@ -112,6 +115,15 @@ describe("fleetStore", () => {
     expect(snap.refreshing).toBe(false);
     expect(snap.error).toBeNull();
     expect(snap.lastUpdatedAt).toBeTypeOf("number");
+    expect(snap.lastRefreshAt).toBeTypeOf("number");
+    expect(snap.checkedCount).toBe(3);
+    expect(snap.totalEligibleCount).toBe(3);
+    expect(snap.failedSessionIds).toEqual([]);
+    expect(snap.partialCoverage).toBe(false);
+    expect(snap.approvalDiscoverySupported).toBe(true);
+    expect(snap.sessionCoverage["s-live"]).toMatchObject({ status: "ok", pendingCount: 0 });
+    expect(snap.sessionCoverage["s1"]).toMatchObject({ status: "ok", pendingCount: 1 });
+    expect(snap.sessionCoverage["s2"]).toMatchObject({ status: "ok", pendingCount: 1 });
     expect(snap.roster).toEqual({
       s1: { subagents: 2, processes: 1 },
       s2: { subagents: 1, processes: 3 },
@@ -129,6 +141,11 @@ describe("fleetStore", () => {
         description: "Remove build dir",
         choices: ["once", "deny"],
         execution_generation: 4,
+        origin: "https://gateway-a.example",
+        source: "legacy",
+        verified: false,
+        stale: false,
+        lastCheckedAt: snap.lastRefreshAt,
       },
       {
         session_id: "s2",
@@ -136,34 +153,215 @@ describe("fleetStore", () => {
         kind: "clarify",
         question: "Which target?",
         choices: ["ios", "android"],
+        origin: "https://gateway-a.example",
+        source: "legacy",
+        verified: false,
+        stale: false,
+        lastCheckedAt: snap.lastRefreshAt,
       },
     ]);
     expect(listener).toHaveBeenCalled();
   });
 
-  it("caps session-scoped approval.pending queries to 12 sessions", async () => {
+  it("caps each refresh to 12 sessions with bounded concurrency and rotates beyond 12 across refreshes", async () => {
     m.sessions = Array.from({ length: 15 }, (_, idx) => ({
       id: `live-${idx + 1}`,
       is_live: true,
     }));
 
-    m.request.mockImplementation(async (method: string) => {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    m.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
       if (method === "subagent.roster")
-        return { sessions: [{ session_id: "roster-1", subagents: 1 }] };
+        return { sessions: [{ session_id: "live-1", subagents: 1 }] };
       if (method === "delegation.status") return { paused: false, active: [] };
-      if (method === "approval.pending") return { approvals: [] };
+      if (method === "approval.pending") {
+        inFlight++;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await Promise.resolve();
+        inFlight--;
+        if (params?.session_id === "live-14") {
+          return {
+            approvals: [{ request_id: "req-14", command: "echo 14", execution_generation: 2 }],
+          };
+        }
+        return { approvals: [] };
+      }
       throw new Error(`Unexpected method ${method}`);
     });
 
     await fleetStore.refresh(m.epoch);
 
-    const approvalCalls = m.request.mock.calls.filter(([method]) => method === "approval.pending");
-    expect(approvalCalls).toHaveLength(12);
-    expect(approvalCalls[0][1]).toEqual({ session_id: "live-1" });
-    expect(approvalCalls[11][1]).toEqual({ session_id: "live-12" });
+    const firstCalls = m.request.mock.calls.filter(([method]) => method === "approval.pending");
+    expect(firstCalls).toHaveLength(12);
+    expect(firstCalls[0][1]).toEqual({ session_id: "live-1" });
+    expect(firstCalls[11][1]).toEqual({ session_id: "live-12" });
+    expect(peakInFlight).toBeLessThanOrEqual(4);
+
+    const snap1 = fleetStore.getSnapshot();
+    expect(snap1.checkedCount).toBe(12);
+    expect(snap1.totalEligibleCount).toBe(15);
+    expect(snap1.partialCoverage).toBe(true);
+    expect(snap1.sessionCoverage["live-13"].status).toBe("unchecked");
+    expect(snap1.sessionCoverage["live-14"].status).toBe("unchecked");
+    expect(snap1.sessionCoverage["live-15"].status).toBe("unchecked");
+
+    // Second refresh rotates window to cover live-13..15 and wraps around
+    m.request.mockClear();
+    await fleetStore.refresh(m.epoch);
+    const secondCalls = m.request.mock.calls.filter(([method]) => method === "approval.pending");
+    expect(secondCalls).toHaveLength(12);
+    expect(
+      secondCalls.slice(0, 3).map(([, p]) => (p as { session_id: string }).session_id),
+    ).toEqual(["live-13", "live-14", "live-15"]);
+
+    const snap2 = fleetStore.getSnapshot();
+    expect(snap2.checkedCount).toBe(15);
+    expect(snap2.totalEligibleCount).toBe(15);
+    expect(snap2.partialCoverage).toBe(false);
+    expect(snap2.pendingApprovals.map((a) => a.session_id)).toEqual(["live-14"]);
   });
 
-  it("handles graceful partial RPC failure and silently ignores -32601 unsupported errors", async () => {
+  it("AUD-622 probe: preserves T stale pending items and error when S succeeds and T fails, then clears on retrySessions", async () => {
+    m.sessions = [
+      { id: "S", is_live: true },
+      { id: "T", is_live: true },
+    ];
+
+    // Initial refresh: T has a pending request, S is empty
+    m.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "subagent.roster") return { sessions: [] };
+      if (method === "delegation.status") return { paused: false, active: [] };
+      if (method === "approval.pending") {
+        if (params?.session_id === "T") {
+          return {
+            approvals: [{ request_id: "req-T", command: "deploy.sh", execution_generation: 9 }],
+          };
+        }
+        return { approvals: [] };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    await fleetStore.refresh(m.epoch);
+    expect(fleetStore.getSnapshot().pendingApprovals).toHaveLength(1);
+    const firstCheckedT = fleetStore.getSnapshot().sessionCoverage["T"].lastCheckedAt;
+    expect(firstCheckedT).toBeTypeOf("number");
+
+    // Second refresh: S returns empty, T fails -> T's item MUST remain marked stale, error preserved!
+    m.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "subagent.roster") return { sessions: [] };
+      if (method === "delegation.status") return { paused: false, active: [] };
+      if (method === "approval.pending") {
+        if (params?.session_id === "S") return { approvals: [] };
+        if (params?.session_id === "T") throw new Error("Session T read timed out");
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    await fleetStore.refresh(m.epoch);
+    const partialSnap = fleetStore.getSnapshot();
+    expect(partialSnap.partialCoverage).toBe(true);
+    expect(partialSnap.checkedCount).toBe(1);
+    expect(partialSnap.totalEligibleCount).toBe(2);
+    expect(partialSnap.failedSessionIds).toEqual(["T"]);
+    expect(partialSnap.error).toBe("Session T read timed out");
+    expect(partialSnap.sessionCoverage["S"]).toMatchObject({ status: "ok", pendingCount: 0 });
+    expect(partialSnap.sessionCoverage["T"]).toMatchObject({
+      status: "error",
+      error: "Session T read timed out",
+      lastCheckedAt: firstCheckedT,
+      pendingCount: 1,
+    });
+    expect(partialSnap.pendingApprovals).toHaveLength(1);
+    expect(partialSnap.pendingApprovals[0]).toMatchObject({
+      session_id: "T",
+      prompt_id: "req-T",
+      stale: true,
+      execution_generation: 9,
+    });
+
+    // Targeted retry for T confirms T is now empty -> stale item cleared, error cleared!
+    m.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "approval.pending" && params?.session_id === "T") {
+        return { approvals: [] };
+      }
+      throw new Error(`Unexpected call ${method}`);
+    });
+
+    await fleetStore.retrySessions(["T"], m.epoch);
+    const recoveredSnap = fleetStore.getSnapshot();
+    expect(recoveredSnap.partialCoverage).toBe(false);
+    expect(recoveredSnap.checkedCount).toBe(2);
+    expect(recoveredSnap.failedSessionIds).toEqual([]);
+    expect(recoveredSnap.error).toBeNull();
+    expect(recoveredSnap.pendingApprovals).toEqual([]);
+    expect(recoveredSnap.sessionCoverage["T"].status).toBe("ok");
+  });
+
+  it("handles offline refresh, partial retry retention, and removed sessions", async () => {
+    m.sessions = [
+      { id: "s1", is_live: true },
+      { id: "s2", is_live: true },
+    ];
+    m.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "subagent.roster") return { sessions: [] };
+      if (method === "delegation.status") return { paused: false, active: [] };
+      if (method === "approval.pending") {
+        if (params?.session_id === "s1") {
+          return { approvals: [{ request_id: "p1", command: "ls" }] };
+        }
+        return { approvals: [{ request_id: "p2", command: "pwd" }] };
+      }
+      return {};
+    });
+
+    await fleetStore.refresh(m.epoch);
+    expect(fleetStore.getSnapshot().pendingApprovals).toHaveLength(2);
+
+    // Gateway goes offline -> all calls reject; both items preserved as stale, error surfaced
+    m.request.mockRejectedValue(new Error("Gateway unreachable"));
+    await fleetStore.refresh(m.epoch);
+    const offlineSnap = fleetStore.getSnapshot();
+    expect(offlineSnap.error).toBe("Gateway unreachable");
+    expect(offlineSnap.partialCoverage).toBe(true);
+    expect(offlineSnap.failedSessionIds).toEqual(["s1", "s2"]);
+    expect(offlineSnap.pendingApprovals.every((a) => a.stale === true)).toBe(true);
+
+    // Retry only s1 succeeds while s2 remains failed -> error & partialCoverage remain for s2
+    m.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "approval.pending" && params?.session_id === "s1") {
+        return { approvals: [] };
+      }
+      throw new Error("Still unreachable");
+    });
+    await fleetStore.retrySessions(["s1"], m.epoch);
+    const midSnap = fleetStore.getSnapshot();
+    expect(midSnap.checkedCount).toBe(1);
+    expect(midSnap.failedSessionIds).toEqual(["s2"]);
+    expect(midSnap.partialCoverage).toBe(true);
+    expect(midSnap.error).toBe("Gateway unreachable");
+    expect(midSnap.pendingApprovals.map((a) => a.session_id)).toEqual(["s2"]);
+
+    // s2 is removed from sessions/roster -> coverage and stale item for s2 are pruned cleanly
+    m.sessions = [{ id: "s1", is_live: true }];
+    m.request.mockImplementation(async (method: string) => {
+      if (method === "subagent.roster") return { sessions: [] };
+      if (method === "delegation.status") return { paused: false, active: [] };
+      if (method === "approval.pending") return { approvals: [] };
+      return {};
+    });
+    await fleetStore.refresh(m.epoch);
+    const prunedSnap = fleetStore.getSnapshot();
+    expect(prunedSnap.totalEligibleCount).toBe(1);
+    expect(prunedSnap.checkedCount).toBe(1);
+    expect(prunedSnap.partialCoverage).toBe(false);
+    expect(prunedSnap.sessionCoverage["s2"]).toBeUndefined();
+    expect(prunedSnap.pendingApprovals).toEqual([]);
+    expect(prunedSnap.error).toBeNull();
+  });
+
+  it("capability-gates legacy approval.pending on -32601 unsupported errors without calling again in same epoch", async () => {
     const unsupported = Object.assign(new Error("Method not found"), { code: -32601 });
     m.sessions = [{ id: "s1", running: true }];
 
@@ -176,7 +374,7 @@ describe("fleetStore", () => {
           max_concurrent_children: 4,
         };
       }
-      if (method === "approval.pending") throw new Error("Temporary timeout");
+      if (method === "approval.pending") throw unsupported;
       throw unsupported;
     });
 
@@ -184,18 +382,22 @@ describe("fleetStore", () => {
     const snap = fleetStore.getSnapshot();
     expect(snap.refreshing).toBe(false);
     expect(snap.error).toBeNull();
+    expect(snap.approvalDiscoverySupported).toBe(false);
+    expect(snap.checkedCount).toBe(0);
+    expect(snap.totalEligibleCount).toBe(1);
+    expect(snap.partialCoverage).toBe(true);
+    expect(snap.sessionCoverage["s1"].status).toBe("unchecked");
     expect(snap.activeSubagents).toBe(2);
     expect(snap.maxConcurrent).toBe(4);
     expect(snap.roster).toEqual({});
 
-    // When all calls fail with non-unsupported errors, error is surfaced
-    m.request.mockRejectedValue(new Error("Gateway unreachable"));
+    // Second refresh in same epoch must NOT re-call approval.pending
+    m.request.mockClear();
     await fleetStore.refresh(m.epoch);
-    expect(fleetStore.getSnapshot().error).toBe("Gateway unreachable");
-    expect(fleetStore.getSnapshot().refreshing).toBe(false);
+    expect(m.request).not.toHaveBeenCalledWith("approval.pending", expect.anything());
   });
 
-  it("fences refresh responses by endpoint epoch across roster and approval.pending phases", async () => {
+  it("fences refresh and retrySessions responses by endpoint epoch", async () => {
     const gate = deferred<{ sessions: Array<{ session_id: string; subagents: number }> }>();
     const epoch = m.epoch;
 
@@ -237,6 +439,21 @@ describe("fleetStore", () => {
     approvalGate.resolve({ approvals: [{ request_id: "stale-req", command: "ls" }] });
     await pending2;
 
+    expect(fleetStore.getSnapshot().pendingApprovals).toEqual([]);
+
+    // Fence retrySessions by epoch
+    const retryGate = deferred<{ approvals: Array<{ request_id: string; command: string }> }>();
+    fleetStore.reset();
+    m.request.mockReset();
+    const epoch3 = m.epoch;
+    m.request.mockImplementation((method: string) => {
+      if (method === "approval.pending") return retryGate.promise;
+      return Promise.resolve({});
+    });
+    const retryPending = fleetStore.retrySessions(["s-live"], epoch3);
+    m.epoch++;
+    retryGate.resolve({ approvals: [{ request_id: "stale-retry", command: "id" }] });
+    await retryPending;
     expect(fleetStore.getSnapshot().pendingApprovals).toEqual([]);
   });
 
