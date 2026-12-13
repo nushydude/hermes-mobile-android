@@ -2,7 +2,11 @@
 import "./initialize.js";
 export * from "./client.js";
 export * from "./globals.js";
-export { JsonRpcGatewayError } from "./vendor/json-rpc-channel.js";
+export {
+  JsonRpcGatewayError,
+  isUndeliveredCorrectionRefusal,
+  jsonRpcErrorReason,
+} from "./vendor/json-rpc-channel.js";
 export type { GatewayEvent, GatewayEventName } from "./vendor/gateway-events.js";
 export type {
   CanonicalSnapshot,

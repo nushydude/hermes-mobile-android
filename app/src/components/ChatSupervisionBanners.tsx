@@ -4,6 +4,7 @@ import * as Clipboard from "expo-clipboard";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
 import type { ChatState } from "../types";
+import { summarizeReviewCue } from "./reviewSummaryCue";
 
 export type TodoItem = NonNullable<ChatState["todos"]>[number];
 export type RiskAlertItem = NonNullable<ChatState["riskAlerts"]>[number];
@@ -300,24 +301,78 @@ export function BtwReplyDrawer({
 
 export function ReviewSummaryCard({
   reviewSummaries,
+  onDismiss,
 }: {
   reviewSummaries?: ChatState["reviewSummaries"];
+  onDismiss?: (id?: string) => void;
 }) {
-  if (!reviewSummaries || reviewSummaries.length === 0) return null;
+  const [expanded, setExpanded] = useState(false);
+  const cue = summarizeReviewCue(reviewSummaries);
+  const hasCue = cue !== null;
+
+  useEffect(() => {
+    if (!hasCue) setExpanded(false);
+  }, [hasCue]);
+
+  if (!cue) return null;
 
   return (
-    <View style={styles.stack}>
-      {reviewSummaries.map((summary) => (
-        <View key={summary.id} style={styles.reviewCard}>
-          <View style={styles.reviewHeader}>
-            <Ionicons name="document-text-outline" size={15} color={colors.lavender} />
-            <Text style={styles.reviewTitle}>Turn review</Text>
-          </View>
-          <Text selectable style={styles.reviewBody}>
-            {summary.text}
+    <View style={styles.reviewCue}>
+      <View style={styles.reviewCueBar}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          accessibilityLabel={`${cue.label}. ${expanded ? "Hide" : "Show"} details`}
+          onPress={() => setExpanded((prev) => !prev)}
+          style={({ pressed }) => [styles.reviewCueToggle, pressed && styles.pressed]}
+        >
+          <Ionicons
+            name={cue.hasSkillUpdate ? "sparkles-outline" : "document-text-outline"}
+            size={14}
+            color={colors.muted}
+          />
+          <Text numberOfLines={1} style={styles.reviewCueText}>
+            {cue.label}
           </Text>
+          <Text style={styles.reviewCueChevron}>{expanded ? "▴" : "▾"}</Text>
+        </Pressable>
+        {onDismiss && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              cue.hasSkillUpdate ? "Dismiss skill update notice" : "Dismiss turn review notice"
+            }
+            onPress={() => {
+              setExpanded(false);
+              onDismiss();
+            }}
+            style={({ pressed }) => [styles.reviewCueDismiss, pressed && styles.pressed]}
+          >
+            <Ionicons name="close" size={16} color={colors.muted} />
+          </Pressable>
+        )}
+      </View>
+      {expanded && (
+        <View style={styles.reviewDetailsList}>
+          {cue.items.map((item) => (
+            <View key={item.id} style={styles.reviewDetailRow}>
+              <Text selectable style={styles.reviewDetailText}>
+                {item.text}
+              </Text>
+              {onDismiss && cue.items.length > 1 && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Dismiss ${item.text}`}
+                  onPress={() => onDismiss(item.id)}
+                  style={({ pressed }) => [styles.reviewDetailDismiss, pressed && styles.pressed]}
+                >
+                  <Ionicons name="close" size={14} color={colors.muted} />
+                </Pressable>
+              )}
+            </View>
+          ))}
         </View>
-      ))}
+      )}
     </View>
   );
 }
@@ -573,27 +628,69 @@ const styles = StyleSheet.create({
   btwCopiedText: {
     color: colors.accent,
   },
-  reviewCard: {
-    backgroundColor: colors.lavenderSurface,
-    borderColor: colors.lavender,
+  reviewCue: {
+    backgroundColor: colors.bg,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 18,
-    padding: 14,
-    gap: 6,
+    borderRadius: 12,
+    overflow: "hidden",
   },
-  reviewHeader: {
+  reviewCueBar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
   },
-  reviewTitle: {
-    color: colors.lavender,
+  reviewCueToggle: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingLeft: 12,
+    paddingRight: 6,
+    paddingVertical: 8,
+    minHeight: 38,
+  },
+  reviewCueText: {
+    flex: 1,
+    minWidth: 0,
+    color: colors.muted,
     fontSize: 12.5,
+    fontWeight: "500",
+  },
+  reviewCueChevron: {
+    color: colors.muted,
+    fontSize: 12,
     fontWeight: "700",
   },
-  reviewBody: {
-    color: colors.text,
-    fontSize: 14.5,
-    lineHeight: 21,
+  reviewCueDismiss: {
+    width: 38,
+    height: 38,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  reviewDetailsList: {
+    borderTopColor: colors.border,
+    borderTopWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 6,
+  },
+  reviewDetailRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+  },
+  reviewDetailText: {
+    flex: 1,
+    minWidth: 0,
+    color: colors.muted,
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  reviewDetailDismiss: {
+    width: 28,
+    height: 28,
+    alignItems: "center",
+    justifyContent: "center",
   },
 });

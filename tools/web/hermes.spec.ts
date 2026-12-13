@@ -624,3 +624,118 @@ test("renders dark-theme markdown blockquotes, inline code, links, and tables wi
   expect(userColors.blockquoteBg).toBe("rgb(179, 220, 208)");
   expect(userColors.textColor).toBe("rgb(26, 55, 41)");
 });
+
+test("supports hybrid action-first and type-first Steer UX without empty-params errors", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/?scenario=steer");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(input).toHaveValue("");
+  await expect(input).toHaveAttribute("placeholder", "Message Hermes…");
+
+  const enterSteer = page.getByRole("button", { name: "Enter steer mode" });
+  await expect(enterSteer).toBeVisible();
+  await enterSteer.click();
+
+  const cancelSteer = page.getByRole("button", { name: "Cancel steer mode" });
+  await expect(cancelSteer).toBeVisible();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveAttribute("placeholder", "Steer current turn…");
+
+  await input.fill("Keep the response concise");
+  const composerSteer = page.getByRole("button", { name: "Steer current turn" });
+  await expect(composerSteer).toBeVisible();
+  await composerSteer.click();
+
+  await expect(page.getByText("Steered: Keep the response concise")).toBeVisible();
+  await expect(input).toHaveValue("");
+  await expect(input).toHaveAttribute("placeholder", "Message Hermes…");
+  await expect(page.getByRole("button", { name: "Enter steer mode" })).toBeVisible();
+
+  await input.fill("Focus on accessibility");
+  const quickSteer = page.getByRole("button", { name: "Steer current turn" });
+  await expect(quickSteer).toBeVisible();
+  await quickSteer.click();
+
+  await expect(page.getByText("Steered: Focus on accessibility")).toBeVisible();
+  await expect(input).toHaveValue("");
+
+  await page.getByRole("button", { name: "Enter steer mode" }).click();
+  await input.fill("Keep this draft");
+  await page.getByRole("button", { name: "Cancel steer mode" }).click();
+  await expect(input).toHaveValue("Keep this draft");
+  await expect(input).toHaveAttribute("placeholder", "Message Hermes…");
+  await expect(page.getByRole("button", { name: "Queue message" })).toBeVisible();
+
+  await input.fill("");
+  await page.getByRole("button", { name: "Enter steer mode" }).click();
+  await input.fill("Turn finished draft");
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent("hermes-fixture-steer", { detail: "complete" })),
+  );
+  await expect(input).toHaveValue("Turn finished draft");
+  await expect(input).toHaveAttribute("placeholder", "Message Hermes…");
+  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+});
+
+test("condenses background skill updates into a subtle, dismissible cue", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/?scenario=review-cue");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+
+  // Collapsed subtle cue deduplicates skills and omits the old loud "Turn review" card.
+  await expect(page.getByText("Turn review")).toHaveCount(0);
+  const toggle = page.getByRole("button", { name: "3 skills updated. Show details" });
+  await expect(toggle).toBeVisible();
+  await expect(
+    page.getByText("Skill 'blocked-page-recovery' patched", { exact: false }),
+  ).toHaveCount(0);
+
+  // Verify dark quiet border/surface instead of lavender card and zero horizontal overflow at 320px.
+  const cueMetrics = await toggle.evaluate((el) => {
+    let card: HTMLElement | null = el.parentElement;
+    while (card && getComputedStyle(card).borderTopWidth === "0px") {
+      card = card.parentElement;
+    }
+    const rect = (card ?? el).getBoundingClientRect();
+    const bg = card ? getComputedStyle(card).backgroundColor : "";
+    return { bg, right: rect.right, width: document.documentElement.clientWidth };
+  });
+  expect(cueMetrics.bg).toBe("rgb(20, 27, 31)");
+  expect(cueMetrics.right).toBeLessThanOrEqual(cueMetrics.width);
+
+  // Expanding reveals details and allows dismissing an individual entry.
+  await toggle.click();
+  await expect(page.getByRole("button", { name: "3 skills updated. Hide details" })).toBeVisible();
+  const firstDetail = page.getByText(
+    "Skill 'personal-computer-upgrade-assessment' patched · Skill 'blocked-page-recovery' patched",
+  );
+  await expect(firstDetail).toBeVisible();
+
+  await page
+    .getByRole("button", {
+      name: "Dismiss Skill 'personal-computer-upgrade-assessment' patched · Skill 'blocked-page-recovery' patched",
+    })
+    .click();
+  await expect(firstDetail).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "2 skills updated. Hide details" })).toBeVisible();
+
+  // Dismissing the whole notice clears the cue completely.
+  await page.getByRole("button", { name: "Dismiss skill update notice" }).click();
+  await expect(page.getByRole("button", { name: /skills updated/ })).toHaveCount(0);
+
+  // A subsequent update starts collapsed again as a single-skill subtle cue.
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new CustomEvent("hermes-fixture-review-cue", {
+        detail: "💾 Self-improvement review: Skill 'debian-install' patched",
+      }),
+    ),
+  );
+  await expect(
+    page.getByRole("button", { name: "Skill updated: debian-install. Show details" }),
+  ).toBeVisible();
+});

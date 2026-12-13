@@ -162,6 +162,57 @@ if (scenario === "markdown") {
     },
   };
 }
+if (scenario === "steer") {
+  state = {
+    ...state,
+    drafts: { ...state.drafts, design: "" },
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        running: true,
+        snapshot: {
+          session_id: "design",
+          subscription_id: "sub-design",
+          replay_epoch: "epoch-1",
+          last_sequence: 1,
+          revision: 1,
+          execution_generation: 2,
+        },
+        messages: [
+          { role: "user", text: "Let's review the design.", row_id: 1 },
+          { role: "assistant", text: "Looking at the layout now...", row_id: 2 },
+        ],
+      },
+    },
+  };
+}
+if (scenario === "review-cue") {
+  state = {
+    ...state,
+    drafts: { ...state.drafts, design: "" },
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        messages: [
+          { role: "user", text: "Which desktop option should I pick?", row_id: 1 },
+          { role: "assistant", text: "Uncheck GNOME and select Xfce.", row_id: 2 },
+        ],
+        reviewSummaries: [
+          {
+            id: "rev-1",
+            text: "💾 Self-improvement review: Skill 'personal-computer-upgrade-assessment' patched · Skill 'blocked-page-recovery' patched",
+          },
+          {
+            id: "rev-2",
+            text: "💾 Self-improvement review: Skill 'personal-computer-upgrade-assessment' patched · Skill 'product-price-monitor' patched",
+          },
+        ],
+      },
+    },
+  };
+}
 const listeners = new Set<() => void>();
 const voiceListeners = new Set<(event: CompletionEvent) => void>();
 const typedAudioFixture = scenario === "typed-audio";
@@ -174,6 +225,37 @@ if (scenario === "destination-share" && typeof globalThis.addEventListener === "
     update({ activeSessionId: target });
   });
 }
+if (scenario === "steer" && typeof globalThis.addEventListener === "function") {
+  globalThis.addEventListener("hermes-fixture-steer", (event) => {
+    if ((event as CustomEvent<string>).detail === "complete") {
+      const chat = state.chats.design ?? emptyChat();
+      update({
+        chats: {
+          ...state.chats,
+          design: { ...chat, running: false },
+        },
+      });
+    }
+  });
+}
+if (scenario === "review-cue" && typeof globalThis.addEventListener === "function") {
+  globalThis.addEventListener("hermes-fixture-review-cue", (event) => {
+    const text = (event as CustomEvent<string>).detail;
+    const chat = state.chats.design ?? emptyChat();
+    update({
+      chats: {
+        ...state.chats,
+        design: {
+          ...chat,
+          reviewSummaries: [
+            ...(chat.reviewSummaries ?? []),
+            { id: `rev-${++nextSubmission}`, text },
+          ],
+        },
+      },
+    });
+  });
+}
 const draftVersions = new Map<string, number>();
 const update = (next: Partial<AppState>) => {
   state = { ...state, ...next };
@@ -182,6 +264,23 @@ const update = (next: Partial<AppState>) => {
 const unavailable = async () => {
   throw new Error("Unavailable in the browser preview");
 };
+function dismissWebChatEntry<K extends "btwReplies" | "riskAlerts" | "reviewSummaries">(
+  sessionId: string,
+  key: K,
+  id?: string,
+): void {
+  const chat = state.chats[sessionId];
+  const current = chat?.[key] as Array<{ id: string }> | undefined;
+  if (!current?.length) return;
+  const next = id === undefined ? [] : current.filter((entry) => entry.id !== id);
+  if (next.length === current.length) return;
+  update({
+    chats: {
+      ...state.chats,
+      [sessionId]: { ...chat, [key]: next as ChatState[K] },
+    },
+  });
+}
 export const appManager = {
   getState: () => state,
   subscribe: (listener: () => void) => {
@@ -327,28 +426,13 @@ export const appManager = {
     });
   },
   dismissBtw: (sessionId: string, id: string): void => {
-    const chat = state.chats[sessionId];
-    if (!chat?.btwReplies?.length) return;
-    const btwReplies = chat.btwReplies.filter((entry) => entry.id !== id);
-    if (btwReplies.length === chat.btwReplies.length) return;
-    update({
-      chats: {
-        ...state.chats,
-        [sessionId]: { ...chat, btwReplies },
-      },
-    });
+    dismissWebChatEntry(sessionId, "btwReplies", id);
   },
   dismissRiskAlert: (sessionId: string, id: string): void => {
-    const chat = state.chats[sessionId];
-    if (!chat?.riskAlerts?.length) return;
-    const riskAlerts = chat.riskAlerts.filter((entry) => entry.id !== id);
-    if (riskAlerts.length === chat.riskAlerts.length) return;
-    update({
-      chats: {
-        ...state.chats,
-        [sessionId]: { ...chat, riskAlerts },
-      },
-    });
+    dismissWebChatEntry(sessionId, "riskAlerts", id);
+  },
+  dismissReviewSummary: (sessionId: string, id?: string): void => {
+    dismissWebChatEntry(sessionId, "reviewSummaries", id);
   },
   stop: unavailable,
   setConversationMode: unavailable,
@@ -384,7 +468,25 @@ export const appManager = {
   replaceQueued: unavailable,
   retryOutbox: unavailable,
   retryQueuedEdit: unavailable,
-  steer: unavailable,
+  steer: async (sessionId: string, text: string) => {
+    if (scenario !== "steer") return unavailable();
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error("Enter a message before steering.");
+    const chat = state.chats[sessionId] ?? emptyChat();
+    update({
+      chats: {
+        ...state.chats,
+        [sessionId]: {
+          ...chat,
+          messages: [
+            ...chat.messages,
+            { role: "user", text: `Steered: ${trimmed}`, row_id: chat.messages.length + 1 },
+          ],
+        },
+      },
+    });
+    return { status: "queued" };
+  },
   steerQueued: unavailable,
 };
 export function useAppStore(): AppState;

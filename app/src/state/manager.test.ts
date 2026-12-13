@@ -73,78 +73,100 @@ vi.mock("expo-sqlite", () => ({
     },
   }),
 }));
-vi.mock("@hermes-mobile/protocol", () => ({
-  randomUUID: () => crypto.randomUUID(),
-  JsonRpcGatewayError: class extends Error {},
-  SessionUnavailableError: class extends Error {},
-  CanonicalClient: class {
-    opts: any;
-    connectionState = "offline";
-    runtime = {};
-    submissions: any[] = [];
-    constructor(opts: any) {
-      this.opts = opts;
-      mocks.clients.push(this);
+vi.mock("@hermes-mobile/protocol", () => {
+  class JsonRpcGatewayError extends Error {
+    readonly code?: number;
+    readonly data?: unknown;
+    constructor(message: string, options?: { code?: number; data?: unknown }) {
+      super(message);
+      this.name = "JsonRpcGatewayError";
+      this.code = options?.code;
+      this.data = options?.data;
     }
-    async connect() {
-      if (mocks.connectHook) await mocks.connectHook(this);
-      if (mocks.failConnect) throw Error("dial failed");
-      this.connectionState = "ready";
-      this.opts.onState?.("ready");
-    }
-    async openSession(session_id: string) {
-      if (mocks.openHook) await mocks.openHook();
-      return { session_id, execution_generation: 1 };
-    }
-    async refreshSession(session_id: string) {
-      return {
-        session_id,
-        execution_generation: 1,
-        prompts: [{ prompt_id: "p", choices: ["once", "deny"] }],
-      };
-    }
-    async mutate(_id: string, operation: string) {
-      if (operation === "rename") return mocks.renameHook?.();
-      throw new Error("Unexpected mutation");
-    }
-    async request(method: string, params: any) {
-      if (method === "approval.respond") mocks.wire.push({ method, params });
-      if (method === "session.list") {
-        mocks.listCalls.push(params);
-        if (mocks.listHook) return mocks.listHook(params);
-        return { sessions: params.scope === "stored" ? mocks.storedRows : [] };
+  }
+  const jsonRpcErrorReason = (error: unknown) =>
+    error instanceof JsonRpcGatewayError
+      ? (error.data as { reason?: unknown } | undefined)?.reason
+      : undefined;
+  const UNDELIVERED = new Set(["execution_not_ready", "stale_generation", "unsupported_control"]);
+  return {
+    randomUUID: () => crypto.randomUUID(),
+    JsonRpcGatewayError,
+    jsonRpcErrorReason,
+    isUndeliveredCorrectionRefusal: (error: unknown) => {
+      const reason = jsonRpcErrorReason(error);
+      return typeof reason === "string" && UNDELIVERED.has(reason);
+    },
+    SessionUnavailableError: class extends Error {},
+    CanonicalClient: class {
+      opts: any;
+      connectionState = "offline";
+      runtime = {};
+      submissions: any[] = [];
+      constructor(opts: any) {
+        this.opts = opts;
+        mocks.clients.push(this);
       }
-      if (method === "prompt.receipt") return mocks.receiptResult;
-      if (method === "session.transcript" && mocks.transcript) return mocks.transcript();
-      if (method === "prompt.replace_queued") {
-        mocks.wire.push({ method, params });
-        mocks.replacements.push(params);
-        if (mocks.rejectReplace) {
+      async connect() {
+        if (mocks.connectHook) await mocks.connectHook(this);
+        if (mocks.failConnect) throw Error("dial failed");
+        this.connectionState = "ready";
+        this.opts.onState?.("ready");
+      }
+      async openSession(session_id: string) {
+        if (mocks.openHook) await mocks.openHook();
+        return { session_id, execution_generation: 1 };
+      }
+      async refreshSession(session_id: string) {
+        return {
+          session_id,
+          execution_generation: 1,
+          prompts: [{ prompt_id: "p", choices: ["once", "deny"] }],
+        };
+      }
+      async mutate(_id: string, operation: string) {
+        if (operation === "rename") return mocks.renameHook?.();
+        throw new Error("Unexpected mutation");
+      }
+      async request(method: string, params: any) {
+        if (method === "approval.respond") mocks.wire.push({ method, params });
+        if (method === "session.list") {
+          mocks.listCalls.push(params);
+          if (mocks.listHook) return mocks.listHook(params);
+          return { sessions: params.scope === "stored" ? mocks.storedRows : [] };
+        }
+        if (method === "prompt.receipt") return mocks.receiptResult;
+        if (method === "session.transcript" && mocks.transcript) return mocks.transcript();
+        if (method === "prompt.replace_queued") {
+          mocks.wire.push({ method, params });
+          mocks.replacements.push(params);
+          if (mocks.rejectReplace) {
+            const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+            throw new JsonRpcGatewayError("rejected", { code: 4001 });
+          }
+          if (mocks.failReplace) throw Error("lost response");
+        }
+        return {};
+      }
+      async submit(item: any) {
+        mocks.wire.push({ method: "prompt.submit", params: item });
+        this.submissions.push(item);
+        await this.opts.persistSubmission(item);
+        if (mocks.rejectSubmissionSession === item.session_id) {
           const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
           throw new JsonRpcGatewayError("rejected", { code: 4001 });
         }
-        if (mocks.failReplace) throw Error("lost response");
+        await this.opts.acknowledgeSubmission(item, mocks.ackReceipt);
       }
-      return {};
-    }
-    async submit(item: any) {
-      mocks.wire.push({ method: "prompt.submit", params: item });
-      this.submissions.push(item);
-      await this.opts.persistSubmission(item);
-      if (mocks.rejectSubmissionSession === item.session_id) {
-        const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
-        throw new JsonRpcGatewayError("rejected", { code: 4001 });
+      async detachSession() {}
+      close() {}
+      reconnectNow = vi.fn(async () => {});
+      getSession() {
+        return { execution_generation: 1 };
       }
-      await this.opts.acknowledgeSubmission(item, mocks.ackReceipt);
-    }
-    async detachSession() {}
-    close() {}
-    reconnectNow = vi.fn(async () => {});
-    getSession() {
-      return { execution_generation: 1 };
-    }
-  },
-}));
+    },
+  };
+});
 vi.mock("../notifications", () => ({
   notifyEvent: vi.fn(async () => {}),
   reconcileSnapshot: vi.fn(async () => {}),
@@ -3120,6 +3142,69 @@ describe("steer delivery", () => {
     await expect(pending).rejects.toThrow();
     expect(mocks.wire.filter((x) => x.method === "prompt.submit")).toHaveLength(0);
   });
+  it("rejects blank or whitespace-only text before calling session.steer", async () => {
+    const { manager, client } = await setup();
+    const request = vi.spyOn(client, "request");
+    await expect(manager.steer("s", "   \n ")).rejects.toThrow("Enter a message before steering.");
+    expect(request).not.toHaveBeenCalled();
+    manager.dispose();
+  });
+  it("rejects when execution_generation is missing or non-integer without calling session.steer", async () => {
+    const { manager, client } = await setup();
+    const request = vi.spyOn(client, "request");
+    client.getSession = () => undefined;
+    await expect(manager.steer("s", "steer text")).rejects.toThrow("Session is still syncing");
+    expect(request).not.toHaveBeenCalled();
+    manager.dispose();
+  });
+  it.each(["stale_generation", "execution_not_ready", "unsupported_control"])(
+    "falls back to prompt.submit once on undelivered correction refusal %s",
+    async (reason) => {
+      const { manager, client } = await setup();
+      const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+      client.request = async () => {
+        throw new JsonRpcGatewayError(reason, { code: 4001, data: { reason } });
+      };
+      await expect(manager.steer("s", "  steer text  ")).resolves.toEqual({
+        status: "rejected",
+        delivered: false,
+      });
+      await flush();
+      const submits = mocks.wire.filter((x) => x.method === "prompt.submit");
+      expect(submits).toHaveLength(1);
+      expect(submits[0].params.text).toBe("steer text");
+      manager.dispose();
+    },
+  );
+  it("rethrows non-undelivered gateway refusals without calling prompt.submit", async () => {
+    const { manager, client } = await setup();
+    const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+    client.request = async () => {
+      throw new JsonRpcGatewayError("invalid_params", {
+        code: 4001,
+        data: { reason: "invalid_params" },
+      });
+    };
+    await expect(manager.steer("s", "steer text")).rejects.toThrow("invalid_params");
+    expect(mocks.wire.filter((x) => x.method === "prompt.submit")).toHaveLength(0);
+    manager.dispose();
+  });
+  it("rejects unavailable or localRecovery sessions before calling session.steer", async () => {
+    const { manager, client } = await setup();
+    const request = vi.spyOn(client, "request");
+    await manager.openSession("s");
+    client.opts.onSessionUnavailable("s", { reason: "not_found", code: 4004 });
+    await flush();
+    await expect(manager.steer("s", "steer text")).rejects.toThrow("This session is unavailable.");
+    expect(request).not.toHaveBeenCalled();
+    manager.setDraft("orphan", "Saved draft");
+    await manager.openLocalRecovery("orphan", manager.getEndpointEpoch());
+    await expect(manager.steer("orphan", "steer text")).rejects.toThrow(
+      "This session is unavailable.",
+    );
+    expect(request).not.toHaveBeenCalled();
+    manager.dispose();
+  });
 });
 
 describe("shared drafts and draft image recovery", () => {
@@ -4213,5 +4298,47 @@ it("preserves draft on background create failure and supports in-place retry", a
   expect(realId).toBe("retried-id");
   expect(manager.getState().activeSessionId).toBe("retried-id");
   expect(manager.getState().drafts["retried-id"]).toBe("keep my draft");
+  manager.dispose();
+});
+
+it("dismisses review summaries individually or all at once and schedules persistence", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  client.opts.onEvent({
+    session_id: "s1",
+    sequence: 1,
+    type: "review.summary",
+    payload: { text: "Self-improvement review: Skill 'alpha' patched" },
+  });
+  client.opts.onEvent({
+    session_id: "s1",
+    sequence: 2,
+    type: "review.summary",
+    payload: { text: "Self-improvement review: Skill 'beta' patched" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  expect(manager.getState().chats.s1?.reviewSummaries).toEqual([
+    { id: "1", text: "Self-improvement review: Skill 'alpha' patched" },
+    { id: "2", text: "Self-improvement review: Skill 'beta' patched" },
+  ]);
+
+  // Dismissing an unknown id is a no-op.
+  manager.dismissReviewSummary("s1", "missing");
+  expect(manager.getState().chats.s1?.reviewSummaries).toHaveLength(2);
+
+  // Dismissing a single id removes only that summary.
+  manager.dismissReviewSummary("s1", "1");
+  expect(manager.getState().chats.s1?.reviewSummaries).toEqual([
+    { id: "2", text: "Self-improvement review: Skill 'beta' patched" },
+  ]);
+
+  // Dismissing without an id clears all summaries for the session.
+  manager.dismissReviewSummary("s1");
+  expect(manager.getState().chats.s1?.reviewSummaries).toEqual([]);
   manager.dispose();
 });

@@ -7,6 +7,7 @@ import {
   CanonicalClient,
   JsonRpcGatewayError,
   SessionUnavailableError,
+  isUndeliveredCorrectionRefusal,
   randomUUID,
   type GatewayEvent,
   type PendingSubmission,
@@ -2649,16 +2650,38 @@ export class AppManager {
       execution_generation: this.generation(sessionId),
     });
   steer = async (sessionId: string, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error("Enter a message before steering.");
+    if (
+      this.state.chats[sessionId]?.sessionUnavailable ||
+      this.state.chats[sessionId]?.localRecovery
+    ) {
+      throw new Error("This session is unavailable.");
+    }
     const epoch = this.endpointEpoch;
-    const result = await this.request<Record<string, unknown> | null>("session.steer", {
-      session_id: sessionId,
-      execution_generation: this.generation(sessionId),
-      text,
-    });
+    const generation = this.generation(sessionId);
+    if (typeof generation !== "number" || !Number.isInteger(generation)) {
+      throw new Error("Session is still syncing. Wait a moment and try steering again.");
+    }
+    let result: Record<string, unknown> | null;
+    try {
+      result = await this.request<Record<string, unknown> | null>("session.steer", {
+        session_id: sessionId,
+        execution_generation: generation,
+        text: trimmed,
+      });
+    } catch (error) {
+      this.assertEndpointEpoch(epoch);
+      if (isUndeliveredCorrectionRefusal(error)) {
+        await this.send(sessionId, trimmed);
+        return { status: "rejected", delivered: false };
+      }
+      throw error;
+    }
     this.assertEndpointEpoch(epoch);
     if (result?.status === "queued" || result?.status === "redirected") return result;
     if (result?.status === "rejected" && result.delivered === false) {
-      await this.send(sessionId, text);
+      await this.send(sessionId, trimmed);
       return result;
     }
     throw new Error("Steer delivery is uncertain. Your draft was kept.");
@@ -2935,31 +2958,32 @@ export class AppManager {
     this.assertEndpointEpoch(epoch);
     return result;
   };
-  dismissBtw = (sessionId: string, id: string): void => {
+  private dismissChatEntry<K extends "btwReplies" | "riskAlerts" | "reviewSummaries">(
+    sessionId: string,
+    key: K,
+    id?: string,
+  ): void {
     const chat = this.state.chats[sessionId];
-    if (!chat?.btwReplies?.length) return;
-    const btwReplies = chat.btwReplies.filter((entry) => entry.id !== id);
-    if (btwReplies.length === chat.btwReplies.length) return;
+    const current = chat?.[key] as Array<{ id: string }> | undefined;
+    if (!current?.length) return;
+    const next = id === undefined ? [] : current.filter((entry) => entry.id !== id);
+    if (next.length === current.length) return;
     this.update({
       chats: {
         ...this.state.chats,
-        [sessionId]: { ...chat, btwReplies },
+        [sessionId]: { ...chat, [key]: next as ChatState[K] },
       },
     });
     this.scheduleCache();
+  }
+  dismissBtw = (sessionId: string, id: string): void => {
+    this.dismissChatEntry(sessionId, "btwReplies", id);
   };
   dismissRiskAlert = (sessionId: string, id: string): void => {
-    const chat = this.state.chats[sessionId];
-    if (!chat?.riskAlerts?.length) return;
-    const riskAlerts = chat.riskAlerts.filter((entry) => entry.id !== id);
-    if (riskAlerts.length === chat.riskAlerts.length) return;
-    this.update({
-      chats: {
-        ...this.state.chats,
-        [sessionId]: { ...chat, riskAlerts },
-      },
-    });
-    this.scheduleCache();
+    this.dismissChatEntry(sessionId, "riskAlerts", id);
+  };
+  dismissReviewSummary = (sessionId: string, id?: string): void => {
+    this.dismissChatEntry(sessionId, "reviewSummaries", id);
   };
   loadEarlier = async (sessionId: string) => {
     const chat = this.state.chats[sessionId];

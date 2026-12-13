@@ -9,6 +9,7 @@ import {
 import { Sheet } from "../components/Sheet";
 import { MessageInput } from "../components/MessageInput";
 import { composerActions } from "../components/composerActions";
+import { formatSteerError, getSteerUiState } from "../components/steerControls";
 import { MessageActionSheet, type MessageActionTarget } from "../components/MessageActionSheet";
 import {
   appendQuote,
@@ -110,7 +111,7 @@ type TimelineItem = { key: string; kind: string; value: unknown };
 const timelineKey = (item: TimelineItem) => item.key;
 const timelineStyle = { padding: 18, paddingBottom: 24, flexGrow: 1 };
 const timelineHeaderStyle = { paddingBottom: 14 };
-const timelineFooterStyle = { paddingTop: 14 };
+const timelineFooterStyle = { paddingTop: 10 };
 function TimelineSeparator() {
   // Keep spacing inside each cell so virtual spacers don't add gaps on prepend.
   return <View style={{ height: 14 }} />;
@@ -786,6 +787,8 @@ export function ChatScreen() {
   const [uploading, setUploading] = useState(false),
     [submitting, setSubmitting] = useState(false),
     [btwBusy, setBtwBusy] = useState(false),
+    [steerMode, setSteerMode] = useState(false),
+    [steerBusy, setSteerBusy] = useState(false),
     [bottom, setBottom] = useState(true),
     [settings, setSettings] = useState(false),
     [changesOpen, setChangesOpen] = useState(false),
@@ -1074,6 +1077,8 @@ export function ChatScreen() {
   const newVoiceFlights = useRef(new VoiceCreateFlights());
   const submitFlight = useRef<object | null>(null);
   const btwFlight = useRef<object | null>(null);
+  const steerFlight = useRef<object | null>(null);
+  const messageInput = useRef<ComponentRef<typeof TextInput> | null>(null);
   const modeConfirmation = useRef(new ModeConfirmationOwner());
   const reasoningBusy = useRef(false);
   const settingsScope = useRef(0);
@@ -1098,6 +1103,9 @@ export function ChatScreen() {
     setSubmitting(false);
     btwFlight.current = null;
     setBtwBusy(false);
+    steerFlight.current = null;
+    setSteerBusy(false);
+    setSteerMode(false);
     modeConfirmation.current.reset();
     reasoningBusy.current = false;
     setModelBusy(false);
@@ -1660,14 +1668,84 @@ export function ChatScreen() {
   }, [id, showLoadEarlier, chat?.partialUnavailable, endpointEpoch, follow]);
   const timelineFooter = useMemo(() => {
     if (!chat?.reviewSummaries?.length) return undefined;
-    return <ReviewSummaryCard reviewSummaries={chat.reviewSummaries} />;
-  }, [chat?.reviewSummaries]);
+    return (
+      <ReviewSummaryCard
+        reviewSummaries={chat.reviewSummaries}
+        onDismiss={(reviewId) => appManager.dismissReviewSummary(id, reviewId)}
+      />
+    );
+  }, [id, chat?.reviewSummaries]);
+  useEffect(() => {
+    if (
+      steerMode &&
+      (!chat?.running || attachments.length > 0 || chat?.sessionUnavailable || chat?.localRecovery)
+    ) {
+      setSteerMode(false);
+    }
+  }, [steerMode, chat?.running, attachments.length, chat?.sessionUnavailable, chat?.localRecovery]);
+  const steerUi = getSteerUiState({
+    running: !!chat?.running,
+    draft,
+    attachmentCount: attachments.length,
+    steerMode,
+    steerBusy,
+    uploading,
+    submitting,
+    sessionUnavailable: !!chat?.sessionUnavailable,
+    localRecovery: !!chat?.localRecovery,
+  });
   const canSendBtw =
     !!chat?.running &&
     !!draft.trim() &&
     !attachments.length &&
+    !steerUi.modeActive &&
     !chat.sessionUnavailable &&
     !chat.localRecovery;
+  function startSteer() {
+    const trimmed = draft.trim();
+    if (
+      steerFlight.current ||
+      uploading ||
+      submitting ||
+      !chat?.running ||
+      attachments.length > 0 ||
+      chat.sessionUnavailable ||
+      chat.localRecovery ||
+      !trimmed
+    )
+      return;
+    const capturedDraft = draft;
+    const flight = {};
+    steerFlight.current = flight;
+    setSteerBusy(true);
+    void appManager
+      .steer(id, trimmed)
+      .then(() => {
+        if (!isCurrentChat()) return;
+        assertEndpoint();
+        appManager.replaceDraftIfUnchanged(id, capturedDraft, "");
+        setSteerMode(false);
+      })
+      .catch((e) => {
+        if (isCurrentChat()) Alert.alert("Could not steer", formatSteerError(e));
+      })
+      .finally(() => {
+        if (steerFlight.current === flight) {
+          steerFlight.current = null;
+          setSteerBusy(false);
+        }
+      });
+  }
+  function handleSteerPress() {
+    if (steerUi.pressAction === "enter_mode") {
+      setSteerMode(true);
+      messageInput.current?.focus();
+    } else if (steerUi.pressAction === "exit_mode") {
+      setSteerMode(false);
+    } else if (steerUi.pressAction === "send_steer") {
+      startSteer();
+    }
+  }
   function startBtw() {
     const trimmed = draft.trim();
     if (btwFlight.current || uploading || !canSendBtw || !trimmed) return;
@@ -2328,7 +2406,7 @@ export function ChatScreen() {
           btwReplies={chat?.btwReplies}
           onDismiss={(replyId) => appManager.dismissBtw(id, replyId)}
         />
-        {(status || chat?.running || btwBusy) && (
+        {(status || chat?.running || btwBusy || steerBusy) && (
           <View
             accessibilityLiveRegion="polite"
             style={{
@@ -2410,22 +2488,47 @@ export function ChatScreen() {
                 </Text>
               </Pressable>
             )}
-            {chat?.running && (
+            {steerUi.visible && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Steer current turn"
-                onPress={() =>
-                  void appManager
-                    .steer(id, draft)
-                    .then(() => {
-                      assertEndpoint();
-                      appManager.replaceDraftIfUnchanged(id, draft, "");
-                    })
-                    .catch((e) => Alert.alert("Could not steer", String(e)))
-                }
-                style={{ minHeight: 48, justifyContent: "center", paddingHorizontal: 10 }}
+                accessibilityLabel={steerUi.accessibilityLabel}
+                accessibilityState={{
+                  selected: steerUi.modeActive,
+                  busy: steerBusy,
+                  disabled: steerUi.disabled,
+                }}
+                disabled={steerUi.disabled}
+                onPress={handleSteerPress}
+                style={{
+                  minHeight: 48,
+                  justifyContent: "center",
+                  opacity: steerUi.disabled ? 0.55 : 1,
+                }}
               >
-                <Text style={{ color: colors.accent }}>↗ Steer</Text>
+                <View
+                  style={
+                    steerUi.modeActive || steerBusy
+                      ? {
+                          paddingHorizontal: 12,
+                          paddingVertical: 8,
+                          borderRadius: 16,
+                          backgroundColor: colors.accentSurface,
+                          borderColor: colors.accent,
+                          borderWidth: 1,
+                        }
+                      : { paddingHorizontal: 10 }
+                  }
+                >
+                  <Text
+                    style={{
+                      color: colors.accent,
+                      fontSize: steerUi.modeActive || steerBusy ? 13 : undefined,
+                      fontWeight: steerUi.modeActive || steerBusy ? "700" : undefined,
+                    }}
+                  >
+                    {steerUi.label}
+                  </Text>
+                </View>
               </Pressable>
             )}
           </View>
@@ -2570,7 +2673,7 @@ export function ChatScreen() {
                       onPress={() =>
                         void appManager
                           .steerQueued(id, admission)
-                          .catch((e) => Alert.alert("Could not steer", String(e)))
+                          .catch((e) => Alert.alert("Could not steer", formatSteerError(e)))
                       }
                     >
                       <Text style={{ color: colors.accent }}>Steer</Text>
@@ -2636,6 +2739,8 @@ export function ChatScreen() {
               alignItems: "flex-end",
               backgroundColor: colors.surface,
               borderRadius: 28,
+              borderWidth: 1,
+              borderColor: steerUi.modeActive ? colors.accent : "transparent",
               minHeight: 58,
               paddingHorizontal: 4,
               paddingVertical: 5,
@@ -2677,7 +2782,9 @@ export function ChatScreen() {
             </Pressable>
             <MessageInput
               key={`${endpointEpoch}:${id}`}
+              inputRef={messageInput}
               value={draft}
+              placeholder={steerUi.placeholder}
               onChangeText={(t) => appManager.setDraft(id, t)}
             />
             {composerActions(draft, attachments.length).showVoice && (
@@ -2700,14 +2807,15 @@ export function ChatScreen() {
             {composerActions(draft, attachments.length).showSend && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={chat?.running ? "Queue message" : "Send message"}
+                accessibilityLabel={steerUi.composerSubmitLabel}
                 disabled={
                   uploading ||
                   submitting ||
+                  steerBusy ||
                   !!(chat?.sessionUnavailable || chat?.localRecovery) ||
                   (!draft.trim() && !attachments.length)
                 }
-                onPress={startSubmit}
+                onPress={steerUi.composerSubmitAction === "steer" ? startSteer : startSubmit}
                 style={{
                   width: 48,
                   height: 48,
@@ -2718,6 +2826,7 @@ export function ChatScreen() {
                   opacity:
                     uploading ||
                     submitting ||
+                    steerBusy ||
                     chat?.sessionUnavailable ||
                     chat?.localRecovery ||
                     (!draft.trim() && !attachments.length)
@@ -2725,7 +2834,11 @@ export function ChatScreen() {
                       : 1,
                 }}
               >
-                <Ionicons name="send" size={21} color={colors.ink} />
+                <Ionicons
+                  name={steerUi.composerSubmitAction === "steer" ? "return-up-forward" : "send"}
+                  size={21}
+                  color={colors.ink}
+                />
               </Pressable>
             )}
           </View>

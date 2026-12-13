@@ -5,6 +5,12 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+## 0.4.2 (28) - 13 December 2026 local preview
+
+- **Hybrid Steer UX & delivery resilience**: Add explicit **Steer** mode (`↗ Steer` / `Steering ×`) in the composer alongside 1-tap mid-flight steering (`steerControls`, `MessageInput`, `ChatScreen`), guard empty text and unsynced generations in `AppManager.steer`, fall back to normal queued send on `isUndeliveredCorrectionRefusal`, and translate gateway steer errors into readable messages (`formatSteerError`).
+- **Subtle, dismissible skill-update cue**: Replace stacked lavender **Turn review** cards (`review.summary`) with a compact single-line muted cue (`reviewSummaryCue`, `ReviewSummaryCard`) that deduplicates updated skills, expands on tap for details, and supports 1-tap full or per-item dismissal (`AppManager.dismissReviewSummary`).
+- **Build cache cleanup script**: Add `tools/cleanup-generated.ps1` to preview or reclaim regenerable Android/Gradle/Expo build caches and superseded APKs while preserving `.toolchain/`, `node_modules/`, and the newest release APK.
+
 ## 0.4.1 (27) - 10 December 2026 local preview
 
 - **Embedded tailnet-only ntfy listener (single app)**: Embed a private `*.ts.net` ntfy WebSocket subscriber (`ntfyCore`, `ntfyClient`, `NtfyAlertsCard`) directly in Hermes Mobile under **Settings → Connection → PC alerts (ntfy)** so PC hook alerts arrive without installing the separate `ntfy` Android app. Includes QR scan and `secureTextEntry` manual URL entry, `expo-secure-store` persistence, host-only status display, **Background monitor** coupling guidance (`Always`), `seen`/foreground/15s live-gateway cross-path deduplication, and `message_clear` notification dismissal.
