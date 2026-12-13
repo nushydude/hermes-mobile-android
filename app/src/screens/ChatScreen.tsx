@@ -39,6 +39,7 @@ import {
   FlatList,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -93,6 +94,12 @@ import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { chatStatus, formatUsage, localMessageStatusLabel } from "../components/status";
 import { markdownStylesAssistant, markdownStylesUser } from "../components/markdownStyles";
+import {
+  SAFE_MARKDOWN_IMAGE_HANDLERS,
+  createMarkdownImageRule,
+  type MarkdownImagePlaceholderDescription,
+  type MarkdownImagePolicyDecision,
+} from "../components/markdownImagePolicy";
 import { splitStreamingMarkdown } from "../components/streamingMarkdown";
 import { DiffView } from "../components/DiffView";
 import { ChangesSheet } from "../components/ChangesSheet";
@@ -186,7 +193,137 @@ function SentImage({ uri }: { uri: string | null }) {
   );
 }
 
-function buildMarkdownRules(light: boolean, searchQuery: string) {
+const SAFE_MARKDOWN_IMAGE_PROPS: Record<string, unknown> = {
+  allowedImageHandlers: [...SAFE_MARKDOWN_IMAGE_HANDLERS],
+  defaultImageHandler: "",
+};
+
+const MarkdownInlineImage = memo(function MarkdownInlineImage({
+  uri,
+  alt,
+  light,
+}: {
+  uri: string;
+  alt: string;
+  light: boolean;
+}) {
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+  if (failedUri === uri) {
+    return (
+      <Text style={light ? { color: colors.ink, fontSize: 13 } : ui.muted}>Image unavailable</Text>
+    );
+  }
+  return (
+    <Image
+      source={{ uri }}
+      accessibilityLabel={alt || "Image"}
+      resizeMode="contain"
+      style={{ width: "100%", height: 220, borderRadius: 10, marginVertical: 4 }}
+      onError={() => setFailedUri(uri)}
+    />
+  );
+});
+
+function MarkdownImagePlaceholderCard({
+  decision,
+  description,
+  light,
+  onRevealImage,
+}: {
+  decision: MarkdownImagePolicyDecision;
+  description: MarkdownImagePlaceholderDescription;
+  light: boolean;
+  onRevealImage?: (url: string) => void;
+}) {
+  const cardBg = light ? "#B8D7C2" : colors.raised;
+  const cardBorder = light ? "#7FA99A" : colors.border;
+  const titleColor = light ? colors.ink : colors.text;
+  const subColor = light ? colors.ink : colors.muted;
+  const actionColor = light ? "#245743" : colors.accent;
+
+  return (
+    <View
+      accessible={false}
+      accessibilityLabel={description.accessibilityLabel}
+      style={{
+        backgroundColor: cardBg,
+        borderColor: cardBorder,
+        borderWidth: 1,
+        borderRadius: 12,
+        padding: 10,
+        marginVertical: 6,
+        gap: 6,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <Ionicons name="image-outline" size={16} color={subColor} />
+        <Text style={{ color: titleColor, fontSize: 13, fontWeight: "600", flexShrink: 1 }}>
+          {description.title}
+        </Text>
+      </View>
+      {!!description.altText && (
+        <Text numberOfLines={2} style={{ color: subColor, fontSize: 12 }}>
+          Alt: {description.altText}
+        </Text>
+      )}
+      {(description.canLoadImage || description.canOpenLink) && (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {description.canLoadImage && decision.loadableUrl && onRevealImage && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={description.loadAccessibilityLabel}
+              onPress={() => onRevealImage(decision.loadableUrl!)}
+              style={{
+                minHeight: 40,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: cardBorder,
+                backgroundColor: light ? "#C5E9DF" : colors.surface,
+                justifyContent: "center",
+              }}
+            >
+              <Text style={{ color: actionColor, fontSize: 12, fontWeight: "700" }}>
+                Load image
+              </Text>
+            </Pressable>
+          )}
+          {description.canOpenLink && decision.openableUrl && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={description.openAccessibilityLabel}
+              onPress={() =>
+                void Linking.openURL(decision.openableUrl!).catch((e) =>
+                  Alert.alert("Could not open link", String(e)),
+                )
+              }
+              style={{
+                minHeight: 40,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: cardBorder,
+                backgroundColor: light ? "#C5E9DF" : colors.surface,
+                justifyContent: "center",
+              }}
+            >
+              <Text style={{ color: actionColor, fontSize: 12, fontWeight: "700" }}>Open link</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function buildMarkdownRules(
+  light: boolean,
+  searchQuery: string,
+  revealedImageUrls?: ReadonlySet<string>,
+  onRevealImage?: (url: string) => void,
+) {
   return {
     ...(searchQuery
       ? {
@@ -212,42 +349,77 @@ function buildMarkdownRules(light: boolean, searchQuery: string) {
           ),
         }
       : {}),
+    image: createMarkdownImageRule({
+      revealedUrls: revealedImageUrls,
+      renderImage: ({ key, uri, alt }) => (
+        <MarkdownInlineImage key={key} uri={uri} alt={alt} light={light} />
+      ),
+      renderPlaceholder: ({ key, decision, description }) => (
+        <MarkdownImagePlaceholderCard
+          key={key}
+          decision={decision}
+          description={description}
+          light={light}
+          onRevealImage={onRevealImage}
+        />
+      ),
+    }),
     fence: (node: any) => <Code key={node.key} value={node.content} light={light} />,
     code_block: (node: any) => <Code key={node.key} value={node.content} light={light} />,
   };
 }
 const ASSISTANT_MARKDOWN_RULES = buildMarkdownRules(false, "");
-const USER_MARKDOWN_RULES = buildMarkdownRules(true, "");
 
 const MarkdownBlock = memo(function MarkdownBlock({
   content,
   searchQuery,
+  revealedImageUrls,
+  onRevealImage,
 }: {
   content: string;
   searchQuery: string;
+  revealedImageUrls?: ReadonlySet<string>;
+  onRevealImage?: (url: string) => void;
 }) {
   const rules = useMemo(
-    () => (searchQuery ? buildMarkdownRules(false, searchQuery) : ASSISTANT_MARKDOWN_RULES),
-    [searchQuery],
+    () =>
+      searchQuery || onRevealImage || revealedImageUrls?.size
+        ? buildMarkdownRules(false, searchQuery, revealedImageUrls, onRevealImage)
+        : ASSISTANT_MARKDOWN_RULES,
+    [searchQuery, revealedImageUrls, onRevealImage],
   );
   return (
-    <Markdown rules={rules} style={markdownStylesAssistant}>
+    <Markdown rules={rules} style={markdownStylesAssistant} {...SAFE_MARKDOWN_IMAGE_PROPS}>
       {content}
     </Markdown>
   );
 });
 
 const StreamingMessage = memo(function StreamingMessage({
+  sessionId,
   text: liveText,
   onActions,
   searchQuery,
   focused,
 }: {
+  sessionId: string;
   text: string;
   onActions: (target: MessageActionTarget) => void;
   searchQuery: string;
   focused: boolean;
 }) {
+  const [revealedImageUrls, setRevealedImageUrls] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    setRevealedImageUrls(new Set());
+  }, [sessionId]);
+  const onRevealImage = useCallback((url: string) => {
+    setRevealedImageUrls((prev) => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  }, []);
   const { settled, tail } = useMemo(() => splitStreamingMarkdown(liveText), [liveText]);
   if (!liveText) return null;
   return (
@@ -275,9 +447,22 @@ const StreamingMessage = memo(function StreamingMessage({
           <Text style={{ color: colors.accent, fontWeight: "700", fontSize: 12 }}>Hermes</Text>
         </View>
         {settled.map((block, index) => (
-          <MarkdownBlock key={index} content={block} searchQuery={searchQuery} />
+          <MarkdownBlock
+            key={index}
+            content={block}
+            searchQuery={searchQuery}
+            revealedImageUrls={revealedImageUrls}
+            onRevealImage={onRevealImage}
+          />
         ))}
-        {!!tail && <MarkdownBlock content={tail} searchQuery={searchQuery} />}
+        {!!tail && (
+          <MarkdownBlock
+            content={tail}
+            searchQuery={searchQuery}
+            revealedImageUrls={revealedImageUrls}
+            onRevealImage={onRevealImage}
+          />
+        )}
         <View
           style={{
             flexDirection: "row",
@@ -318,18 +503,25 @@ const Message = memo(function Message({
   focused: boolean;
 }) {
   const [showReasoning, setShowReasoning] = useState(false);
+  const [revealedImageUrls, setRevealedImageUrls] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    setRevealedImageUrls(new Set());
+  }, [sessionId]);
+  const onRevealImage = useCallback((url: string) => {
+    setRevealedImageUrls((prev) => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  }, []);
   const m = obj(value),
     extracted = historyImages(m, showActivity),
     content = extracted.text,
     user = m.role === "user";
   const markdownRules = useMemo(
-    () =>
-      searchQuery
-        ? buildMarkdownRules(user, searchQuery)
-        : user
-          ? USER_MARKDOWN_RULES
-          : ASSISTANT_MARKDOWN_RULES,
-    [user, searchQuery],
+    () => buildMarkdownRules(user, searchQuery, revealedImageUrls, onRevealImage),
+    [user, searchQuery, revealedImageUrls, onRevealImage],
   );
   if (!content && !extracted.images.length && !m.reasoning) return null;
   return (
@@ -399,6 +591,7 @@ const Message = memo(function Message({
           <Markdown
             rules={markdownRules}
             style={user ? markdownStylesUser : markdownStylesAssistant}
+            {...SAFE_MARKDOWN_IMAGE_PROPS}
           >
             {content}
           </Markdown>
@@ -1337,19 +1530,23 @@ export function ChatScreen() {
     acceptedCount: (chat?.localMessages ?? []).filter((item) => item.status === "accepted").length,
   });
   function startSubmit() {
+    const captured = appManager.captureDraft(id);
     if (
       submitFlight.current ||
       uploading ||
+      appManager.isDraftVersionInFlight(id, captured.version) ||
       chat?.sessionUnavailable ||
       chat?.localRecovery ||
-      (!draft.trim() && !attachments.length)
+      (!captured.text.trim() && !attachments.length)
     )
       return;
     const flight = {};
     submitFlight.current = flight;
     setSubmitting(true);
-    void submit()
-      .catch((e) => Alert.alert("Could not send", String(e)))
+    void submit(captured)
+      .catch((e) => {
+        if (isCurrentChat()) Alert.alert("Could not send", String(e));
+      })
       .finally(() => {
         if (submitFlight.current === flight) {
           submitFlight.current = null;
@@ -1589,6 +1786,7 @@ export function ChatScreen() {
       }
       return item.key === "live" ? (
         <StreamingMessage
+          sessionId={id}
           text={String(obj(item.value).text ?? "")}
           onActions={onActions}
           searchQuery={findOpen ? findQuery : ""}
@@ -1631,32 +1829,44 @@ export function ChatScreen() {
     },
     [follow],
   );
-  const showLoadEarlier =
-    chat?.cursor != null &&
-    !chat.sessionUnavailable &&
-    !chat.localRecovery &&
+  const canLoadOlder =
+    Boolean(chat?.cursor || chat?.transcriptIncomplete || chat?.transcriptSyncError) &&
+    !chat?.sessionUnavailable &&
+    !chat?.localRecovery &&
     state.connection === "ready";
+  const historyStatusText = chat?.transcriptSyncError
+    ? chat.transcriptSyncError
+    : chat?.transcriptIncomplete
+      ? "Earlier history could not be confirmed automatically."
+      : null;
   const historyHeader = useMemo(() => {
-    if (!showLoadEarlier && !chat?.partialUnavailable) return undefined;
+    if (!canLoadOlder && !chat?.partialUnavailable && !historyStatusText) return undefined;
     return (
       <View testID="history-header" style={{ gap: 8 }}>
-        {showLoadEarlier && (
+        {canLoadOlder && (
           <Button
-            label="Load earlier"
+            label={chat?.transcriptSyncError ? "Retry" : "Load earlier"}
             secondary
             onPress={() => {
               try {
                 assertEndpoint();
                 follow.prependStart();
                 void appManager
-                  .loadEarlier(id)
-                  .catch((e) => Alert.alert("Could not load history", String(e)))
+                  .loadOlder(id)
+                  .catch((e: unknown) => {
+                    if (isCurrentChat()) Alert.alert("Could not load history", String(e));
+                  })
                   .finally(() => requestAnimationFrame(() => follow.prependEnd()));
               } catch (e) {
-                Alert.alert("Could not load history", String(e));
+                if (isCurrentChat()) Alert.alert("Could not load history", String(e));
               }
             }}
           />
+        )}
+        {!!historyStatusText && (
+          <Text style={chat?.transcriptSyncError ? { color: colors.warning } : ui.muted}>
+            {historyStatusText}
+          </Text>
         )}
         {chat?.partialUnavailable && (
           <Text style={{ color: colors.warning }}>
@@ -1665,7 +1875,16 @@ export function ChatScreen() {
         )}
       </View>
     );
-  }, [id, showLoadEarlier, chat?.partialUnavailable, endpointEpoch, follow]);
+  }, [
+    id,
+    canLoadOlder,
+    historyStatusText,
+    chat?.transcriptSyncError,
+    chat?.partialUnavailable,
+    endpointEpoch,
+    follow,
+    isCurrentChat,
+  ]);
   const timelineFooter = useMemo(() => {
     if (!chat?.reviewSummaries?.length) return undefined;
     return (
@@ -1683,6 +1902,9 @@ export function ChatScreen() {
       setSteerMode(false);
     }
   }, [steerMode, chat?.running, attachments.length, chat?.sessionUnavailable, chat?.localRecovery]);
+  const currentDraft = id ? appManager.captureDraft(id) : null;
+  const draftVersionInFlight =
+    !!id && currentDraft !== null && appManager.isDraftVersionInFlight(id, currentDraft.version);
   const steerUi = getSteerUiState({
     running: !!chat?.running,
     draft,
@@ -1690,7 +1912,7 @@ export function ChatScreen() {
     steerMode,
     steerBusy,
     uploading,
-    submitting,
+    submitting: submitting || draftVersionInFlight,
     sessionUnavailable: !!chat?.sessionUnavailable,
     localRecovery: !!chat?.localRecovery,
   });
@@ -1700,13 +1922,19 @@ export function ChatScreen() {
     !attachments.length &&
     !steerUi.modeActive &&
     !chat.sessionUnavailable &&
-    !chat.localRecovery;
+    !chat.localRecovery &&
+    !submitting &&
+    !steerBusy &&
+    !btwBusy &&
+    !draftVersionInFlight;
   function startSteer() {
-    const trimmed = draft.trim();
+    const captured = appManager.captureDraft(id);
+    const trimmed = captured.text.trim();
     if (
       steerFlight.current ||
       uploading ||
       submitting ||
+      appManager.isDraftVersionInFlight(id, captured.version) ||
       !chat?.running ||
       attachments.length > 0 ||
       chat.sessionUnavailable ||
@@ -1714,16 +1942,13 @@ export function ChatScreen() {
       !trimmed
     )
       return;
-    const capturedDraft = draft;
     const flight = {};
     steerFlight.current = flight;
     setSteerBusy(true);
     void appManager
-      .steer(id, trimmed)
+      .steer(id, trimmed, captured)
       .then(() => {
         if (!isCurrentChat()) return;
-        assertEndpoint();
-        appManager.replaceDraftIfUnchanged(id, capturedDraft, "");
         setSteerMode(false);
       })
       .catch((e) => {
@@ -1747,19 +1972,23 @@ export function ChatScreen() {
     }
   }
   function startBtw() {
-    const trimmed = draft.trim();
-    if (btwFlight.current || uploading || !canSendBtw || !trimmed) return;
-    const capturedDraft = draft;
+    const captured = appManager.captureDraft(id);
+    const trimmed = captured.text.trim();
+    if (
+      btwFlight.current ||
+      uploading ||
+      submitting ||
+      steerBusy ||
+      appManager.isDraftVersionInFlight(id, captured.version) ||
+      !canSendBtw ||
+      !trimmed
+    )
+      return;
     const flight = {};
     btwFlight.current = flight;
     setBtwBusy(true);
     void appManager
-      .sendBtw(id, trimmed)
-      .then(() => {
-        if (!isCurrentChat()) return;
-        assertEndpoint();
-        appManager.replaceDraftIfUnchanged(id, capturedDraft, "");
-      })
+      .sendBtw(id, trimmed, captured)
       .catch((e) => {
         if (isCurrentChat()) Alert.alert("Could not send /btw", String(e));
       })
@@ -1770,104 +1999,112 @@ export function ChatScreen() {
         }
       });
   }
-  async function submit() {
+  async function submit(captured: ReturnType<typeof appManager.captureDraft>) {
     assertEndpoint();
     if (chat?.sessionUnavailable || chat?.localRecovery)
       throw new Error("Copy your saved text into an available session to send it.");
-    if (!draft.trim() && !attachments.length) return;
-    const targetId = await appManager.resolvePendingCreate(id);
-    assertEndpoint();
-    if (
-      appManager.getNavigationRevision() !== navigationRevision ||
-      appManager.getState().activeSessionId !== targetId
-    )
-      return;
-    const parsed = !attachments.length ? parseSlash(draft) : null;
-    if (parsed && parsed.name) {
-      const { name: rawName, arg } = parsed;
-      if (rawName === "model" && !arg) {
-        openSettings();
+    if (!captured.text.trim() && !attachments.length) return;
+    const releaseDraftOperation = appManager.beginDraftOperation(id, captured, "send");
+    try {
+      const targetId = await appManager.resolvePendingCreate(id);
+      assertEndpoint();
+      if (
+        appManager.getNavigationRevision() !== navigationRevision ||
+        appManager.getState().activeSessionId !== targetId
+      )
         return;
-      }
-      const payload = rawName === "model" ? modelPayload(arg) : null;
-      if (rawName === "model" && payload) {
-        await changeModel(payload);
-      } else if (rawName === "model") {
-        const result: any = await appManager.request("slash.exec", {
-          session_id: targetId,
-          command: draft,
-        });
-        assertEndpoint();
-        Alert.alert("Command", result.output ?? result.warning ?? "Done");
-      } else if (rawName === "branch" || rawName === "compress") {
-        const result: any = await appManager.mutate(
-          targetId,
-          rawName,
-          arg ? { [rawName === "branch" ? "title" : "focus"]: arg } : {},
-        );
-        assertEndpoint();
-        if (result.branched_session_id) await appManager.openSession(result.branched_session_id);
-        if (rawName === "compress" && result.lines)
-          Alert.alert(
-            "Compression preview",
-            Array.isArray(result.lines) ? result.lines.join("\n") : String(result.lines),
-          );
-      } else {
-        const directive: any = await appManager.command(targetId, rawName, arg);
-        assertEndpoint();
-        if (directive.type === "send" || directive.type === "skill") {
-          const watch = watchTypedSend(targetId);
-          try {
-            const submission = await appManager.send(targetId, directive.message ?? draft);
-            if (submission) watch?.bind(submission);
-            else watch?.close();
-          } catch (error) {
-            watch?.close();
-            throw error;
-          }
-        } else if (directive.type === "prefill") {
-          appManager.replaceDraftIfUnchanged(targetId, draft, directive.message ?? "");
-          return;
-        } else if (directive.type === "exec" || directive.type === "plugin")
-          Alert.alert("Command", directive.output ?? directive.notice ?? "Done");
-        else if (directive.type === "alias") {
-          appManager.replaceDraftIfUnchanged(
-            targetId,
-            draft,
-            `/${directive.target ?? ""} ${arg}`.trim(),
-          );
+      const capturedForTarget = targetId === id ? captured : appManager.captureDraft(targetId);
+      const textToSend = capturedForTarget.text;
+      const parsed = !attachments.length ? parseSlash(textToSend) : null;
+      if (parsed && parsed.name) {
+        const { name: rawName, arg } = parsed;
+        if (rawName === "model" && !arg) {
+          if (isCurrentChat()) openSettings();
           return;
         }
+        const payload = rawName === "model" ? modelPayload(arg) : null;
+        if (rawName === "model" && payload) {
+          await changeModel(payload);
+        } else if (rawName === "model") {
+          const result: any = await appManager.request("slash.exec", {
+            session_id: targetId,
+            command: textToSend,
+          });
+          assertEndpoint();
+          if (isCurrentChat()) Alert.alert("Command", result.output ?? result.warning ?? "Done");
+        } else if (rawName === "branch" || rawName === "compress") {
+          const result: any = await appManager.mutate(
+            targetId,
+            rawName,
+            arg ? { [rawName === "branch" ? "title" : "focus"]: arg } : {},
+          );
+          assertEndpoint();
+          if (result.branched_session_id && isCurrentChat())
+            await appManager.openSession(result.branched_session_id);
+          if (rawName === "compress" && result.lines && isCurrentChat())
+            Alert.alert(
+              "Compression preview",
+              Array.isArray(result.lines) ? result.lines.join("\n") : String(result.lines),
+            );
+        } else {
+          const directive: any = await appManager.command(targetId, rawName, arg);
+          assertEndpoint();
+          if (directive.type === "send" || directive.type === "skill") {
+            const watch = watchTypedSend(targetId);
+            try {
+              const submission = await appManager.send(targetId, directive.message ?? textToSend);
+              if (submission) watch?.bind(submission);
+              else watch?.close();
+            } catch (error) {
+              watch?.close();
+              throw error;
+            }
+          } else if (directive.type === "prefill") {
+            appManager.replaceCapturedDraft(targetId, capturedForTarget, directive.message ?? "");
+            return;
+          } else if ((directive.type === "exec" || directive.type === "plugin") && isCurrentChat())
+            Alert.alert("Command", directive.output ?? directive.notice ?? "Done");
+          else if (directive.type === "alias") {
+            appManager.replaceCapturedDraft(
+              targetId,
+              capturedForTarget,
+              `/${directive.target ?? ""} ${arg}`.trim(),
+            );
+            return;
+          }
+        }
+        assertEndpoint();
+        appManager.replaceCapturedDraft(targetId, capturedForTarget, "");
+        return;
+      }
+      const watch = watchTypedSend(targetId);
+      try {
+        const submission = await appManager.send(
+          targetId,
+          textToSend,
+          attachments.map(({ path, mime }) => ({ path, mime })),
+        );
+        if (submission) watch?.bind(submission);
+        else watch?.close();
+      } catch (error) {
+        watch?.close();
+        throw error;
       }
       assertEndpoint();
-      appManager.replaceDraftIfUnchanged(targetId, draft, "");
-      return;
+      if (appManager.getState().activeSessionId === targetId)
+        void appManager
+          .setDraftAttachments(
+            targetId,
+            (appManager.getState().chats[targetId]?.draftAttachments ?? []).filter(
+              (item) => !attachments.some((sent) => sent.path === item.path),
+            ),
+          )
+          .catch(() =>
+            Alert.alert("Could not save draft images", "Keep the app open and try again."),
+          );
+    } finally {
+      releaseDraftOperation();
     }
-    const watch = watchTypedSend(targetId);
-    try {
-      const submission = await appManager.send(
-        targetId,
-        draft,
-        attachments.map(({ path, mime }) => ({ path, mime })),
-      );
-      if (submission) watch?.bind(submission);
-      else watch?.close();
-    } catch (error) {
-      watch?.close();
-      throw error;
-    }
-    assertEndpoint();
-    if (appManager.getState().activeSessionId === targetId)
-      void appManager
-        .setDraftAttachments(
-          targetId,
-          (appManager.getState().chats[targetId]?.draftAttachments ?? []).filter(
-            (item) => !attachments.some((sent) => sent.path === item.path),
-          ),
-        )
-        .catch(() =>
-          Alert.alert("Could not save draft images", "Keep the app open and try again."),
-        );
   }
   async function changeModel(
     payload: { model: string; provider?: string },
@@ -2469,7 +2706,7 @@ export function ChatScreen() {
                 accessibilityLabel={
                   btwBusy ? "Asking side question" : "Ask non-blocking side question with /btw"
                 }
-                disabled={btwBusy}
+                disabled={btwBusy || !canSendBtw}
                 onPress={startBtw}
                 style={{
                   minHeight: 40,
@@ -2657,15 +2894,16 @@ export function ChatScreen() {
                       <Text style={{ color: colors.accent }}>Edit</Text>
                     </Pressable>
                     <Pressable
-                      onPress={() =>
+                      onPress={() => {
+                        const captured = appManager.captureDraft(id);
                         void appManager
-                          .replaceQueued(id, admission, draft)
+                          .replaceQueued(id, admission, captured.text)
                           .then(() => {
                             assertEndpoint();
-                            appManager.replaceDraftIfUnchanged(id, draft, "");
+                            appManager.replaceCapturedDraft(id, captured, "");
                           })
-                          .catch((e) => Alert.alert("Could not replace", String(e)))
-                      }
+                          .catch((e) => Alert.alert("Could not replace", String(e)));
+                      }}
                     >
                       <Text style={{ color: colors.accent }}>Replace</Text>
                     </Pressable>
@@ -2812,6 +3050,7 @@ export function ChatScreen() {
                   uploading ||
                   submitting ||
                   steerBusy ||
+                  draftVersionInFlight ||
                   !!(chat?.sessionUnavailable || chat?.localRecovery) ||
                   (!draft.trim() && !attachments.length)
                 }
@@ -2827,6 +3066,7 @@ export function ChatScreen() {
                     uploading ||
                     submitting ||
                     steerBusy ||
+                    draftVersionInFlight ||
                     chat?.sessionUnavailable ||
                     chat?.localRecovery ||
                     (!draft.trim() && !attachments.length)
