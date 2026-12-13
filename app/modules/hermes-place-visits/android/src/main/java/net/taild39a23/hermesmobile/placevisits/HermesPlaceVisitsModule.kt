@@ -27,7 +27,7 @@ class HermesPlaceVisitsModule : Module() {
     OnActivityEntersForeground {
       appContext.backgroundCoroutineScope.launch(Dispatchers.IO) {
         val context = appContext.reactContext ?: return@launch
-        if (CredentialStore.hasCredentials(context)) {
+        if (CredentialStore.read(context) is CredentialReadResult.Present) {
           try { withTimeout(7_000) { PlaceVisitCapture.reconcile(context) } } catch (_: Exception) { /* Retry on the next foreground. */ }
           PlaceVisitSync.schedule(context)
         }
@@ -37,12 +37,12 @@ class HermesPlaceVisitsModule : Module() {
     }
     AsyncFunction("automaticStatus") Coroutine { ->
       val context = context()
-      val credential = CredentialStore.load(context)
+      val readResult = CredentialStore.read(context)
       val status = AutomaticReadingStore(context).status()
-      val reason = when {
-        credential == null -> status["reason"] ?: "not_paired"
-        status["enabled"] == true -> status["reason"] ?: PlaceVisitCapture.reason(context)
-        else -> status["reason"]
+      val reason = when (readResult) {
+        is CredentialReadResult.Absent -> status["reason"] ?: "not_paired"
+        is CredentialReadResult.Unavailable -> status["reason"] ?: "credential_unavailable"
+        is CredentialReadResult.Present -> if (status["enabled"] == true) status["reason"] ?: PlaceVisitCapture.reason(context) else status["reason"]
       }
       val generation = AutomaticReadingStore(context).generation()
       val captureReason = if (status["enabled"] == true && !AutomaticReadingCapture.confirmed(generation))
@@ -60,17 +60,24 @@ class HermesPlaceVisitsModule : Module() {
         } else {
           if (store.generation() != null) return@withLock
           val credential = synchronized(PlaceVisitLock.lock) {
-            val current = CredentialStore.load(context) ?: throw IllegalStateException("not_paired")
+            val current = when (val readResult = CredentialStore.read(context)) {
+              is CredentialReadResult.Present -> readResult.credential
+              is CredentialReadResult.Absent -> throw IllegalStateException("not_paired")
+              is CredentialReadResult.Unavailable -> throw IllegalStateException("credential_unavailable")
+            }
             val reason = PlaceVisitCapture.reason(context)
             check(reason == null) { reason ?: "geofence_unavailable" }
             current to PlaceVisitSync.enrollmentTicket()
           }
           withContext(Dispatchers.IO) { AutomaticReadingCapture.capability(context, credential.first, credential.second) }
           val generation = synchronized(PlaceVisitLock.lock) {
-              check(CredentialStore.load(context) == credential.first && PlaceVisitSync.enrollmentTicket() == credential.second) { "automatic_pair_again" }
-              val reason = PlaceVisitCapture.reason(context)
-              check(reason == null) { reason ?: "geofence_unavailable" }
-              store.enable(credential.first)
+            val current = CredentialStore.read(context)
+            check(current is CredentialReadResult.Present && current.credential == credential.first && PlaceVisitSync.enrollmentTicket() == credential.second) {
+              if (current is CredentialReadResult.Unavailable) "credential_unavailable" else "automatic_pair_again"
+            }
+            val reason = PlaceVisitCapture.reason(context)
+            check(reason == null) { reason ?: "geofence_unavailable" }
+            store.enable(credential.first)
           }
           try {
             AutomaticReadingSync.schedule(context)
@@ -85,6 +92,8 @@ class HermesPlaceVisitsModule : Module() {
     AsyncFunction("retryAutomaticCapture") Coroutine { ->
       automaticOperation.withLock {
         val context = context()
+        val readResult = CredentialStore.read(context)
+        if (readResult is CredentialReadResult.Unavailable) throw IllegalStateException("credential_unavailable")
         val generation = AutomaticReadingStore(context).generation() ?: throw IllegalStateException("not_paired")
         val reason = PlaceVisitCapture.reason(context)
         check(reason == null) { reason ?: "geofence_unavailable" }
@@ -94,40 +103,50 @@ class HermesPlaceVisitsModule : Module() {
     }
     AsyncFunction("retryAutomaticUpload") Coroutine { ->
       val context = context()
+      if (CredentialStore.read(context) is CredentialReadResult.Unavailable) throw IllegalStateException("credential_unavailable")
       check(AutomaticReadingStore(context).generation() != null) { "not_paired" }
       AutomaticReadingSync.retry(context)
     }
     AsyncFunction("retrySync") Coroutine { ->
-      val context = context(); check(CredentialStore.hasCredentials(context)) { "not_paired" }
+      val context = context()
+      when (CredentialStore.read(context)) {
+        is CredentialReadResult.Present -> Unit
+        is CredentialReadResult.Absent -> throw IllegalStateException("not_paired")
+        is CredentialReadResult.Unavailable -> throw IllegalStateException("credential_unavailable")
+      }
       PlaceVisitStore(context).retrySync(); PlaceVisitSync.schedule(context)
     }
     AsyncFunction("status") Coroutine { ->
       val context = context(); val store = PlaceVisitStore(context)
       val snapshot = synchronized(PlaceVisitLock.lock) {
-        val credential = CredentialStore.load(context); var saved = store.status(); var revoked: Long? = null
-        if (credential == null && saved["recording"] == true) { revoked = store.revoked(); saved = store.status() }
-        Triple(credential,saved,revoked) to store.places().first
+        val readResult = CredentialStore.read(context); var saved = store.status(); var revoked: Long? = null
+        if (readResult is CredentialReadResult.Absent && saved["recording"] == true) { revoked = store.revoked(); saved = store.status() }
+        Triple(readResult,saved,revoked) to store.places().first
       }
-      val credential = snapshot.first.first; val saved = snapshot.first.second
+      val readResult = snapshot.first.first; val saved = snapshot.first.second
       snapshot.first.third?.let { PlaceVisitCapture.removeIfGeneration(context,it) }
       var generation = snapshot.second
-      var reason = when {
-        credential == null -> if (saved["recovery"] == "pair_again") "pair_again" else "not_paired"
-        (saved["places"] as List<*>).isEmpty() -> "no_places"
-        else -> PlaceVisitCapture.reason(context)
+      var reason = when (readResult) {
+        is CredentialReadResult.Absent -> if (saved["recovery"] == "pair_again") "pair_again" else "not_paired"
+        is CredentialReadResult.Unavailable -> "credential_unavailable"
+        is CredentialReadResult.Present -> if ((saved["places"] as List<*>).isEmpty()) "no_places" else PlaceVisitCapture.reason(context)
       }
       if (saved["recording"] == true && reason != null) { store.interrupted(generation)?.let { PlaceVisitCapture.removeIfGeneration(context,it) } }
       if (saved["recording"] == true && reason == null) {
         try { withContext(Dispatchers.IO) { PlaceVisitCapture.register(context,generation) { generation = it } }?.let { store.resumed(it) } } catch (_: Exception) { store.interrupted(generation)?.let { PlaceVisitCapture.removeIfGeneration(context,it) }; reason = "geofence_unavailable" }
       }
-      if ((saved["pendingCount"] as Int) > 0 && credential != null) PlaceVisitSync.schedule(context)
+      if ((saved["pendingCount"] as Int) > 0 && readResult is CredentialReadResult.Present) PlaceVisitSync.schedule(context)
       synchronized(PlaceVisitLock.lock) {
-        val latest = store.status(); val current = CredentialStore.load(context)
-        val latestReason = when {
-          current == null -> if (latest["recovery"] == "pair_again") "pair_again" else "not_paired"
-          (latest["places"] as List<*>).isEmpty() -> "no_places"
-          store.places().first != generation -> PlaceVisitCapture.reason(context)
-          else -> reason
+        val latest = store.status(); val currentRead = CredentialStore.read(context)
+        val current = (currentRead as? CredentialReadResult.Present)?.credential
+        val latestReason = when (currentRead) {
+          is CredentialReadResult.Absent -> if (latest["recovery"] == "pair_again") "pair_again" else "not_paired"
+          is CredentialReadResult.Unavailable -> "credential_unavailable"
+          is CredentialReadResult.Present -> when {
+            (latest["places"] as List<*>).isEmpty() -> "no_places"
+            store.places().first != generation -> PlaceVisitCapture.reason(context)
+            else -> reason
+          }
         }
         latest + mapOf("paired" to (current != null), "origin" to current?.origin,
           "foregroundGranted" to PlaceVisitCapture.foreground(context), "backgroundGranted" to PlaceVisitCapture.background(context), "reason" to latestReason)
@@ -137,7 +156,7 @@ class HermesPlaceVisitsModule : Module() {
       automaticOperation.withLock {
         val context = context()
         val automaticStore = AutomaticReadingStore(context)
-        val automaticGeneration = runCatching { automaticStore.generation() }.getOrNull()
+        val automaticGeneration = runCatching { automaticStore.activeGenerationForCleanup() }.getOrNull()
         val generation = withContext(Dispatchers.IO) { PlaceVisitSync.pair(context, origin, code) }
         PlaceVisitCapture.removeIfGeneration(context, generation)
         runCatching { automaticStore.status() }
@@ -149,14 +168,25 @@ class HermesPlaceVisitsModule : Module() {
     }
     AsyncFunction("addCurrentPlace") Coroutine { name: String, kind: String ->
       require(PlaceVisitPolicy.validName(name) && PlaceVisitPolicy.validKind(kind)) { "invalid_place" }
-      val context = context(); val credential = synchronized(PlaceVisitLock.lock) { CredentialStore.load(context) ?: throw IllegalStateException("not_paired") }
+      val context = context()
+      val credential = synchronized(PlaceVisitLock.lock) {
+        when (val readResult = CredentialStore.read(context)) {
+          is CredentialReadResult.Present -> readResult.credential
+          is CredentialReadResult.Absent -> throw IllegalStateException("not_paired")
+          is CredentialReadResult.Unavailable -> throw IllegalStateException("credential_unavailable")
+        }
+      }
       check(PlaceVisitCapture.foreground(context)) { "foreground_permission_required" }
       val cancellation = CancellationTokenSource()
       val location = try { withTimeout(20_000) { LocationServices.getFusedLocationProviderClient(context).getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY,cancellation.token).awaitVisitTask() } } finally { cancellation.cancel() }
       check(location != null && location.hasAccuracy() && location.accuracy <= 100f) { "location_fix_unavailable" }
       val store = PlaceVisitStore(context)
       var generation = synchronized(PlaceVisitLock.lock) {
-        check(CredentialStore.load(context) == credential) { "not_paired" }
+        when (val readResult = CredentialStore.read(context)) {
+          is CredentialReadResult.Present -> check(readResult.credential == credential) { "not_paired" }
+          is CredentialReadResult.Absent -> throw IllegalStateException("not_paired")
+          is CredentialReadResult.Unavailable -> throw IllegalStateException("credential_unavailable")
+        }
         check(PlaceVisitCapture.foreground(context)) { "foreground_permission_required" }
         store.addPlace(name,kind,location.latitude,location.longitude)
       }
@@ -169,7 +199,11 @@ class HermesPlaceVisitsModule : Module() {
       val context = context(); val store = PlaceVisitStore(context)
       if (enabled) {
         var enabledGeneration = synchronized(PlaceVisitLock.lock) {
-          check(CredentialStore.hasCredentials(context)) { "not_paired" }
+          when (CredentialStore.read(context)) {
+            is CredentialReadResult.Present -> Unit
+            is CredentialReadResult.Absent -> throw IllegalStateException("not_paired")
+            is CredentialReadResult.Unavailable -> throw IllegalStateException("credential_unavailable")
+          }
           check((store.status()["places"] as List<*>).isNotEmpty()) { "no_places" }
           val reason = PlaceVisitCapture.reason(context); check(reason == null) { reason ?: "geofence_unavailable" }
           store.setRecording(true)

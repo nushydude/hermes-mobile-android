@@ -1,5 +1,7 @@
 package net.taild39a23.hermesmobile.missioncontrol
 
+import java.security.MessageDigest
+
 /**
  * Privacy-preserving mission-control summary persisted for the home-screen widget
  * and Quick Settings tile. Never stores credentials, tokens, or raw prompts.
@@ -13,8 +15,19 @@ data class MissionControlSnapshot(
   val connection: String = CONNECTION_OFFLINE,
   val headline: String = "",
   val updatedAtMs: Long = 0L,
+  val showTitles: Boolean = false,
+  val snapshotEpoch: Long = 0L,
 ) {
-  fun isActive(): Boolean = runningCount > 0 || attentionCount > 0
+  fun isStale(nowMs: Long = System.currentTimeMillis()): Boolean {
+    if (updatedAtMs <= 0L) {
+      return connection != CONNECTION_OFFLINE || runningCount > 0 || attentionCount > 0
+    }
+    val ageMs = (nowMs - updatedAtMs).coerceAtLeast(0L)
+    return ageMs >= STALE_THRESHOLD_MS
+  }
+
+  fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean =
+    !isStale(nowMs) && (runningCount > 0 || attentionCount > 0)
 
   fun deepLinkUri(): String = if (attentionCount > 0) DEEP_LINK_INBOX else DEEP_LINK_OPS
 
@@ -23,8 +36,37 @@ data class MissionControlSnapshot(
     return if (attentionCount == 1) "1 alert" else "$attentionCount alerts"
   }
 
-  fun formatWidgetHeadline(): String {
-    if (headline.isNotEmpty()) return headline
+  fun formatStaleAge(nowMs: Long = System.currentTimeMillis()): String {
+    if (updatedAtMs <= 0L) return ""
+    val ageMs = (nowMs - updatedAtMs).coerceAtLeast(0L)
+    val minutes = ageMs / 60_000L
+    if (minutes < 1L) return "<1m ago"
+    if (minutes < 60L) return "${minutes}m ago"
+    val hours = minutes / 60L
+    if (hours < 24L) return "${hours}h ago"
+    val days = hours / 24L
+    return "${days}d ago"
+  }
+
+  private fun stalePrefix(nowMs: Long): String {
+    val age = formatStaleAge(nowMs)
+    return if (age.isNotEmpty()) "Last known · $age" else "Last known"
+  }
+
+  fun formatWidgetHeadline(nowMs: Long = System.currentTimeMillis()): String {
+    if (isStale(nowMs)) {
+      val prefix = stalePrefix(nowMs)
+      return when {
+        showTitles && headline.isNotEmpty() -> "$prefix · $headline"
+        attentionCount == 1 -> "$prefix · 1 needed attention"
+        attentionCount > 1 -> "$prefix · $attentionCount needed attention"
+        runningCount == 1 -> "$prefix · 1 was running"
+        runningCount > 1 -> "$prefix · $runningCount were running"
+        delegationPaused -> "$prefix · Delegation paused"
+        else -> prefix
+      }
+    }
+    if (showTitles && headline.isNotEmpty()) return headline
     return when {
       attentionCount == 1 -> "1 item needs attention"
       attentionCount > 1 -> "$attentionCount items need attention"
@@ -37,8 +79,9 @@ data class MissionControlSnapshot(
     }
   }
 
-  fun formatWidgetSubtitle(): String {
-    val parts = mutableListOf(connectionLabel())
+  fun formatWidgetSubtitle(nowMs: Long = System.currentTimeMillis()): String {
+    val statusLead = if (isStale(nowMs)) stalePrefix(nowMs) else connectionLabel()
+    val parts = mutableListOf(statusLead)
     if (runningCount > 0) {
       parts.add("$runningCount running")
     }
@@ -57,7 +100,8 @@ data class MissionControlSnapshot(
     return parts.joinToString(" · ")
   }
 
-  fun formatTileSubtitle(): String {
+  fun formatTileSubtitle(nowMs: Long = System.currentTimeMillis()): String {
+    if (isStale(nowMs)) return stalePrefix(nowMs)
     return when {
       attentionCount > 0 && runningCount > 0 -> "$attentionCount alert · $runningCount run"
       attentionCount == 1 -> "1 needs attention"
@@ -80,6 +124,7 @@ data class MissionControlSnapshot(
   companion object {
     const val PREFS_NAME = "hermes_mission_control"
     const val MAX_HEADLINE_LENGTH = 96
+    const val STALE_THRESHOLD_MS = 15L * 60L * 1000L
 
     const val CONNECTION_ONLINE = "online"
     const val CONNECTION_RECONNECTING = "reconnecting"
@@ -96,6 +141,10 @@ data class MissionControlSnapshot(
     const val KEY_CONNECTION = "connection"
     const val KEY_HEADLINE = "headline"
     const val KEY_UPDATED_AT_MS = "updated_at_ms"
+    const val KEY_SHOW_TITLES = "show_titles"
+    const val KEY_SNAPSHOT_EPOCH = "snapshot_epoch"
+    const val KEY_CLEARED = "cleared"
+    const val KEY_ORIGIN_HASH = "origin_hash"
 
     private val CONTROL_CHARS = Regex("[\\u0000-\\u001F\\u007F-\\u009F]+")
     private val WHITESPACE = Regex("\\s+")
@@ -114,6 +163,8 @@ data class MissionControlSnapshot(
       connection: String? = null,
       headline: String? = null,
       updatedAtMs: Long = 0L,
+      showTitles: Boolean = false,
+      snapshotEpoch: Long = 0L,
     ): MissionControlSnapshot = MissionControlSnapshot(
       runningCount = runningCount.coerceAtLeast(0),
       attentionCount = attentionCount.coerceAtLeast(0),
@@ -121,8 +172,10 @@ data class MissionControlSnapshot(
       processCount = processCount.coerceAtLeast(0),
       delegationPaused = delegationPaused,
       connection = normalizeConnection(connection),
-      headline = sanitizeHeadline(headline),
+      headline = if (showTitles) sanitizeHeadline(headline) else "",
       updatedAtMs = updatedAtMs.coerceAtLeast(0L),
+      showTitles = showTitles,
+      snapshotEpoch = snapshotEpoch.coerceAtLeast(0L),
     )
 
     fun fromMap(raw: Map<String, Any?>?): MissionControlSnapshot {
@@ -136,7 +189,15 @@ data class MissionControlSnapshot(
         connection = raw["connection"] as? String,
         headline = raw["headline"] as? String,
         updatedAtMs = asLong(raw["updatedAtMs"]),
+        showTitles = asBoolean(raw["showTitles"]),
+        snapshotEpoch = asLong(raw["snapshotEpoch"]),
       )
+    }
+
+    internal fun parseLongOrNull(value: Any?): Long? = when (value) {
+      is Number -> value.toLong()
+      is String -> value.toLongOrNull()
+      else -> null
     }
 
     fun normalizeConnection(raw: String?): String = when (raw?.trim()?.lowercase()) {
@@ -171,5 +232,82 @@ data class MissionControlSnapshot(
       is String -> value.equals("true", ignoreCase = true)
       else -> false
     }
+  }
+}
+
+internal data class SnapshotStoreState(
+  val snapshot: MissionControlSnapshot = MissionControlSnapshot.EMPTY,
+  val highWaterEpoch: Long = 0L,
+  val cleared: Boolean = false,
+  val originHash: String = "",
+)
+
+internal object SnapshotStoreFence {
+  fun hashOrigin(origin: String?): String {
+    val normalized = origin?.trim().orEmpty()
+    if (normalized.isEmpty()) return ""
+    return MessageDigest.getInstance("SHA-256")
+      .digest(normalized.toByteArray(Charsets.UTF_8))
+      .joinToString("") { "%02x".format(it) }
+  }
+
+  fun applyWrite(
+    current: SnapshotStoreState,
+    incoming: MissionControlSnapshot,
+    origin: String? = null,
+  ): SnapshotStoreState? {
+    val clean = MissionControlSnapshot.sanitize(
+      runningCount = incoming.runningCount,
+      attentionCount = incoming.attentionCount,
+      subagentCount = incoming.subagentCount,
+      processCount = incoming.processCount,
+      delegationPaused = incoming.delegationPaused,
+      connection = incoming.connection,
+      headline = incoming.headline,
+      updatedAtMs = incoming.updatedAtMs,
+      showTitles = incoming.showTitles,
+      snapshotEpoch = incoming.snapshotEpoch,
+    )
+    val incomingEpoch = clean.snapshotEpoch
+    if (incomingEpoch > 0L) {
+      if (incomingEpoch < current.highWaterEpoch) return null
+      if (incomingEpoch == current.highWaterEpoch && current.cleared) return null
+      return SnapshotStoreState(
+        snapshot = clean,
+        highWaterEpoch = incomingEpoch,
+        cleared = false,
+        originHash = hashOrigin(origin),
+      )
+    }
+    if (current.highWaterEpoch > 0L) return null
+    return SnapshotStoreState(
+      snapshot = clean,
+      highWaterEpoch = 0L,
+      cleared = false,
+      originHash = hashOrigin(origin),
+    )
+  }
+
+  fun applyClear(
+    current: SnapshotStoreState,
+    snapshotEpoch: Long? = null,
+    origin: String? = null,
+  ): SnapshotStoreState? {
+    val incomingEpoch = snapshotEpoch?.takeIf { it > 0L }
+    if (incomingEpoch != null) {
+      if (incomingEpoch < current.highWaterEpoch) return null
+      return SnapshotStoreState(
+        snapshot = MissionControlSnapshot.EMPTY,
+        highWaterEpoch = incomingEpoch,
+        cleared = true,
+        originHash = hashOrigin(origin),
+      )
+    }
+    return SnapshotStoreState(
+      snapshot = MissionControlSnapshot.EMPTY,
+      highWaterEpoch = current.highWaterEpoch,
+      cleared = true,
+      originHash = if (origin.isNullOrBlank()) current.originHash else hashOrigin(origin),
+    )
   }
 }

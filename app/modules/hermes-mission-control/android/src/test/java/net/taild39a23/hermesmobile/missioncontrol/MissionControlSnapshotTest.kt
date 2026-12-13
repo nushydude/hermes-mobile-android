@@ -21,7 +21,7 @@ class MissionControlSnapshotTest {
   }
 
   @Test fun clampsNegativeValuesAndNormalizesConnection() {
-    val snapshot = MissionControlSnapshot.fromMap(
+    val defaultPrivate = MissionControlSnapshot.fromMap(
       mapOf(
         "runningCount" to -3,
         "attentionCount" to -1,
@@ -33,20 +33,72 @@ class MissionControlSnapshotTest {
         "updatedAtMs" to -99L,
       )
     )
-    assertEquals(0, snapshot.runningCount)
-    assertEquals(0, snapshot.attentionCount)
-    assertEquals(2, snapshot.subagentCount)
-    assertEquals(0, snapshot.processCount)
-    assertTrue(snapshot.delegationPaused)
-    assertEquals(MissionControlSnapshot.CONNECTION_ONLINE, snapshot.connection)
-    assertEquals("Waiting for approval", snapshot.headline)
-    assertEquals(0L, snapshot.updatedAtMs)
+    assertEquals(0, defaultPrivate.runningCount)
+    assertEquals(0, defaultPrivate.attentionCount)
+    assertEquals(2, defaultPrivate.subagentCount)
+    assertEquals(0, defaultPrivate.processCount)
+    assertTrue(defaultPrivate.delegationPaused)
+    assertEquals(MissionControlSnapshot.CONNECTION_ONLINE, defaultPrivate.connection)
+    assertFalse(defaultPrivate.showTitles)
+    assertEquals("", defaultPrivate.headline)
+    assertEquals(0L, defaultPrivate.updatedAtMs)
+    assertEquals(0L, defaultPrivate.snapshotEpoch)
+
+    val optInTitles = MissionControlSnapshot.fromMap(
+      mapOf(
+        "connection" to "CONNECTED",
+        "headline" to "  Waiting\tfor\napproval  ",
+        "showTitles" to true,
+        "snapshotEpoch" to 7L,
+        "updatedAtMs" to 1_700_000_000_000L,
+      )
+    )
+    assertTrue(optInTitles.showTitles)
+    assertEquals("Waiting for approval", optInTitles.headline)
+    assertEquals(7L, optInTitles.snapshotEpoch)
+    assertEquals(1_700_000_000_000L, optInTitles.updatedAtMs)
     assertEquals(MissionControlSnapshot.CONNECTION_RECONNECTING, MissionControlSnapshot.normalizeConnection("connecting"))
     assertEquals(MissionControlSnapshot.CONNECTION_OFFLINE, MissionControlSnapshot.normalizeConnection("unknown"))
   }
 
-  @Test fun formatsWidgetAndTileSubtitlesAndDeepLinks() {
-    val activeAttention = MissionControlSnapshot.sanitize(
+  @Test fun formatsWidgetAndTileSubtitlesAndDeepLinksWithDefaultTitleScrubbing() {
+    val nowMs = 1_700_000_060_000L
+    val updatedAtMs = 1_700_000_000_000L
+
+    // Default (showTitles = false) scrubs sensitive session titles and tool names.
+    val anonymousAttention = MissionControlSnapshot.sanitize(
+      runningCount = 2,
+      attentionCount = 1,
+      subagentCount = 1,
+      processCount = 3,
+      delegationPaused = false,
+      connection = "online",
+      headline = "Payroll Review · running bash_exec",
+      updatedAtMs = updatedAtMs,
+    )
+    assertFalse(anonymousAttention.showTitles)
+    assertEquals("", anonymousAttention.headline)
+    assertTrue(anonymousAttention.isActive(nowMs))
+    assertEquals("hermesmobile://inbox", anonymousAttention.deepLinkUri())
+    assertEquals("1 alert", anonymousAttention.formatAttentionBadge())
+    assertEquals("1 item needs attention", anonymousAttention.formatWidgetHeadline(nowMs))
+    assertFalse(anonymousAttention.formatWidgetHeadline(nowMs).contains("Payroll"))
+    assertFalse(anonymousAttention.formatWidgetHeadline(nowMs).contains("bash_exec"))
+    assertEquals("Online · 2 running · 1 subagent · 3 processes", anonymousAttention.formatWidgetSubtitle(nowMs))
+    assertEquals("1 alert · 2 run", anonymousAttention.formatTileSubtitle(nowMs))
+
+    // Even if a raw snapshot object carries a headline while showTitles is false, formatting scrubs it.
+    val unSanitizedObj = MissionControlSnapshot(
+      runningCount = 1,
+      connection = "online",
+      headline = "Secret Project Alpha",
+      updatedAtMs = updatedAtMs,
+      showTitles = false,
+    )
+    assertEquals("1 active task", unSanitizedObj.formatWidgetHeadline(nowMs))
+
+    // Opt-in (showTitles = true) displays the sanitized headline.
+    val optInAttention = MissionControlSnapshot.sanitize(
       runningCount = 2,
       attentionCount = 1,
       subagentCount = 1,
@@ -54,14 +106,11 @@ class MissionControlSnapshotTest {
       delegationPaused = false,
       connection = "online",
       headline = "Approval needed for shell task",
-      updatedAtMs = 1_700_000_000_000L,
+      updatedAtMs = updatedAtMs,
+      showTitles = true,
     )
-    assertTrue(activeAttention.isActive())
-    assertEquals("hermesmobile://inbox", activeAttention.deepLinkUri())
-    assertEquals("1 alert", activeAttention.formatAttentionBadge())
-    assertEquals("Approval needed for shell task", activeAttention.formatWidgetHeadline())
-    assertEquals("Online · 2 running · 1 subagent · 3 processes", activeAttention.formatWidgetSubtitle())
-    assertEquals("1 alert · 2 run", activeAttention.formatTileSubtitle())
+    assertTrue(optInAttention.showTitles)
+    assertEquals("Approval needed for shell task", optInAttention.formatWidgetHeadline(nowMs))
 
     val pausedIdle = MissionControlSnapshot.sanitize(
       runningCount = 0,
@@ -69,19 +118,124 @@ class MissionControlSnapshotTest {
       delegationPaused = true,
       connection = "online",
       headline = "",
+      updatedAtMs = updatedAtMs,
     )
-    assertFalse(pausedIdle.isActive())
+    assertFalse(pausedIdle.isActive(nowMs))
     assertEquals("hermesmobile://ops", pausedIdle.deepLinkUri())
     assertNull(pausedIdle.formatAttentionBadge())
-    assertEquals("Delegation paused", pausedIdle.formatWidgetHeadline())
-    assertEquals("Online · Paused", pausedIdle.formatWidgetSubtitle())
-    assertEquals("Paused", pausedIdle.formatTileSubtitle())
+    assertEquals("Delegation paused", pausedIdle.formatWidgetHeadline(nowMs))
+    assertEquals("Online · Paused", pausedIdle.formatWidgetSubtitle(nowMs))
+    assertEquals("Paused", pausedIdle.formatTileSubtitle(nowMs))
 
     val offlineIdle = MissionControlSnapshot.EMPTY
-    assertFalse(offlineIdle.isActive())
+    assertFalse(offlineIdle.isStale(nowMs))
+    assertFalse(offlineIdle.isActive(nowMs))
     assertEquals("hermesmobile://ops", offlineIdle.deepLinkUri())
-    assertEquals("Offline", offlineIdle.formatWidgetHeadline())
-    assertEquals("Offline · Idle", offlineIdle.formatWidgetSubtitle())
-    assertEquals("Offline", offlineIdle.formatTileSubtitle())
+    assertEquals("Offline", offlineIdle.formatWidgetHeadline(nowMs))
+    assertEquals("Offline · Idle", offlineIdle.formatWidgetSubtitle(nowMs))
+    assertEquals("Offline", offlineIdle.formatTileSubtitle(nowMs))
+  }
+
+  @Test fun enforcesFreshnessAndStalenessAgeBoundaries() {
+    val updatedAtMs = 1_700_000_000_000L
+    val snapshot = MissionControlSnapshot.sanitize(
+      runningCount = 2,
+      attentionCount = 0,
+      connection = "online",
+      updatedAtMs = updatedAtMs,
+    )
+
+    // Just before 15m threshold -> fresh and active.
+    val justFresh = updatedAtMs + MissionControlSnapshot.STALE_THRESHOLD_MS - 1L
+    assertFalse(snapshot.isStale(justFresh))
+    assertTrue(snapshot.isActive(justFresh))
+    assertEquals("2 active tasks", snapshot.formatWidgetHeadline(justFresh))
+    assertEquals("Online · 2 running", snapshot.formatWidgetSubtitle(justFresh))
+    assertEquals("2 running", snapshot.formatTileSubtitle(justFresh))
+
+    // At 15m threshold -> stale; never claims live Online or Active.
+    val atThreshold = updatedAtMs + MissionControlSnapshot.STALE_THRESHOLD_MS
+    assertTrue(snapshot.isStale(atThreshold))
+    assertFalse(snapshot.isActive(atThreshold))
+    assertEquals("Last known · 15m ago · 2 were running", snapshot.formatWidgetHeadline(atThreshold))
+    assertEquals("Last known · 15m ago · 2 running", snapshot.formatWidgetSubtitle(atThreshold))
+    assertEquals("Last known · 15m ago", snapshot.formatTileSubtitle(atThreshold))
+    assertFalse(snapshot.formatWidgetSubtitle(atThreshold).contains("Online"))
+
+    // Multi-hour and multi-day stale formatting.
+    val twoHours = updatedAtMs + 2L * 3_600_000L
+    assertEquals("Last known · 2h ago · 2 running", snapshot.formatWidgetSubtitle(twoHours))
+    val twoDays = updatedAtMs + 2L * 86_400_000L
+    assertEquals("Last known · 2d ago · 2 running", snapshot.formatWidgetSubtitle(twoDays))
+
+    // Missing updatedAtMs while claiming online cannot advertise live Online status.
+    val missingTimestampOnline = MissionControlSnapshot.sanitize(
+      runningCount = 0,
+      attentionCount = 0,
+      connection = "online",
+      updatedAtMs = 0L,
+    )
+    assertTrue(missingTimestampOnline.isStale(twoHours))
+    assertEquals("Last known", missingTimestampOnline.formatWidgetHeadline(twoHours))
+    assertEquals("Last known · Idle", missingTimestampOnline.formatWidgetSubtitle(twoHours))
+  }
+
+  @Test fun enforcesMonotonicEpochAndClearFencing() {
+    var state = SnapshotStoreState()
+    val epoch1 = MissionControlSnapshot.sanitize(
+      runningCount = 1,
+      connection = "online",
+      updatedAtMs = 1_000L,
+      snapshotEpoch = 1L,
+    )
+    val epoch2 = MissionControlSnapshot.sanitize(
+      runningCount = 2,
+      connection = "online",
+      updatedAtMs = 2_000L,
+      snapshotEpoch = 2L,
+    )
+
+    state = SnapshotStoreFence.applyWrite(state, epoch2, "https://one.ts.net")!!
+    assertEquals(2L, state.highWaterEpoch)
+    assertFalse(state.cleared)
+
+    // Stale write from older epoch is rejected.
+    assertNull(SnapshotStoreFence.applyWrite(state, epoch1, "https://old.ts.net"))
+
+    // Clear at epoch 2 succeeds and blocks late completion at epoch <= 2.
+    state = SnapshotStoreFence.applyClear(state, snapshotEpoch = 2L, origin = "https://one.ts.net")!!
+    assertTrue(state.cleared)
+    assertEquals(MissionControlSnapshot.EMPTY, state.snapshot)
+    assertNull(SnapshotStoreFence.applyWrite(state, epoch2, "https://one.ts.net"))
+    assertNull(SnapshotStoreFence.applyWrite(state, epoch1, "https://old.ts.net"))
+
+    // Newer epoch 3 restores snapshot; stale clear from epoch 2 cannot wipe epoch 3.
+    val epoch3 = epoch2.copy(runningCount = 3, updatedAtMs = 3_000L, snapshotEpoch = 3L)
+    state = SnapshotStoreFence.applyWrite(state, epoch3, "https://two.ts.net")!!
+    assertFalse(state.cleared)
+    assertEquals(3, state.snapshot.runningCount)
+    assertNull(SnapshotStoreFence.applyClear(state, snapshotEpoch = 2L, origin = "https://one.ts.net"))
+    assertEquals(3, state.snapshot.runningCount)
+
+    // Un-epoched clear (e.g. sign-out path) clears snapshot while preserving highWaterEpoch = 3.
+    state = SnapshotStoreFence.applyClear(state, snapshotEpoch = null, origin = null)!!
+    assertTrue(state.cleared)
+    assertEquals(3L, state.highWaterEpoch)
+    assertNull(SnapshotStoreFence.applyWrite(state, epoch3, "https://two.ts.net"))
+    assertNull(SnapshotStoreFence.applyWrite(state, MissionControlSnapshot.sanitize(runningCount = 1, connection = "online")))
+
+    // Epoch 4 succeeds cleanly after clear.
+    val epoch4 = epoch3.copy(runningCount = 1, updatedAtMs = 4_000L, snapshotEpoch = 4L)
+    state = SnapshotStoreFence.applyWrite(state, epoch4, "https://two.ts.net")!!
+    assertFalse(state.cleared)
+    assertEquals(1, state.snapshot.runningCount)
+
+    // Backward-compatible un-epoched caller works when no epoch has been claimed yet.
+    var legacyState = SnapshotStoreState()
+    val legacyWrite = MissionControlSnapshot.sanitize(runningCount = 1, connection = "online", updatedAtMs = 5_000L)
+    legacyState = SnapshotStoreFence.applyWrite(legacyState, legacyWrite)!!
+    assertEquals(1, legacyState.snapshot.runningCount)
+    legacyState = SnapshotStoreFence.applyClear(legacyState)!!
+    assertTrue(legacyState.cleared)
   }
 }

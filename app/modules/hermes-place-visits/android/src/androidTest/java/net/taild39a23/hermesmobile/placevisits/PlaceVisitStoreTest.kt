@@ -73,4 +73,27 @@ class PlaceVisitStoreTest {
     assertEquals(true, store.status()["recording"])
     assertEquals(listOf(first), store.fencesForCleanup(resumed))
   }
+
+  @Test fun testCredentialReplacementFencesOldPlacesAndOutboxOnReconcile() {
+    val originA = "https://alpha.example.ts.net"
+    val originB = "https://beta.example.ts.net"
+    val tokenA = "pv1_" + "a".repeat(42) + "A"
+    val tokenB = "pv1_" + "b".repeat(42) + "A"
+    try {
+      CredentialStore.save(context, originA, tokenA)
+      val store = PlaceVisitStore(context)
+      store.addPlace("Work", "work", -33.0, 151.0)
+      store.setRecording(true)
+      assertNotNull(store.pendingBatch())
+
+      // Simulate crash right after promoting new credential, before explicit enrollmentChanged() ran.
+      CredentialStore.save(context, originB, tokenB)
+      assertNull(store.pendingBatch())
+      assertTrue(store.places().second.isEmpty())
+      assertEquals(false, store.status()["recording"])
+      assertEquals(0, store.status()["pendingCount"])
+    } finally {
+      CredentialStore.clear(context)
+    }
+  }
 }

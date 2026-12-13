@@ -6,13 +6,11 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
 } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { setPlaceBriefingTriggers, usePlaceBriefingTriggers } from "../preferences";
 import { readPlaceVisitsPairing, type PlaceVisitsPairing } from "../state/placeVisitsPairing";
 import { colors } from "../theme";
 import { Button, Card, ui } from "./UI";
@@ -60,8 +58,12 @@ const explanations: Record<string, string> = {
     "The secure connection to Home Dashboard could not be verified. Check its certificate and address, then retry upload.",
   automatic_sync_rejected: "Home Dashboard could not accept the readings. Check its Settings.",
   automatic_pair_again: "Pair again in Home Dashboard Settings.",
+  credential_unavailable:
+    "Encrypted credential storage is temporarily unavailable on this phone. Try again in a moment.",
   invalid_pairing: "Create a fresh pairing code in Home Dashboard Settings.",
   pairing_failed: "Check Tailscale, then create a fresh pairing code in Home Dashboard Settings.",
+  pairing_commit_failed:
+    "Could not save the new pairing on this phone. Your local places and data were kept, but the scanned code cannot be reused — create a fresh pairing code in Home Dashboard Settings to try again.",
   pairing_rejected: "Create a fresh pairing code in Home Dashboard Settings.",
   pair_again: "Pair again in Home Dashboard Settings.",
   coverage_lost: "Some older visits could not sync. Home Dashboard may have a tracking gap.",
@@ -112,7 +114,6 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
   const [name, setName] = useState("");
   const [kind, setKind] = useState<PlaceKind>("work");
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
-  const placeBriefingTriggers = usePlaceBriefingTriggers();
   const active = useRef(false);
   const generation = useRef(0);
   const operation = useRef(false);
@@ -725,37 +726,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
         )}
       </Card>
 
-      <Card style={styles.section}>
-        <SectionHeader
-          icon="notifications-outline"
-          title="Hermes arrival & departure briefings"
-          color={colors.accent}
-          background={colors.accentSurface}
-        />
-        <View style={styles.switchRow}>
-          <View style={styles.switchCopy}>
-            <Text style={ui.text}>Local arrival & departure summaries</Text>
-            <Text style={ui.muted}>
-              Runs 100% locally on this device when arriving Home or leaving Work with pending
-              Hermes reviews.
-            </Text>
-          </View>
-          <Switch
-            accessibilityLabel="Hermes arrival & departure briefings"
-            value={placeBriefingTriggers}
-            onValueChange={(value) => {
-              try {
-                setPlaceBriefingTriggers(value);
-              } catch (e) {
-                Alert.alert("Could not save setting", String(e));
-              }
-            }}
-            thumbColor={placeBriefingTriggers ? colors.accent : colors.muted}
-            trackColor={{ false: colors.border, true: colors.accentSurface }}
-            style={styles.switchControl}
-          />
-        </View>
-      </Card>
+      {/* AUD-624: Arrival/departure briefing toggle deferred pending full native briefing consent and dispatch wiring. */}
 
       {status?.paired && dashboardCard}
     </>
@@ -852,7 +823,4 @@ const styles = StyleSheet.create({
   actionLabel: { fontSize: 14, fontWeight: "700" },
   editor: { gap: 10, padding: 14, borderRadius: 16, backgroundColor: colors.raised },
   readings: { gap: 5, padding: 12, borderRadius: 14, backgroundColor: colors.raised },
-  switchRow: { flexDirection: "row", alignItems: "center", gap: 12 },
-  switchCopy: { flex: 1, gap: 4 },
-  switchControl: { minWidth: 48, minHeight: 48 },
 });
