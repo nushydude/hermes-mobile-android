@@ -1,5 +1,39 @@
-# Hermes Mobile
+<h1 align="center">Hermes Mobile</h1>
 
+<p align="center"><strong>Your Hermes agent, in your pocket.</strong><br>
+Pick up any desktop conversation, talk hands-free, and watch answers stream in, all from your Android phone.</p>
+
+<p align="center">
+  <a href="docs/releases/0.4.3.md"><img alt="Latest preview 0.4.3" src="https://img.shields.io/badge/preview-0.4.3-b5e8cf?style=flat-square&labelColor=131a1e"></a>
+  <img alt="Platform Android" src="https://img.shields.io/badge/platform-Android-b5e8cf?style=flat-square&labelColor=131a1e">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-b5e8cf?style=flat-square&labelColor=131a1e"></a>
+  <img alt="Private by design" src="https://img.shields.io/badge/private-by%20design-b5e8cf?style=flat-square&labelColor=131a1e">
+</p>
+
+<p align="center">
+  <img src="docs/designs/handsfree-v2/listening.png" alt="Hands-free voice mode listening" width="200">
+  <img src="docs/screenshots/home.png" alt="Home screen with drafts and needs-you filters" width="200">
+  <img src="docs/screenshots/chat.png" alt="Streaming chat with Find and a saved draft" width="200">
+</p>
+
+## Why Hermes Mobile
+
+- 📱 **Continue anywhere.** Start on your PC and carry on from your phone, in the same session, model and reasoning level.
+- 🎙️ **Talk to it.** Review-first voice, or opt-in hands-free mode with spoken replies.
+- ⚡ **Live and in control.** Responses stream as they are written. Queue, steer or stop a turn, and approve actions on the go.
+- 🛟 **Never lose a thought.** Drafts and the outbox are saved on the phone and recover after dropped connections.
+- 🔒 **Yours alone.** Single-user and sideloaded, over HTTPS/WSS to your own gateway through your own tailnet. No cloud middleman.
+
+A native Android client for the Hermes Agent gateway. Pick up a conversation from Hermes Desktop, send messages or images from your phone, and follow responses as they stream. Hermes Mobile is a single-user, sideloaded app that connects over HTTPS and WSS to a compatible gateway.
+
+## How it works
+
+```mermaid
+flowchart LR
+    Phone["Hermes Mobile (Android)"] <-->|"HTTPS / WSS over your tailnet"| GW["Hermes gateway on your PC"]
+    GW <--> Agent["Hermes Agent and Desktop sessions"]
+    GW -.->|"optional ntfy"| Phone
+```
 A native Android client for the Hermes Agent gateway. Pick up a conversation from Hermes Desktop, send messages or images from your phone, and follow responses as they stream. Hermes Mobile is a single-user, sideloaded app that connects over HTTPS and WSS to a compatible gateway.
 
 ## Screenshots
@@ -12,6 +46,18 @@ A native Android client for the Hermes Agent gateway. Pick up a conversation fro
 </p>
 
 From left to right, Home, Chat, Settings, and Automatic Stops recovery. Captured from the Expo Web preview at phone width using synthetic data. The [hands-free voice design gallery](docs/designs/handsfree-v2/DESIGN.md) illustrates Android voice states.
+
+### Hands-free voice
+
+<p>
+  <img src="docs/designs/handsfree-v2/listening.png" alt="Listening" width="150">
+  <img src="docs/designs/handsfree-v2/speaking.png" alt="Speaking a reply" width="150">
+  <img src="docs/designs/handsfree-v2/paused.png" alt="Paused" width="150">
+  <img src="docs/designs/handsfree-v2/attachment.png" alt="Adding an attachment" width="150">
+  <img src="docs/designs/handsfree-v2/new-conversation.png" alt="Starting a new conversation" width="150">
+</p>
+
+Design renders of the hands-free states: listening, speaking, paused, attaching and starting fresh. Your conversation stays in the same chat throughout.
 
 ## Features
 
