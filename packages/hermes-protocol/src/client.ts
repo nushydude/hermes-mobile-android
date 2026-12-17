@@ -378,8 +378,10 @@ export class CanonicalClient {
       this.readyWaiters.clear();
     } catch (error) {
       if (generation === this.generation) {
-        this.channel.detach(new Error("Gateway connection lost"));
         this.socket = null;
+        this.channel.detach(new Error("Gateway connection lost"));
+        this.unboundEvents = [];
+        this.abortServerRequests();
         socket.close();
       }
       throw error;
@@ -1228,16 +1230,32 @@ export class CanonicalClient {
     if (this.serverRequests.has(request.id)) return true;
     const controller = new AbortController();
     this.serverRequests.set(request.id, controller);
+    const boundSocket = this.socket;
+    const boundGeneration = this.generation;
     const getSecret = this.opts.requestSecret;
     const method = request.method;
     void Promise.resolve()
       .then(() => getSecret(method, request.params, controller.signal))
       .then(
         (value) => {
-          if (!controller.signal.aborted) request.respond({ value });
+          if (
+            !controller.signal.aborted &&
+            boundSocket !== null &&
+            this.socket === boundSocket &&
+            this.generation === boundGeneration
+          ) {
+            request.respond({ value });
+          }
         },
         () => {
-          if (!controller.signal.aborted) request.fail(-32603, "Secure input was unavailable");
+          if (
+            !controller.signal.aborted &&
+            boundSocket !== null &&
+            this.socket === boundSocket &&
+            this.generation === boundGeneration
+          ) {
+            request.fail(-32603, "Secure input was unavailable");
+          }
         },
       )
       .finally(() => {

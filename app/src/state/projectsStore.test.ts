@@ -24,6 +24,31 @@ const deferred = <T = unknown>() => {
   return { promise, resolve, reject };
 };
 
+function makeStateResponse(
+  roomId: string,
+  name: string,
+  members: Array<{ member_id: string; display_name?: string }>,
+  pendingActions: Array<Record<string, unknown>>,
+  extraDriver: Record<string, unknown> = {},
+) {
+  return {
+    room: {
+      room_id: roomId,
+      name,
+      members,
+    },
+    driver_status: {
+      running: true,
+      working: pendingActions.length === 0,
+      blocked: pendingActions.length > 0,
+      counts: { blocked: pendingActions.length },
+      pending_actions: pendingActions,
+      peer_routes: [],
+      ...extraDriver,
+    },
+  };
+}
+
 beforeEach(() => {
   m.epoch++;
   m.request.mockReset();
@@ -31,7 +56,7 @@ beforeEach(() => {
 });
 
 describe("projectsStore", () => {
-  it("parses projects, project sessions, and multi-agent groups with driver status", async () => {
+  it("parses projects, project sessions, and multi-agent groups with full pending approval context", async () => {
     const listener = vi.fn();
     const unsub = projectsStore.subscribe(listener);
 
@@ -125,46 +150,31 @@ describe("projectsStore", () => {
       }
       if (method === "groups.state") {
         if (params?.room_id === "room-1") {
-          return {
-            room: {
-              room_id: "room-1",
-              name: "Release War Room",
-              members: [{ member_id: "m-1" }, { member_id: "m-2" }, { member_id: "m-3" }],
-            },
-            driver_status: {
-              running: true,
-              working: false,
-              blocked: true,
-              counts: { blocked: 1 },
-              pending_actions: [
-                {
-                  kind: "approval",
-                  member_id: "m-2",
-                  task_id: "task-99",
-                  execution_generation: 3,
-                  request_id: "req-42",
-                },
-              ],
-              peer_routes: [],
-            },
-          };
+          return makeStateResponse(
+            "room-1",
+            "Release War Room",
+            [
+              { member_id: "m-1", display_name: "Lead" },
+              { member_id: "m-2", display_name: "QA" },
+              { member_id: "m-3", display_name: "Ops" },
+            ],
+            [
+              {
+                kind: "approval",
+                member_id: "m-2",
+                task_id: "task-99",
+                execution_generation: 3,
+                request_id: "req-42",
+                command: "npm run release:check",
+                scope: "/workspace/hermes-mobile",
+              },
+            ],
+          );
         }
         if (params?.room_id === "room-2") {
-          return {
-            room: {
-              room_id: "room-2",
-              name: "Research Squad",
-              members: [{ member_id: "m-4" }],
-            },
-            driver_status: {
-              running: true,
-              working: true,
-              blocked: false,
-              counts: { running: 1 },
-              pending_actions: [],
-              peer_routes: [],
-            },
-          };
+          return makeStateResponse("room-2", "Research Squad", [{ member_id: "m-4" }], [], {
+            working: true,
+          });
         }
       }
       throw new Error(`Unexpected method: ${method}`);
@@ -198,6 +208,20 @@ describe("projectsStore", () => {
         status: "blocked",
         pendingApprovals: 1,
         memberCount: 3,
+        pendingDetailsMissing: false,
+        pendingActions: [
+          {
+            actionId: "req-42",
+            requestId: "req-42",
+            memberId: "m-2",
+            memberLabel: "QA",
+            taskId: "task-99",
+            executionGeneration: 3,
+            commandPreview: "npm run release:check",
+            scope: "/workspace/hermes-mobile",
+            hasActionDetails: true,
+          },
+        ],
       },
       {
         id: "room-2",
@@ -205,6 +229,8 @@ describe("projectsStore", () => {
         status: "running",
         pendingApprovals: 0,
         memberCount: 1,
+        pendingDetailsMissing: false,
+        pendingActions: [],
       },
     ]);
     expect(listener).toHaveBeenCalled();
@@ -213,7 +239,6 @@ describe("projectsStore", () => {
   it("degrades gracefully on -32601 unsupported RPC errors and surfaces real failures", async () => {
     const unsupported = Object.assign(new Error("Method not found"), { code: -32601 });
 
-    // Both projects.list and groups.list unsupported -> empty lists, no error
     m.request.mockRejectedValue(unsupported);
     await projectsStore.refresh(m.epoch);
 
@@ -223,7 +248,6 @@ describe("projectsStore", () => {
     expect(snap.projects).toEqual([]);
     expect(snap.groups).toEqual([]);
 
-    // Primary succeeds while secondary project_sessions / groups.state return -32601
     m.request.mockImplementation(async (method: string) => {
       if (method === "projects.list") {
         return {
@@ -256,10 +280,17 @@ describe("projectsStore", () => {
     expect(snap.error).toBeNull();
     expect(snap.projects).toEqual([{ id: "p-1", name: "Solo", cwd: "/tmp/solo", sessionIds: [] }]);
     expect(snap.groups).toEqual([
-      { id: "r-1", name: "Alpha Room", status: "idle", pendingApprovals: 0, memberCount: 2 },
+      {
+        id: "r-1",
+        name: "Alpha Room",
+        status: "idle",
+        pendingApprovals: 0,
+        memberCount: 2,
+        pendingActions: [],
+        pendingDetailsMissing: false,
+      },
     ]);
 
-    // Real network failure across all primary endpoints surfaces error
     m.request.mockRejectedValue(new Error("Gateway offline"));
     await projectsStore.refresh(m.epoch);
     snap = projectsStore.getSnapshot();
@@ -281,7 +312,6 @@ describe("projectsStore", () => {
     const pending = projectsStore.refresh(epoch);
     expect(projectsStore.getSnapshot().refreshing).toBe(true);
 
-    // Advance epoch before primary resolves -> stale result discarded
     m.epoch++;
     primaryGate.resolve({
       projects: [{ id: "stale-proj", slug: "stale", name: "Stale", created_at: 1 }],
@@ -291,106 +321,499 @@ describe("projectsStore", () => {
     expect(projectsStore.getSnapshot().projects).toEqual([]);
     expect(projectsStore.getSnapshot().refreshing).toBe(false);
 
-    // Stale epoch before refresh does not issue any RPC
     m.request.mockClear();
     await projectsStore.refresh(m.epoch - 1);
     expect(m.request).not.toHaveBeenCalled();
   });
 
-  it("approves pending group actions with exact contract params and stops groups with epoch fencing", async () => {
+  it("binds room approval to exact target among two requests and handles reordered arrivals", async () => {
+    const actionA = {
+      kind: "approval",
+      member_id: "m-alpha",
+      task_id: "task-a",
+      execution_generation: 2,
+      request_id: "req-a",
+      command: "echo alpha",
+      scope: "/repo/a",
+    };
+    const actionB = {
+      kind: "approval",
+      member_id: "m-beta",
+      task_id: "task-b",
+      execution_generation: 5,
+      request_id: "req-b",
+      command: "rm -rf /tmp/b",
+      scope: "/repo/b",
+    };
+
     m.request.mockImplementation(async (method: string) => {
       if (method === "projects.list") return { projects: [] };
       if (method === "groups.list") {
         return {
           rooms: [
             {
-              room_id: "room-ops",
-              name: "Ops Room",
-              members: [{ member_id: "m1" }, { member_id: "m2" }],
-              authority_gateway_id: "gw",
-              authority_epoch: 1,
-              revision: 1,
-              created_at: 1,
-              updated_at: 2,
+              room_id: "room-2req",
+              name: "Dual Room",
+              members: [{ member_id: "m-alpha" }, { member_id: "m-beta" }],
             },
           ],
         };
       }
       if (method === "groups.state") {
-        return {
-          room: {
-            room_id: "room-ops",
-            name: "Ops Room",
-            members: [{ member_id: "m1" }, { member_id: "m2" }],
-          },
-          driver_status: {
-            running: true,
-            working: false,
-            blocked: true,
-            counts: { blocked: 1 },
-            pending_actions: [
-              {
-                kind: "approval",
-                member_id: "m1",
-                task_id: "t-7",
-                execution_generation: 2,
-                request_id: "apr-123",
-              },
-            ],
-            peer_routes: [],
-          },
-        };
+        return makeStateResponse(
+          "room-2req",
+          "Dual Room",
+          [{ member_id: "m-alpha" }, { member_id: "m-beta" }],
+          [actionA, actionB],
+        );
       }
       return {};
     });
 
     await projectsStore.refresh(m.epoch);
-    expect(projectsStore.getSnapshot().groups[0]).toMatchObject({
-      id: "room-ops",
-      status: "blocked",
-      pendingApprovals: 1,
+    const initialActions = projectsStore.getSnapshot().groups[0].pendingActions;
+    expect(initialActions).toHaveLength(2);
+
+    // Submit decision for B (at index 1), while revalidation returns reordered [B, A]
+    m.request.mockReset();
+    m.request
+      .mockResolvedValueOnce(
+        makeStateResponse(
+          "room-2req",
+          "Dual Room",
+          [{ member_id: "m-alpha" }, { member_id: "m-beta" }],
+          [actionB, actionA],
+        ),
+      )
+      .mockResolvedValueOnce({ approved: true, result: { accepted: true } });
+
+    const outcomeB = await projectsStore.submitGroupApproval(
+      {
+        roomId: "room-2req",
+        actionId: initialActions[1].actionId,
+        memberId: "m-beta",
+        taskId: "task-b",
+        executionGeneration: 5,
+        choice: "once",
+      },
+      m.epoch,
+    );
+
+    expect(outcomeB).toMatchObject({ status: "approved", approved: true, stillPending: false });
+    expect(m.request).toHaveBeenNthCalledWith(2, "groups.approve", {
+      room_id: "room-2req",
+      member_id: "m-beta",
+      task_id: "task-b",
+      execution_generation: 5,
+      choice: "once",
+      request_id: "req-b",
     });
 
-    m.request.mockReset();
-    m.request.mockResolvedValueOnce({ approved: true, result: {} });
+    // Only B was consumed; A remains intact
+    expect(projectsStore.getSnapshot().groups[0].pendingApprovals).toBe(1);
+    expect(projectsStore.getSnapshot().groups[0].pendingActions.map((a) => a.actionId)).toEqual([
+      "req-a",
+    ]);
 
-    const approved = await projectsStore.approveGroup("room-ops", m.epoch);
-    expect(approved).toBe(true);
-    expect(m.request).toHaveBeenCalledWith("groups.approve", {
-      room_id: "room-ops",
-      member_id: "m1",
-      task_id: "t-7",
+    // Now test reordered arrival for A when B reappears at index 0
+    m.request.mockReset();
+    m.request
+      .mockResolvedValueOnce(
+        makeStateResponse(
+          "room-2req",
+          "Dual Room",
+          [{ member_id: "m-alpha" }, { member_id: "m-beta" }],
+          [actionB, actionA],
+        ),
+      )
+      .mockResolvedValueOnce({ approved: true, result: {} });
+
+    const outcomeA = await projectsStore.submitGroupApproval(
+      {
+        roomId: "room-2req",
+        actionId: initialActions[0].actionId,
+        memberId: "m-alpha",
+        taskId: "task-a",
+        executionGeneration: 2,
+        choice: "once",
+      },
+      m.epoch,
+    );
+
+    expect(outcomeA.approved).toBe(true);
+    expect(m.request).toHaveBeenNthCalledWith(2, "groups.approve", {
+      room_id: "room-2req",
+      member_id: "m-alpha",
+      task_id: "task-a",
       execution_generation: 2,
       choice: "once",
-      request_id: "apr-123",
+      request_id: "req-a",
     });
-    expect(projectsStore.getSnapshot().groups[0]).toMatchObject({
-      id: "room-ops",
-      status: "running",
-      pendingApprovals: 0,
+    // B must NOT be substituted or dropped when A was approved
+    expect(projectsStore.getSnapshot().groups[0].pendingActions.map((a) => a.actionId)).toEqual([
+      "req-b",
+    ]);
+  });
+
+  it("refuses substitution when action A was resolved on Desktop while B remains", async () => {
+    const actionA = {
+      kind: "approval",
+      member_id: "m-1",
+      task_id: "t-1",
+      execution_generation: 1,
+      request_id: "req-a",
+      command: "echo a",
+    };
+    const actionB = {
+      kind: "approval",
+      member_id: "m-2",
+      task_id: "t-2",
+      execution_generation: 1,
+      request_id: "req-b",
+      command: "echo b",
+    };
+
+    m.request.mockImplementation(async (method: string) => {
+      if (method === "projects.list") return { projects: [] };
+      if (method === "groups.list") {
+        return { rooms: [{ room_id: "room-desk", name: "Desktop Room", members: [] }] };
+      }
+      if (method === "groups.state") {
+        return makeStateResponse("room-desk", "Desktop Room", [], [actionA, actionB]);
+      }
+      return {};
     });
 
-    // Stop group with exact contract params
-    m.request.mockResolvedValueOnce({ cancelled: 2 });
-    const stopped = await projectsStore.stopGroup("room-ops", m.epoch);
-    expect(stopped).toBe(true);
-    expect(m.request).toHaveBeenLastCalledWith("groups.stop", {
-      room_id: "room-ops",
-      cancel_id: expect.stringMatching(/^ops-stop-/),
+    await projectsStore.refresh(m.epoch);
+    m.request.mockReset();
+
+    // Desktop resolved A before mobile tapped Allow once on A; only B remains
+    m.request.mockResolvedValueOnce(makeStateResponse("room-desk", "Desktop Room", [], [actionB]));
+
+    const outcome = await projectsStore.submitGroupApproval(
+      {
+        roomId: "room-desk",
+        actionId: "req-a",
+        memberId: "m-1",
+        taskId: "t-1",
+        executionGeneration: 1,
+        choice: "once",
+      },
+      m.epoch,
+    );
+
+    expect(outcome).toMatchObject({
+      status: "already_resolved",
+      approved: false,
+      reconciled: true,
+      stillPending: false,
     });
-    expect(projectsStore.getSnapshot().groups[0]).toMatchObject({
-      id: "room-ops",
-      status: "stopped",
-      pendingApprovals: 0,
+    // Must NEVER call groups.approve (and must NOT substitute B!)
+    expect(m.request).toHaveBeenCalledTimes(1);
+    expect(m.request).toHaveBeenCalledWith("groups.state", { room_id: "room-desk" });
+    expect(projectsStore.getSnapshot().groups[0].pendingApprovals).toBe(1);
+    expect(projectsStore.getSnapshot().groups[0].pendingActions.map((a) => a.actionId)).toEqual([
+      "req-b",
+    ]);
+  });
+
+  it("rejects stale execution_generation on revalidation without calling groups.approve", async () => {
+    m.request.mockImplementation(async (method: string) => {
+      if (method === "projects.list") return { projects: [] };
+      if (method === "groups.list") {
+        return { rooms: [{ room_id: "room-gen", name: "Gen Room", members: [] }] };
+      }
+      if (method === "groups.state") {
+        return makeStateResponse(
+          "room-gen",
+          "Gen Room",
+          [],
+          [
+            {
+              kind: "approval",
+              member_id: "m-1",
+              task_id: "t-1",
+              execution_generation: 4,
+              request_id: "req-1",
+              command: "git status",
+            },
+          ],
+        );
+      }
+      return {};
     });
 
-    // Stale epoch on stopGroup / approveGroup returns false and does not send RPC
-    const callsBefore = m.request.mock.calls.length;
-    expect(await projectsStore.stopGroup("room-ops", m.epoch - 1)).toBe(false);
-    expect(await projectsStore.approveGroup("room-ops", m.epoch - 1)).toBe(false);
-    expect(m.request.mock.calls.length).toBe(callsBefore);
+    await projectsStore.refresh(m.epoch);
+    m.request.mockReset();
 
-    // In-flight epoch change fences stopGroup state mutation and returns false
+    // Server moved to execution_generation: 5
+    m.request.mockResolvedValueOnce(
+      makeStateResponse(
+        "room-gen",
+        "Gen Room",
+        [],
+        [
+          {
+            kind: "approval",
+            member_id: "m-1",
+            task_id: "t-1",
+            execution_generation: 5,
+            request_id: "req-1",
+            command: "git status",
+          },
+        ],
+      ),
+    );
+
+    const outcome = await projectsStore.submitGroupApproval(
+      {
+        roomId: "room-gen",
+        actionId: "req-1",
+        memberId: "m-1",
+        taskId: "t-1",
+        executionGeneration: 4,
+        choice: "once",
+      },
+      m.epoch,
+    );
+
+    expect(outcome).toMatchObject({
+      status: "stale_generation",
+      approved: false,
+      reconciled: true,
+      stillPending: true,
+    });
+    expect(m.request).toHaveBeenCalledTimes(1);
+    expect(projectsStore.getSnapshot().groups[0].pendingActions[0].executionGeneration).toBe(5);
+  });
+
+  it("handles explicit denial and reconciles { approved: false, result: {} } negative receipt via groups.state", async () => {
+    const actionA = {
+      kind: "approval",
+      member_id: "m-1",
+      task_id: "t-1",
+      execution_generation: 2,
+      request_id: "req-a",
+      command: "curl https://example.com",
+    };
+    const actionB = {
+      kind: "approval",
+      member_id: "m-2",
+      task_id: "t-2",
+      execution_generation: 2,
+      request_id: "req-b",
+      command: "ls -la",
+    };
+
+    m.request.mockImplementation(async (method: string) => {
+      if (method === "projects.list") return { projects: [] };
+      if (method === "groups.list") {
+        return { rooms: [{ room_id: "room-neg", name: "Neg Room", members: [] }] };
+      }
+      if (method === "groups.state") {
+        return makeStateResponse("room-neg", "Neg Room", [], [actionA, actionB]);
+      }
+      return {};
+    });
+
+    await projectsStore.refresh(m.epoch);
+
+    // 1. Negative receipt { approved: false, result: {} } must NOT optimistically decrement pendingApprovals!
+    m.request.mockReset();
+    m.request
+      .mockResolvedValueOnce(makeStateResponse("room-neg", "Neg Room", [], [actionA, actionB]))
+      .mockResolvedValueOnce({ approved: false, result: {} })
+      .mockResolvedValueOnce(makeStateResponse("room-neg", "Neg Room", [], [actionA, actionB]));
+
+    const negOutcome = await projectsStore.submitGroupApproval(
+      {
+        roomId: "room-neg",
+        actionId: "req-a",
+        memberId: "m-1",
+        taskId: "t-1",
+        executionGeneration: 2,
+        choice: "once",
+      },
+      m.epoch,
+    );
+
+    expect(negOutcome).toMatchObject({
+      status: "rejected",
+      approved: false,
+      reconciled: true,
+      stillPending: true,
+    });
+    expect(projectsStore.getSnapshot().groups[0].pendingApprovals).toBe(2);
+    expect(projectsStore.getSnapshot().groups[0].pendingActions).toHaveLength(2);
+
+    // 2. Explicit denial sends choice: "deny" and reconciles via groups.state
+    m.request.mockReset();
+    m.request
+      .mockResolvedValueOnce(makeStateResponse("room-neg", "Neg Room", [], [actionA, actionB]))
+      .mockResolvedValueOnce({ approved: false, result: { decision: "denied" } })
+      .mockResolvedValueOnce(makeStateResponse("room-neg", "Neg Room", [], [actionB]));
+
+    const denyOutcome = await projectsStore.submitGroupApproval(
+      {
+        roomId: "room-neg",
+        actionId: "req-a",
+        memberId: "m-1",
+        taskId: "t-1",
+        executionGeneration: 2,
+        choice: "deny",
+      },
+      m.epoch,
+    );
+
+    expect(denyOutcome).toMatchObject({
+      status: "denied",
+      approved: false,
+      reconciled: true,
+      stillPending: false,
+    });
+    expect(m.request).toHaveBeenNthCalledWith(2, "groups.approve", {
+      room_id: "room-neg",
+      member_id: "m-1",
+      task_id: "t-1",
+      execution_generation: 2,
+      choice: "deny",
+      request_id: "req-a",
+    });
+    expect(projectsStore.getSnapshot().groups[0].pendingApprovals).toBe(1);
+    expect(projectsStore.getSnapshot().groups[0].pendingActions.map((a) => a.actionId)).toEqual([
+      "req-b",
+    ]);
+  });
+
+  it("reconciles lost acknowledgments via groups.state and prevents duplicate in-flight submits", async () => {
+    const pendingAction = {
+      kind: "approval",
+      member_id: "m-1",
+      task_id: "t-1",
+      execution_generation: 3,
+      request_id: "req-lost",
+      command: "deploy.sh",
+    };
+
+    m.request.mockImplementation(async (method: string) => {
+      if (method === "projects.list") return { projects: [] };
+      if (method === "groups.list") {
+        return { rooms: [{ room_id: "room-ack", name: "Ack Room", members: [] }] };
+      }
+      if (method === "groups.state") {
+        return makeStateResponse("room-ack", "Ack Room", [], [pendingAction]);
+      }
+      return {};
+    });
+
+    await projectsStore.refresh(m.epoch);
+
+    // Lost ack while first submission is in-flight: second tap is rejected immediately
+    const approveGate = deferred<unknown>();
+    m.request.mockReset();
+    m.request
+      .mockResolvedValueOnce(makeStateResponse("room-ack", "Ack Room", [], [pendingAction]))
+      .mockReturnValueOnce(approveGate.promise)
+      .mockResolvedValueOnce(makeStateResponse("room-ack", "Ack Room", [], [pendingAction]));
+
+    const first = projectsStore.submitGroupApproval(
+      {
+        roomId: "room-ack",
+        actionId: "req-lost",
+        memberId: "m-1",
+        taskId: "t-1",
+        executionGeneration: 3,
+        choice: "once",
+      },
+      m.epoch,
+    );
+
+    const duplicate = await projectsStore.submitGroupApproval(
+      {
+        roomId: "room-ack",
+        actionId: "req-lost",
+        memberId: "m-1",
+        taskId: "t-1",
+        executionGeneration: 3,
+        choice: "once",
+      },
+      m.epoch,
+    );
+    expect(duplicate).toMatchObject({ status: "in_flight", approved: false });
+    expect(projectsStore.getSnapshot().inFlightApprovalKeys).toContain("room-ack::req-lost");
+
+    approveGate.reject(new Error("Request timed out"));
+    const lostOutcome = await first;
+
+    expect(lostOutcome).toMatchObject({
+      status: "lost_ack",
+      approved: false,
+      reconciled: true,
+      stillPending: true,
+    });
+    expect(projectsStore.getSnapshot().inFlightApprovalKeys).toEqual([]);
+    expect(projectsStore.getSnapshot().groups[0].pendingApprovals).toBe(1);
+  });
+
+  it("stops groups with epoch fencing and refuses incomplete or unsupported approvals", async () => {
+    const unsupported = Object.assign(new Error("Method not found"), { code: -32601 });
+
+    // Incomplete pending action (missing command preview & member/task) sets hasActionDetails: false
+    m.request.mockImplementation(async (method: string) => {
+      if (method === "projects.list") return { projects: [] };
+      if (method === "groups.list") {
+        return {
+          rooms: [{ room_id: "room-bad", name: "Bad Room", members: [{ member_id: "m1" }] }],
+        };
+      }
+      if (method === "groups.state") {
+        return makeStateResponse(
+          "room-bad",
+          "Bad Room",
+          [{ member_id: "m1" }],
+          [{ kind: "approval", member_id: "", task_id: "" }],
+        );
+      }
+      return {};
+    });
+
+    await projectsStore.refresh(m.epoch);
+    expect(projectsStore.getSnapshot().groups[0].pendingDetailsMissing).toBe(true);
+    expect(projectsStore.getSnapshot().groups[0].pendingActions[0].hasActionDetails).toBe(false);
+
+    // Invalid input does not issue any RPC
+    m.request.mockReset();
+    const invalidOutcome = await projectsStore.submitGroupApproval(
+      {
+        roomId: "room-bad",
+        actionId: "x",
+        memberId: "",
+        taskId: "",
+        executionGeneration: 0,
+        choice: "once",
+      },
+      m.epoch,
+    );
+    expect(invalidOutcome.status).toBe("invalid_request");
+    expect(m.request).not.toHaveBeenCalled();
+
+    // Unsupported RPCs
+    m.request.mockRejectedValue(unsupported);
+    const unsupOutcome = await projectsStore.submitGroupApproval(
+      {
+        roomId: "room-unsup",
+        actionId: "a-1",
+        memberId: "m-1",
+        taskId: "t-1",
+        executionGeneration: 1,
+        choice: "once",
+      },
+      m.epoch,
+    );
+    expect(unsupOutcome.status).toBe("unsupported");
+    expect(await projectsStore.stopGroup("room-unsup", m.epoch)).toBe(false);
+
+    // Stop group with epoch fencing
     const stopGate = deferred<{ cancelled: number }>();
     const currentEpoch = m.epoch;
     m.request.mockReset();
@@ -404,18 +827,11 @@ describe("projectsStore", () => {
               name: "Fenced Room",
               members: [{ member_id: "m1" }],
               status: "running",
-              authority_gateway_id: "gw",
-              authority_epoch: 1,
-              revision: 1,
-              created_at: 1,
-              updated_at: 2,
             },
           ],
         };
       }
-      if (method === "groups.state") {
-        throw Object.assign(new Error("Method not found"), { code: -32601 });
-      }
+      if (method === "groups.state") throw unsupported;
       if (method === "groups.stop") return stopGate.promise;
       return {};
     });
@@ -423,64 +839,13 @@ describe("projectsStore", () => {
     await projectsStore.refresh(currentEpoch);
     expect(projectsStore.getSnapshot().groups[0].status).toBe("running");
 
+    // Stale epoch before stopGroup
+    expect(await projectsStore.stopGroup("room-fenced", currentEpoch - 1)).toBe(false);
+
     const pendingStop = projectsStore.stopGroup("room-fenced", currentEpoch);
     m.epoch++;
     stopGate.resolve({ cancelled: 1 });
     expect(await pendingStop).toBe(false);
-
-    // Status remains "running" because epoch changed while stopGroup was in-flight
     expect(projectsStore.getSnapshot().groups[0].status).toBe("running");
-  });
-
-  it("returns false without calling groups.approve when no pending approval exists or RPC is unsupported", async () => {
-    const unsupported = Object.assign(new Error("Method not found"), { code: -32601 });
-
-    // groups.state returns empty pending_actions -> returns false, never calls groups.approve
-    m.request.mockImplementation(async (method: string) => {
-      if (method === "groups.state") {
-        return {
-          room: { room_id: "room-empty", name: "Empty Room", members: [{ member_id: "m1" }] },
-          driver_status: {
-            running: true,
-            working: false,
-            blocked: false,
-            pending_actions: [],
-          },
-        };
-      }
-      throw new Error(`Unexpected RPC call: ${method}`);
-    });
-
-    expect(await projectsStore.approveGroup("room-empty", m.epoch)).toBe(false);
-    expect(m.request).toHaveBeenCalledTimes(1);
-    expect(m.request).toHaveBeenCalledWith("groups.state", { room_id: "room-empty" });
-
-    // groups.state returns pending approval missing member_id/task_id -> returns false, never calls groups.approve
-    m.request.mockReset();
-    m.request.mockImplementation(async (method: string) => {
-      if (method === "groups.state") {
-        return {
-          room: { room_id: "room-bad", name: "Bad Room", members: [{ member_id: "m1" }] },
-          driver_status: {
-            running: true,
-            working: false,
-            blocked: true,
-            pending_actions: [{ kind: "approval", member_id: "", task_id: "" }],
-          },
-        };
-      }
-      throw new Error(`Unexpected RPC call: ${method}`);
-    });
-
-    expect(await projectsStore.approveGroup("room-bad", m.epoch)).toBe(false);
-    expect(m.request).toHaveBeenCalledTimes(1);
-    expect(m.request).toHaveBeenCalledWith("groups.state", { room_id: "room-bad" });
-
-    // -32601 on groups.state and groups.stop -> returns false
-    m.request.mockReset();
-    m.request.mockRejectedValue(unsupported);
-
-    expect(await projectsStore.approveGroup("room-unsup", m.epoch)).toBe(false);
-    expect(await projectsStore.stopGroup("room-unsup", m.epoch)).toBe(false);
   });
 });

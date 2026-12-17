@@ -171,7 +171,7 @@ vi.mock("../notifications", () => ({
   notifyEvent: vi.fn(async () => {}),
   reconcileSnapshot: vi.fn(async () => {}),
 }));
-import { AppManager } from "./index";
+import { AppManager, MAX_AUTO_CONFIRM_PAGES } from "./index";
 import { conversationDiagnostics } from "./conversationDiagnostics";
 import { VoiceEntryTransaction } from "../components/voiceEntryTransaction";
 import { consumeVoiceEntry } from "../components/newSessionIntent";
@@ -1400,10 +1400,20 @@ it("ignores availability reads after navigation and a reconnect snapshot, and pr
     expect(manager.getState().chats.b).toMatchObject({
       messages: [{ row_id: 2 }],
       cursor: undefined,
+      transcriptIncomplete: true,
+      transcriptSyncError: "unavailable",
     });
     expect(manager.getState().historyOpenError).toBe(false);
-    await manager.loadEarlier("b");
-    expect(pending).toHaveLength(3);
+    const retry = manager.loadEarlier("b");
+    expect(pending).toHaveLength(4);
+    pending[3].resolve({ rows: [{ row_id: 2 }], next_cursor: null });
+    await retry;
+    expect(manager.getState().chats.b).toMatchObject({
+      messages: [{ row_id: 2 }],
+      cursor: null,
+      transcriptIncomplete: false,
+      transcriptSyncError: null,
+    });
   } finally {
     manager.dispose();
   }
@@ -4341,4 +4351,589 @@ it("dismisses review summaries individually or all at once and schedules persist
   manager.dismissReviewSummary("s1");
   expect(manager.getState().chats.s1?.reviewSummaries).toEqual([]);
   manager.dispose();
+});
+
+describe("AUD-607 bounded transcript confirmation and retry", () => {
+  it("stops within MAX_AUTO_CONFIRM_PAGES on the 80-disjoint-page probe, preserves resume rows, and continues safely via loadOlder", async () => {
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const client = mocks.clients[0];
+    const resumeRow = { row_id: "resume-only", role: "assistant", text: "Preserved resume row" };
+    client.openSession = async (session_id: string) => {
+      const snapshot = { session_id, messages: [resumeRow] };
+      client.opts.onSnapshot(session_id, snapshot, "resume");
+      return snapshot;
+    };
+    const requestedCursors: Array<string | undefined> = [];
+    const baseRequest = client.request.bind(client);
+    client.request = (method: string, params: any) => {
+      if (method !== "session.transcript") return baseRequest(method, params);
+      requestedCursors.push(params.cursor);
+      const pageIndex = params.cursor ? Number(String(params.cursor).replace("page-", "")) : 0;
+      const rows = Array.from({ length: 10 }, (_, idx) => ({
+        row_id: 8000 - pageIndex * 10 - idx,
+        text: `page-${pageIndex}-row-${idx}`,
+      }));
+      return Promise.resolve({
+        rows,
+        next_cursor: pageIndex < 79 ? `page-${pageIndex + 1}` : null,
+      });
+    };
+
+    await manager.openSession("s");
+    await flush();
+
+    expect(requestedCursors).toHaveLength(MAX_AUTO_CONFIRM_PAGES);
+    expect(requestedCursors).toEqual([undefined, "page-1", "page-2", "page-3"]);
+    expect(manager.getState().chats.s).toMatchObject({
+      messages: [resumeRow],
+      cursor: "page-4",
+      transcriptIncomplete: true,
+    });
+    expect(manager.getState().chats.s.transcriptSyncError).toBeTruthy();
+
+    await manager.loadOlder("s");
+    expect(requestedCursors).toEqual([undefined, "page-1", "page-2", "page-3", "page-4"]);
+    expect(manager.getState().chats.s.cursor).toBe("page-5");
+    expect(manager.getState().chats.s.transcriptSyncError).toBeNull();
+    expect(manager.getState().chats.s.messages).toContainEqual(resumeRow);
+    manager.dispose();
+  });
+
+  it("stops within the 200-row budget and 5000ms time budget", async () => {
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const client = mocks.clients[0];
+    const resumeRow = { row_id: "resume-row", text: "keep" };
+    client.openSession = async (session_id: string) => {
+      const snapshot = { session_id, messages: [resumeRow] };
+      client.opts.onSnapshot(session_id, snapshot, "resume");
+      return snapshot;
+    };
+    const rowRequests: Array<string | undefined> = [];
+    const baseRequest = client.request.bind(client);
+    client.request = (method: string, params: any) => {
+      if (method !== "session.transcript") return baseRequest(method, params);
+      rowRequests.push(params.cursor);
+      return Promise.resolve({
+        rows: Array.from({ length: 120 }, (_, i) => ({ row_id: `big-${rowRequests.length}-${i}` })),
+        next_cursor: `next-${rowRequests.length}`,
+      });
+    };
+    await manager.openSession("s-rows");
+    await flush();
+    expect(rowRequests).toHaveLength(2); // 240 >= 200 rows -> stops before page 3
+    expect(manager.getState().chats["s-rows"]).toMatchObject({
+      messages: [resumeRow],
+      cursor: "next-2",
+      transcriptIncomplete: true,
+    });
+
+    let now = 1000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const timeRequests: Array<string | undefined> = [];
+      client.request = (method: string, params: any) => {
+        if (method !== "session.transcript") return baseRequest(method, params);
+        timeRequests.push(params.cursor);
+        now += 6000;
+        return Promise.resolve({
+          rows: [{ row_id: `time-${timeRequests.length}` }],
+          next_cursor: `t-${timeRequests.length}`,
+        });
+      };
+      await manager.openSession("s-time");
+      await flush();
+      expect(timeRequests).toHaveLength(1);
+      expect(manager.getState().chats["s-time"]).toMatchObject({
+        messages: [resumeRow],
+        cursor: "t-1",
+        transcriptIncomplete: true,
+      });
+    } finally {
+      nowSpy.mockRestore();
+      manager.dispose();
+    }
+  });
+
+  it("preserves visible rows and retains oldest confirmed cursor on malformed page, failing page, repeated cursor, and disjoint exhaustion", async () => {
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const client = mocks.clients[0];
+    const resumeRow = {
+      row_id: 1,
+      role: "user",
+      content: [{ type: "image", path: "uploads/inline.png" }],
+    };
+    client.openSession = async (session_id: string) => {
+      const snapshot = { session_id, messages: [resumeRow] };
+      client.opts.onSnapshot(session_id, snapshot, "resume");
+      return snapshot;
+    };
+    const baseRequest = client.request.bind(client);
+
+    // 1. Disjoint exhaustion (next_cursor: null with no overlap) + explicit loadOlder retry when cursor is null
+    let allowOverlap = false;
+    client.request = (method: string, params: any) => {
+      if (method !== "session.transcript") return baseRequest(method, params);
+      if (allowOverlap) {
+        return Promise.resolve({
+          rows: [
+            { row_id: 1, truncated: true },
+            { row_id: 2, text: "newer" },
+          ],
+          next_cursor: null,
+        });
+      }
+      return Promise.resolve({ rows: [{ row_id: 99 }], next_cursor: null });
+    };
+    await manager.openSession("s-disjoint");
+    await flush();
+    expect(manager.getState().chats["s-disjoint"]).toMatchObject({
+      messages: [resumeRow],
+      cursor: null,
+      transcriptIncomplete: true,
+    });
+    expect(manager.getState().chats["s-disjoint"].transcriptSyncError).toBeTruthy();
+
+    allowOverlap = true;
+    await manager.loadOlder("s-disjoint");
+    expect(manager.getState().chats["s-disjoint"]).toMatchObject({
+      messages: [resumeRow, { row_id: 2, text: "newer" }],
+      cursor: null,
+      transcriptIncomplete: false,
+      transcriptSyncError: null,
+    });
+
+    // 2. Malformed page
+    client.request = (method: string, params: any) =>
+      method === "session.transcript"
+        ? Promise.resolve({ invalid: true })
+        : baseRequest(method, params);
+    await manager.openSession("s-malformed");
+    await flush();
+    expect(manager.getState().chats["s-malformed"]).toMatchObject({
+      messages: [resumeRow],
+      transcriptIncomplete: true,
+    });
+    expect(manager.getState().chats["s-malformed"].transcriptSyncError).toContain("malformed");
+
+    // 3. Failing second page retains first page cursor
+    client.request = (method: string, params: any) => {
+      if (method !== "session.transcript") return baseRequest(method, params);
+      if (!params.cursor) return Promise.resolve({ rows: [{ row_id: 50 }], next_cursor: "c1" });
+      return Promise.reject(new Error("page 2 failed"));
+    };
+    await manager.openSession("s-fail2");
+    await flush();
+    expect(manager.getState().chats["s-fail2"]).toMatchObject({
+      messages: [resumeRow],
+      cursor: "c1",
+      transcriptIncomplete: true,
+      transcriptSyncError: "page 2 failed",
+    });
+
+    // 4. Repeated cursor stops and records error while retaining cursor
+    client.request = (method: string, params: any) =>
+      method === "session.transcript"
+        ? Promise.resolve({ rows: [{ row_id: 50 }], next_cursor: "loop-cursor" })
+        : baseRequest(method, params);
+    await manager.openSession("s-loop");
+    await flush();
+    expect(manager.getState().chats["s-loop"]).toMatchObject({
+      messages: [resumeRow],
+      cursor: "loop-cursor",
+      transcriptIncomplete: true,
+    });
+    expect(manager.getState().chats["s-loop"].transcriptSyncError).toContain("repeated cursor");
+    manager.dispose();
+  });
+
+  it("handles server reset mid-confirmation and ignores late pages after gateway switch", async () => {
+    mocks.rows = new Map();
+    mocks.secure.set("hermes.baseUrl", "https://a.test");
+    mocks.secure.set("hermes.token", "secret-a");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const clientA = mocks.clients[0];
+    clientA.openSession = async (session_id: string) => {
+      const snapshot = { session_id, messages: [{ row_id: 1 }] };
+      clientA.opts.onSnapshot(session_id, snapshot, "resume");
+      return snapshot;
+    };
+    const baseRequest = clientA.request.bind(clientA);
+    clientA.request = (method: string, params: any) => {
+      if (method !== "session.transcript") return baseRequest(method, params);
+      if (!params.cursor) return Promise.resolve({ rows: [{ row_id: 2 }], next_cursor: "c1" });
+      return Promise.resolve({ rows: [{ row_id: 10 }], next_cursor: "c2", reset: true });
+    };
+    await manager.openSession("s-reset");
+    await flush();
+    expect(manager.getState().chats["s-reset"]).toMatchObject({
+      messages: [{ row_id: 10 }],
+      cursor: "c2",
+      transcriptIncomplete: false,
+      transcriptSyncError: null,
+    });
+
+    let resolveLate!: (value: any) => void;
+    clientA.request = (method: string, params: any) =>
+      method === "session.transcript"
+        ? new Promise((r) => {
+            resolveLate = r;
+          })
+        : baseRequest(method, params);
+    await manager.openSession("s-switch");
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    try {
+      await manager.configure({ baseUrl: "https://b.test", token: "secret-b" });
+      resolveLate({ rows: [{ row_id: 999 }], next_cursor: "stale" });
+      await flush();
+      expect(manager.getState().chats["s-switch"]).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+      manager.dispose();
+    }
+  });
+});
+
+describe("AUD-601 authoritative cross-session approval and clarify", () => {
+  it("revalidates unattached approvals via refreshSession, enforces choices & integer generation, and rejects stale/mismatched state", async () => {
+    mocks.rows = new Map();
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const client = mocks.clients[0];
+    client.getSession = () => undefined;
+
+    let refreshedSnapshot: any = {
+      session_id: "s-unattached",
+      execution_generation: 7,
+      prompts: [{ prompt_id: "p1", choices: ["once", "deny"] }],
+    };
+    const refreshSpy = vi.fn(async () => refreshedSnapshot);
+    client.refreshSession = refreshSpy;
+    const sent: Array<{ method: string; params: any }> = [];
+    const baseRequest = client.request.bind(client);
+    client.request = async (method: string, params: any) => {
+      sent.push({ method, params });
+      return baseRequest(method, params);
+    };
+
+    // Valid unattached approval -> refreshes and sends authoritative integer generation
+    await manager.respondApproval("s-unattached", "p1", "once", {
+      expectedGeneration: 7,
+      expectedOrigin: "https://example.test",
+    });
+    expect(refreshSpy).toHaveBeenCalledWith("s-unattached");
+    expect(sent).toEqual([
+      {
+        method: "approval.respond",
+        params: {
+          session_id: "s-unattached",
+          execution_generation: 7,
+          prompt_id: "p1",
+          choice: "once",
+        },
+      },
+    ]);
+
+    // Disallowed choice
+    sent.length = 0;
+    await expect(manager.respondApproval("s-unattached", "p1", "always")).rejects.toThrow(
+      "not permitted",
+    );
+    expect(sent).toHaveLength(0);
+
+    // Mismatched expectedOrigin
+    await expect(
+      manager.respondApproval("s-unattached", "p1", "once", {
+        expectedOrigin: "https://other.test",
+      }),
+    ).rejects.toThrow("active gateway");
+    expect(sent).toHaveLength(0);
+
+    // Mismatched expectedGeneration
+    await expect(
+      manager.respondApproval("s-unattached", "p1", "once", {
+        expectedGeneration: 6,
+        revalidate: true,
+      }),
+    ).rejects.toThrow("stale");
+    expect(sent).toHaveLength(0);
+
+    // Missing/non-integer execution_generation on snapshot
+    refreshedSnapshot = {
+      session_id: "s-unattached",
+      execution_generation: undefined,
+      prompts: [{ prompt_id: "p1", choices: ["once", "deny"] }],
+    };
+    await expect(
+      manager.respondApproval("s-unattached", "p1", "once", { revalidate: true }),
+    ).rejects.toThrow("execution generation");
+    expect(sent).toHaveLength(0);
+
+    // Resolved / missing prompt
+    refreshedSnapshot = {
+      session_id: "s-unattached",
+      execution_generation: 8,
+      prompts: [],
+    };
+    await expect(
+      manager.respondApproval("s-unattached", "p1", "once", { revalidate: true }),
+    ).rejects.toThrow("no longer active");
+    expect(sent).toHaveLength(0);
+
+    // Gateway switch mid-refresh
+    let releaseRefresh!: (v: any) => void;
+    client.refreshSession = () =>
+      new Promise((r) => {
+        releaseRefresh = r;
+      });
+    const pending = manager.respondApproval("s-unattached", "p1", "once", { revalidate: true });
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    try {
+      await manager.configure({ baseUrl: "https://other.test", token: "secret-2" });
+      releaseRefresh({
+        session_id: "s-unattached",
+        execution_generation: 7,
+        prompts: [{ prompt_id: "p1", choices: ["once", "deny"] }],
+      });
+      await expect(pending).rejects.toThrow("Gateway changed");
+      expect(sent).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+      manager.dispose();
+    }
+  });
+
+  it("revalidates clarify responses and lockClarifyQuestion with expired/remaining parsing", async () => {
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const client = mocks.clients[0];
+    client.getSession = () => undefined;
+
+    let refreshedSnapshot: any = {
+      session_id: "s-clarify",
+      execution_generation: 12,
+      prompts: [
+        {
+          prompt_id: "clarify-1",
+          request_id: "req-auth-1",
+          kind: "clarify",
+          questions: [
+            { qid: "q1", question: "Target env?" },
+            { qid: "q2", question: "Confirm?" },
+          ],
+        },
+      ],
+    };
+    client.refreshSession = vi.fn(async () => refreshedSnapshot);
+    let lockResponse: Record<string, unknown> = { status: "ok", remaining: ["q2"] };
+    const sent: Array<{ method: string; params: any }> = [];
+    const baseRequest = client.request.bind(client);
+    client.request = async (method: string, params: any) => {
+      sent.push({ method, params });
+      if (method === "clarify.lock") return lockResponse;
+      return baseRequest(method, params);
+    };
+
+    // Lock q1 with remaining ["q2"]
+    const firstLock = await manager.lockClarifyQuestion("s-clarify", "clarify-1", "q1", {
+      answer: "staging",
+      expectedGeneration: 12,
+      expectedOrigin: "https://example.test",
+    });
+    expect(firstLock).toEqual({
+      locked: true,
+      expired: false,
+      remaining: 1,
+      raw: { status: "ok", remaining: ["q2"] },
+    });
+    expect(sent[0]).toEqual({
+      method: "clarify.lock",
+      params: { request_id: "req-auth-1", question_id: "q1", answer: "staging" },
+    });
+
+    // Expired lock
+    lockResponse = { status: "expired" };
+    const expiredLock = await manager.lockClarifyQuestion("s-clarify", "clarify-1", "q2");
+    expect(expiredLock).toEqual({
+      locked: false,
+      expired: true,
+      raw: { status: "expired" },
+    });
+
+    // Unknown question rejected without sending clarify.lock
+    sent.length = 0;
+    await expect(
+      manager.lockClarifyQuestion("s-clarify", "clarify-1", "missing-q"),
+    ).rejects.toThrow("no longer active");
+    expect(sent).toHaveLength(0);
+
+    // Valid clarify.respond
+    await manager.respondClarify("s-clarify", "clarify-1", "staging", {
+      expectedGeneration: 12,
+      revalidate: true,
+    });
+    expect(sent).toEqual([
+      {
+        method: "clarify.respond",
+        params: {
+          session_id: "s-clarify",
+          execution_generation: 12,
+          prompt_id: "clarify-1",
+          answer: "staging",
+        },
+      },
+    ]);
+
+    // Approval prompt rejected by respondClarify
+    refreshedSnapshot = {
+      session_id: "s-clarify",
+      execution_generation: 12,
+      prompts: [{ prompt_id: "appr-1", choices: ["once", "deny"] }],
+    };
+    await expect(
+      manager.respondClarify("s-clarify", "appr-1", "once", { revalidate: true }),
+    ).rejects.toThrow("not a clarification");
+    manager.dispose();
+  });
+});
+
+describe("AUD-604 draft version ownership and operation locking", () => {
+  it("prevents concurrent send/steer/btw on the same draft version, clears owned draft across navigation, and keeps newer edits", async () => {
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const client = mocks.clients[0];
+
+    manager.setDraft("s1", "hello world");
+    const captured = manager.captureDraft("s1");
+    expect(captured.origin).toBe("https://example.test");
+    expect(manager.isDraftVersionInFlight("s1", captured.version)).toBe(false);
+
+    let releaseBtw!: () => void;
+    const baseRequest = client.request.bind(client);
+    client.request = (method: string, params: any) => {
+      if (method === "prompt.btw") {
+        return new Promise((resolve) => {
+          releaseBtw = () => resolve({});
+        });
+      }
+      return baseRequest(method, params);
+    };
+
+    const btwPromise = manager.sendBtw("s1", "hello world", captured);
+    expect(manager.isDraftVersionInFlight("s1", captured.version)).toBe(true);
+
+    // Same captured draft version cannot fire concurrent send or steer while BTW is in flight.
+    await expect(() => manager.send("s1", "hello world", undefined, { captured })).toThrow(
+      "already in flight",
+    );
+    await expect(manager.steer("s1", "hello world", captured)).rejects.toThrow("already in flight");
+
+    // User navigates away to Home and another chat while BTW completes.
+    manager.goHome();
+    await manager.openSession("s2");
+    releaseBtw();
+    await btwPromise;
+    expect(manager.isDraftVersionInFlight("s1", captured.version)).toBe(false);
+    expect(manager.getState().drafts.s1).toBe("");
+
+    // Retyping identical text bumps version so an in-flight operation on the old version never clears the new edit.
+    manager.setDraft("s1", "retyped");
+    const oldCaptured = manager.captureDraft("s1");
+    let resolveSteer!: (v: any) => void;
+    client.request = (method: string, params: any) =>
+      method === "session.steer"
+        ? new Promise((r) => {
+            resolveSteer = r;
+          })
+        : baseRequest(method, params);
+
+    const steering = manager.steer("s1", "retyped", oldCaptured);
+    expect(manager.isDraftVersionInFlight("s1", oldCaptured.version)).toBe(true);
+    manager.setDraft("s1", "");
+    manager.setDraft("s1", "retyped");
+    const newCaptured = manager.captureDraft("s1");
+    expect(newCaptured.version).toBeGreaterThan(oldCaptured.version);
+    expect(manager.isDraftVersionInFlight("s1", newCaptured.version)).toBe(false);
+
+    // Release old steer -> older version's ack must NOT wipe newer identical draft!
+    resolveSteer({ status: "queued" });
+    await steering;
+    expect(manager.isDraftVersionInFlight("s1", oldCaptured.version)).toBe(false);
+    expect(manager.getState().drafts.s1).toBe("retyped");
+
+    // Uncertain steer keeps draft and releases lock
+    client.request = async () => ({ status: "rejected" });
+    await expect(manager.steer("s1", "retyped", newCaptured)).rejects.toThrow(
+      "Steer delivery is uncertain",
+    );
+    expect(manager.isDraftVersionInFlight("s1", newCaptured.version)).toBe(false);
+    expect(manager.getState().drafts.s1).toBe("retyped");
+
+    // Known undelivered fallback submits once, clears owned draft across navigation, and releases lock
+    const fallbackCaptured = manager.captureDraft("s1");
+    client.request = async (method: string) => {
+      if (method === "session.steer") return { status: "rejected", delivered: false };
+      return {};
+    };
+    manager.goHome();
+    await expect(manager.steer("s1", "retyped", fallbackCaptured)).resolves.toEqual({
+      status: "rejected",
+      delivered: false,
+    });
+    await flush();
+    expect(mocks.wire.filter((x) => x.method === "prompt.submit")).toHaveLength(1);
+    expect(manager.isDraftVersionInFlight("s1", fallbackCaptured.version)).toBe(false);
+    expect(manager.getState().drafts.s1).toBe("");
+    manager.dispose();
+  });
+});
+
+describe("AUD-610 manager secureRequest abort settlement", () => {
+  it("clears secureRequest modal and rejects cleanly when signal aborts even if answerSecret is called late", async () => {
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const client = mocks.clients[0];
+    const controller = new AbortController();
+    const pendingSecret = client.opts.requestSecret(
+      "sudo",
+      { session_id: "s1" },
+      controller.signal,
+    );
+    const displayed = manager.getState().secureRequest;
+    expect(displayed).toEqual({ method: "sudo", params: { session_id: "s1" } });
+
+    controller.abort();
+    await expect(pendingSecret).rejects.toThrow("Request cancelled");
+    expect(manager.getState().secureRequest).toBeNull();
+
+    // Late answerSecret after abort must be a safe no-op.
+    manager.answerSecret(displayed!, "late-secret");
+    expect(manager.getState().secureRequest).toBeNull();
+    manager.dispose();
+  });
 });

@@ -58,14 +58,14 @@ internal object PlaceVisitCapture {
     check(reason(context) == null) { reason(context) ?: "geofence_unavailable" }
     val store = PlaceVisitStore(context)
     val current = synchronized(PlaceVisitLock.lock) {
-      if (!CredentialStore.hasCredentials(context) || store.status()["recording"] != true) return@withLock null
+      if (CredentialStore.read(context) !is CredentialReadResult.Present || store.status()["recording"] != true) return@withLock null
       store.places()
     }
     if (current.first != expected) return@withLock null
     if (registeredGeneration == current.first) return@withLock current.first
     if (current.second.isEmpty()) return@withLock null
     val generation = synchronized(PlaceVisitLock.lock) {
-      if (!CredentialStore.hasCredentials(context) || store.status()["recording"] != true) return@withLock null
+      if (CredentialStore.read(context) !is CredentialReadResult.Present || store.status()["recording"] != true) return@withLock null
       store.prepareRegistration(expected) ?: return@withLock null
     }; onGeneration(generation)
     val places = store.places().second
@@ -81,7 +81,7 @@ internal object PlaceVisitCapture {
       .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_DWELL or Geofence.GEOFENCE_TRANSITION_EXIT)
       .setLoiteringDelay(300_000).build() }
     synchronized(PlaceVisitLock.lock) {
-      if (!CredentialStore.hasCredentials(context) || store.status()["recording"] != true || store.places().first != generation || reason(context) != null) return@withLock null
+      if (CredentialStore.read(context) !is CredentialReadResult.Present || store.status()["recording"] != true || store.places().first != generation || reason(context) != null) return@withLock null
     }
     client.addGeofences(GeofencingRequest.Builder().setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_DWELL).addGeofences(fences).build(), intent(context,generation)).awaitVisitTask()
     registeredGeneration = generation
@@ -91,7 +91,7 @@ internal object PlaceVisitCapture {
   suspend fun reconcile(context: Context) {
     val store = PlaceVisitStore(context)
     var generation = synchronized(PlaceVisitLock.lock) {
-      if (!CredentialStore.hasCredentials(context) || store.status()["recording"] != true) return
+      if (CredentialStore.read(context) !is CredentialReadResult.Present || store.status()["recording"] != true) return
       store.places().first
     }
     try {
@@ -132,7 +132,7 @@ class PlaceVisitReceiver : BroadcastReceiver() {
         else {
           val dwell = when (result.geofenceTransition) { Geofence.GEOFENCE_TRANSITION_DWELL -> true; Geofence.GEOFENCE_TRANSITION_EXIT -> false; else -> null }
           if (dwell != null) synchronized(PlaceVisitLock.lock) {
-            if (!CredentialStore.hasCredentials(context) || PlaceVisitCapture.reason(context) != null) {
+            if (CredentialStore.read(context) !is CredentialReadResult.Present || PlaceVisitCapture.reason(context) != null) {
               store.interrupted(receivedGeneration)
             } else for (fence in result.triggeringGeofences.orEmpty()) {
               val parts = fence.requestId.split(':', limit = 2)

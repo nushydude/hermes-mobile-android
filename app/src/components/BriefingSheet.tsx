@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { JsonRpcGatewayError } from "@hermes-mobile/protocol";
 import { appManager } from "../state";
 import { colors } from "../theme";
+import type { SinceYouLeftItem, SinceYouLeftModel } from "./sinceYouLeft";
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
 
@@ -16,9 +17,17 @@ export interface BriefingSheetProps {
   processCount: number;
   cronCount: number;
   recentTitles: string[];
+  sinceYouLeft: SinceYouLeftModel;
+  lastReviewedAt: number | null;
+  refreshing?: boolean;
   onClose: () => void;
   onOpenAttention: () => void;
   onOpenOps: () => void;
+  onOpenSession: (sessionId: string) => void;
+  onRetrySession: (sessionId: string) => void;
+  onRetryAllFailed?: () => void;
+  onMarkReviewed: () => void;
+  onClearHistory: () => void;
 }
 
 interface LlmOneshotResponse {
@@ -116,9 +125,17 @@ export function BriefingSheet({
   processCount,
   cronCount,
   recentTitles,
+  sinceYouLeft,
+  lastReviewedAt,
+  refreshing = false,
   onClose,
   onOpenAttention,
   onOpenOps,
+  onOpenSession,
+  onRetrySession,
+  onRetryAllFailed,
+  onMarkReviewed,
+  onClearHistory,
 }: BriefingSheetProps) {
   const [aiBriefing, setAiBriefing] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -157,8 +174,11 @@ export function BriefingSheet({
     if (runningCount > 0 || subagentCount > 0 || processCount > 0) {
       return "Hermes is actively working";
     }
+    if (sinceYouLeft.hasGap) {
+      return "Coverage incomplete across your fleet";
+    }
     return "All quiet across your fleet";
-  }, [attentionCount, processCount, runningCount, subagentCount]);
+  }, [attentionCount, processCount, runningCount, sinceYouLeft.hasGap, subagentCount]);
 
   const summaryLine = useMemo(() => {
     const parts: string[] = [];
@@ -178,10 +198,25 @@ export function BriefingSheet({
       parts.push(`${cronCount} scheduled ${cronCount === 1 ? "job" : "jobs"}`);
     }
     if (parts.length === 0) {
-      return "No active turns, pending approvals, or background jobs right now.";
+      return sinceYouLeft.hasGap
+        ? "No active local turns, but some sessions could not be checked."
+        : "No active turns, pending approvals, or background jobs right now.";
     }
     return `${parts.join(" · ")}.`;
-  }, [attentionCount, cronCount, processCount, runningCount, subagentCount]);
+  }, [attentionCount, cronCount, processCount, runningCount, sinceYouLeft.hasGap, subagentCount]);
+
+  const handleItemAction = useCallback(
+    (item: SinceYouLeftItem) => {
+      if (item.actionKind === "review") {
+        onOpenAttention();
+      } else if (item.actionKind === "retry_session") {
+        onRetrySession(item.sessionId);
+      } else {
+        onOpenSession(item.sessionId);
+      }
+    },
+    [onOpenAttention, onOpenSession, onRetrySession],
+  );
 
   const handleGenerateBriefing = useCallback(async () => {
     const targetEpoch = endpointEpoch;
@@ -241,9 +276,10 @@ export function BriefingSheet({
   ]);
 
   const briefingLines = useMemo(() => (aiBriefing ? parseBullets(aiBriefing) : []), [aiBriefing]);
+  const warningTone = attentionCount > 0 || sinceYouLeft.hasGap;
 
   return (
-    <Sheet visible={visible} title="Catch me up" onClose={onClose}>
+    <Sheet visible={visible} title="Since you left" onClose={onClose}>
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
@@ -252,11 +288,11 @@ export function BriefingSheet({
         <Card style={styles.sectionCard}>
           <View style={styles.headerRow}>
             <View style={styles.flexText}>
-              <Text style={ui.label}>Executive summary</Text>
+              <Text style={ui.label}>{sinceYouLeft.headerText}</Text>
               <Text
                 style={[
                   styles.headline,
-                  attentionCount > 0 ? { color: colors.warning } : { color: colors.accent },
+                  warningTone ? { color: colors.warning } : { color: colors.accent },
                 ]}
               >
                 {headline}
@@ -265,18 +301,40 @@ export function BriefingSheet({
             <View
               style={[
                 styles.statusIconWrap,
-                attentionCount > 0 ? styles.statusIconWarning : styles.statusIconOk,
+                warningTone ? styles.statusIconWarning : styles.statusIconOk,
               ]}
             >
               <Ionicons
-                name={attentionCount > 0 ? "alert-circle-outline" : "checkmark-circle-outline"}
+                name={warningTone ? "alert-circle-outline" : "checkmark-circle-outline"}
                 size={22}
-                color={attentionCount > 0 ? colors.warning : colors.accent}
+                color={warningTone ? colors.warning : colors.accent}
               />
             </View>
           </View>
 
           <Text style={ui.muted}>{summaryLine}</Text>
+
+          {sinceYouLeft.hasGap ? (
+            <View style={styles.gapBox}>
+              <View style={styles.gapHeaderRow}>
+                <Ionicons name="warning-outline" size={16} color={colors.warning} />
+                <Text style={styles.gapTitle}>Partial coverage or replay gap</Text>
+              </View>
+              {sinceYouLeft.coverageGaps.map((gap, idx) => (
+                <Text key={idx} style={styles.gapLine}>
+                  • {gap}
+                </Text>
+              ))}
+              {onRetryAllFailed ? (
+                <Button
+                  label={refreshing ? "Retrying…" : "Retry unchecked sessions"}
+                  secondary
+                  disabled={refreshing}
+                  onPress={onRetryAllFailed}
+                />
+              ) : null}
+            </View>
+          ) : null}
 
           <View style={styles.metricGrid}>
             <MetricTile label="Running" value={runningCount} />
@@ -286,22 +344,66 @@ export function BriefingSheet({
             <MetricTile label="Cron jobs" value={cronCount} />
           </View>
 
-          <View style={styles.recentSection}>
-            <Text style={ui.label}>Recent active sessions</Text>
-            {cleanTitles.length === 0 ? (
-              <Text style={ui.muted}>No active sessions yet.</Text>
-            ) : (
-              <View style={styles.recentList}>
-                {cleanTitles.map((title, idx) => (
-                  <View key={`${title}-${idx}`} style={styles.recentRow}>
-                    <View style={styles.recentDot} />
-                    <Text style={styles.recentTitle} numberOfLines={1}>
-                      {title}
-                    </Text>
+          {sinceYouLeft.sections.length === 0 ? (
+            <View style={styles.emptyBox}>
+              <Text style={ui.muted}>
+                {sinceYouLeft.canShowAllClear
+                  ? "Nothing new since your last review."
+                  : "No local changes recorded, and fleet coverage is incomplete."}
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.timelineWrap}>
+              {sinceYouLeft.sections.map((section) => (
+                <View key={section.id} style={styles.timelineSection}>
+                  <Text style={ui.label}>{section.title}</Text>
+                  <View style={styles.timelineList}>
+                    {section.items.map((item) => (
+                      <View key={item.key} style={styles.timelineRow}>
+                        <View style={styles.timelineBody}>
+                          <View style={styles.timelineTitleRow}>
+                            <Text style={styles.timelineSessionTitle} numberOfLines={1}>
+                              {item.sessionTitle}
+                            </Text>
+                            {item.timeLabel ? (
+                              <Text style={styles.timelineTime}>{item.timeLabel}</Text>
+                            ) : null}
+                          </View>
+                          <Text style={styles.timelineSummary} numberOfLines={2}>
+                            {item.summary}
+                          </Text>
+                        </View>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${item.actionLabel} for ${item.sessionTitle}`}
+                          onPress={() => handleItemAction(item)}
+                          style={({ pressed }) => [
+                            styles.timelineActionBtn,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Text style={styles.timelineActionText}>{item.actionLabel}</Text>
+                        </Pressable>
+                      </View>
+                    ))}
                   </View>
-                ))}
-              </View>
-            )}
+                </View>
+              ))}
+            </View>
+          )}
+
+          <View style={styles.actionsRow}>
+            <View style={styles.flexText}>
+              <Button label="Mark reviewed" onPress={onMarkReviewed} />
+            </View>
+            <View style={styles.flexText}>
+              <Button
+                label="Clear history"
+                secondary
+                disabled={lastReviewedAt === null}
+                onPress={onClearHistory}
+              />
+            </View>
           </View>
 
           <View style={styles.actionsRow}>
@@ -321,9 +423,9 @@ export function BriefingSheet({
         <Card style={styles.sectionCard}>
           <View style={styles.headerRow}>
             <View style={styles.flexText}>
-              <Text style={ui.label}>AI catch-up brief</Text>
+              <Text style={ui.label}>AI catch-up brief (optional)</Text>
               <Text style={ui.muted}>
-                Synthesize a 3-bullet summary from your current fleet snapshot.
+                Synthesize a 3-bullet summary from your current fleet snapshot on request.
               </Text>
             </View>
             <Ionicons name="sparkles-outline" size={20} color={colors.lavender} />
@@ -340,8 +442,8 @@ export function BriefingSheet({
             <View style={styles.infoBox}>
               <Ionicons name="information-circle-outline" size={18} color={colors.warning} />
               <Text style={[ui.muted, styles.flexText]}>
-                AI briefing is not supported by this gateway version. Your local summary above is
-                always up to date.
+                AI briefing is not supported by this gateway version. Your deterministic timeline
+                above is always up to date.
               </Text>
             </View>
           ) : null}
@@ -421,6 +523,29 @@ const styles = StyleSheet.create({
   statusIconWarning: {
     backgroundColor: colors.warningSurface,
   },
+  gapBox: {
+    backgroundColor: colors.warningSurface,
+    borderColor: colors.warning,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 10,
+    gap: 6,
+  },
+  gapHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  gapTitle: {
+    color: colors.warning,
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  gapLine: {
+    color: colors.text,
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
   metricGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -458,33 +583,72 @@ const styles = StyleSheet.create({
   metricLabelHighlight: {
     color: colors.warning,
   },
-  recentSection: {
-    gap: 6,
+  emptyBox: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 12,
+  },
+  timelineWrap: {
+    gap: 12,
     marginTop: 4,
   },
-  recentList: {
+  timelineSection: {
     gap: 6,
   },
-  recentRow: {
+  timelineList: {
+    gap: 6,
+  },
+  timelineRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 10,
     backgroundColor: colors.surface,
-    borderRadius: 11,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
   },
-  recentDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.accent,
+  timelineBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
   },
-  recentTitle: {
+  timelineTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 6,
+  },
+  timelineSessionTitle: {
     flex: 1,
     color: colors.text,
     fontSize: 13.5,
-    fontWeight: "600",
+    fontWeight: "700",
+  },
+  timelineTime: {
+    color: colors.muted,
+    fontSize: 11.5,
+  },
+  timelineSummary: {
+    color: colors.muted,
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  timelineActionBtn: {
+    backgroundColor: colors.raised,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    minHeight: 34,
+    justifyContent: "center",
+  },
+  timelineActionText: {
+    color: colors.accent,
+    fontSize: 12.5,
+    fontWeight: "700",
   },
   actionsRow: {
     flexDirection: "row",
@@ -522,5 +686,8 @@ const styles = StyleSheet.create({
     color: colors.danger,
     fontSize: 12.5,
     fontWeight: "600",
+  },
+  pressed: {
+    opacity: 0.72,
   },
 });

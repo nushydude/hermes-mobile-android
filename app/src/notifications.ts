@@ -21,8 +21,13 @@ import { notificationText, notificationLiteral } from "./notificationText";
 import { monitorStatus } from "./components/monitorStatus";
 import { formatMonitorPulse } from "./components/monitorPulse";
 import { missionControlNative } from "./components/missionControlNative";
-import { initializeNtfy, setNtfyActive, setNtfyHandlers } from "./ntfyClient";
-import type { NtfyMessageFrame } from "./ntfyCore";
+import {
+  initializeNtfy,
+  setNtfyActive,
+  setNtfyHandlers,
+  type NtfyDeliveredFrame,
+  type NtfyFrameContext,
+} from "./ntfyClient";
 
 let db: SQLite.SQLiteDatabase | null = null;
 const seenFallback = new Set<string>();
@@ -69,8 +74,252 @@ export type DeepLinkAction = "inbox" | "ops";
 const deepLinkListeners = new Set<(action: DeepLinkAction) => void>();
 let pendingDeepLinkAction: DeepLinkAction | null = null;
 let routeGeneration = 0;
-const CROSS_PATH_DEDUP_MS = 15_000;
-const recentGatewayAlertAt = new Map<string, number>();
+let currentNtfySubscriptionGen: number | null = null;
+const CROSS_PATH_CORRELATION_TTL_MS = 15 * 60 * 1000;
+const MAX_CROSS_PATH_ENTRIES = 512;
+const recentGatewayCrossKeys = new Map<string, number>();
+const recentNtfyCrossKeys = new Map<string, number>();
+
+const SHA256_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+function utf8Bytes(input: string): Uint8Array {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(input);
+  }
+  const encoded = unescape(encodeURIComponent(input));
+  const out = new Uint8Array(encoded.length);
+  for (let i = 0; i < encoded.length; i += 1) {
+    out[i] = encoded.charCodeAt(i);
+  }
+  return out;
+}
+
+function sha256HexPrefix32(input: string): string {
+  const bytes = utf8Bytes(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  const h = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ];
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (hh + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      hh = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+    h[0] = (h[0] + a) >>> 0;
+    h[1] = (h[1] + b) >>> 0;
+    h[2] = (h[2] + c) >>> 0;
+    h[3] = (h[3] + d) >>> 0;
+    h[4] = (h[4] + e) >>> 0;
+    h[5] = (h[5] + f) >>> 0;
+    h[6] = (h[6] + g) >>> 0;
+    h[7] = (h[7] + hh) >>> 0;
+  }
+
+  let hex = "";
+  for (let i = 0; i < 4; i += 1) {
+    hex += h[i].toString(16).padStart(8, "0");
+  }
+  return hex;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function gatewayCorrelationKeys(origin: string, event: any): string[] {
+  if (!origin) return [];
+  const keys = new Set<string>();
+  const session = nonEmptyString(event?.session_id);
+  const p = event?.payload && typeof event.payload === "object" ? event.payload : {};
+  const eventId = nonEmptyString(event?.event_id) ?? nonEmptyString(p.event_id);
+  if (eventId) {
+    keys.add(JSON.stringify([origin, "event", eventId]));
+  }
+  if (event?.type === "approval.request" || event?.type === "clarify.request") {
+    const promptId = nonEmptyString(p.prompt_id) ?? nonEmptyString(p.request_id);
+    if (session && promptId) {
+      keys.add(JSON.stringify([origin, "req", sha256HexPrefix32(`${session}\0${promptId}`)]));
+      keys.add(JSON.stringify([origin, "session-prompt", session, promptId]));
+    }
+  } else if (event?.type === "message.complete") {
+    const turnId = nonEmptyString(p.turn_id) ?? nonEmptyString(event?.turn_id);
+    if (session && turnId) {
+      keys.add(JSON.stringify([origin, "turn", sha256HexPrefix32(`${session}\0turn\0${turnId}`)]));
+      keys.add(JSON.stringify([origin, "session-turn", session, turnId]));
+    }
+  } else if (event?.type === "subagent.complete") {
+    const subId = nonEmptyString(p.subagent_id) ?? nonEmptyString(p.task_id);
+    if (session && subId) {
+      keys.add(
+        JSON.stringify([origin, "subagent", sha256HexPrefix32(`${session}\0subagent\0${subId}`)]),
+      );
+      keys.add(JSON.stringify([origin, "session-subagent", session, subId]));
+    }
+  }
+  return Array.from(keys);
+}
+
+function ntfyCorrelationKeys(
+  origin: string,
+  frame: NtfyDeliveredFrame,
+  sessionId: string | null,
+): string[] {
+  const keys = new Set<string>();
+  const addGenericEventId = (id: string) => {
+    keys.add(JSON.stringify([origin, "event", id]));
+    if (sessionId) {
+      keys.add(JSON.stringify([origin, "session-prompt", sessionId, id]));
+      keys.add(JSON.stringify([origin, "session-turn", sessionId, id]));
+      keys.add(JSON.stringify([origin, "session-subagent", sessionId, id]));
+    }
+  };
+
+  const explicitEventId = nonEmptyString(frame.event_id);
+  if (explicitEventId) {
+    addGenericEventId(explicitEventId);
+  }
+
+  for (const rawTag of frame.tags ?? []) {
+    const tag = nonEmptyString(rawTag);
+    if (!tag) continue;
+    if (tag.startsWith("hermes-event:req:")) {
+      const hash = tag.slice("hermes-event:req:".length).trim().toLowerCase();
+      if (hash) keys.add(JSON.stringify([origin, "req", hash]));
+    } else if (tag.startsWith("hermes-event:turn:")) {
+      const hash = tag.slice("hermes-event:turn:".length).trim().toLowerCase();
+      if (hash) keys.add(JSON.stringify([origin, "turn", hash]));
+    } else if (tag.startsWith("hermes-event:subagent:")) {
+      const hash = tag.slice("hermes-event:subagent:".length).trim().toLowerCase();
+      if (hash) keys.add(JSON.stringify([origin, "subagent", hash]));
+    } else if (tag.startsWith("hermes-event:")) {
+      const id = tag.slice("hermes-event:".length).trim();
+      if (id) addGenericEventId(id);
+    } else if (tag.startsWith("event_id:")) {
+      const id = tag.slice("event_id:".length).trim();
+      if (id) addGenericEventId(id);
+    } else if (tag.startsWith("event:")) {
+      const id = tag.slice("event:".length).trim();
+      if (id) addGenericEventId(id);
+    }
+  }
+
+  const seq = nonEmptyString(frame.sequence_id);
+  if (seq) {
+    if (seq.startsWith("turn-")) {
+      const hash = seq.slice(5).trim().toLowerCase();
+      if (hash) keys.add(JSON.stringify([origin, "turn", hash]));
+    } else if (seq.startsWith("subagent-")) {
+      const hash = seq.slice(9).trim().toLowerCase();
+      if (hash) keys.add(JSON.stringify([origin, "subagent", hash]));
+    } else if (/^[0-9a-f]{32}$/i.test(seq)) {
+      keys.add(JSON.stringify([origin, "req", seq.toLowerCase()]));
+    }
+    if (sessionId) {
+      keys.add(JSON.stringify([origin, "session-prompt", sessionId, seq]));
+    }
+  }
+
+  const promptId = nonEmptyString(frame.prompt_id);
+  if (promptId && sessionId) {
+    keys.add(JSON.stringify([origin, "req", sha256HexPrefix32(`${sessionId}\0${promptId}`)]));
+    keys.add(JSON.stringify([origin, "session-prompt", sessionId, promptId]));
+  }
+
+  const turnId = nonEmptyString(frame.turn_id);
+  if (turnId && sessionId) {
+    keys.add(JSON.stringify([origin, "turn", sha256HexPrefix32(`${sessionId}\0turn\0${turnId}`)]));
+    keys.add(JSON.stringify([origin, "session-turn", sessionId, turnId]));
+  }
+
+  return Array.from(keys);
+}
+
+function pruneCrossPathMap(map: Map<string, number>, now: number): void {
+  for (const [k, ts] of map) {
+    if (now - ts >= CROSS_PATH_CORRELATION_TTL_MS) {
+      map.delete(k);
+    }
+  }
+  while (map.size > MAX_CROSS_PATH_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function recordCrossPathKeys(map: Map<string, number>, keys: string[]): void {
+  if (keys.length === 0) return;
+  const now = Date.now();
+  for (const k of keys) {
+    map.delete(k);
+    map.set(k, now);
+  }
+  pruneCrossPathMap(map, now);
+}
+
+function hasRecentCrossPathKey(map: Map<string, number>, keys: string[]): boolean {
+  if (keys.length === 0) return false;
+  const now = Date.now();
+  pruneCrossPathMap(map, now);
+  return keys.some((k) => {
+    const ts = map.get(k);
+    return ts !== undefined && now - ts < CROSS_PATH_CORRELATION_TTL_MS;
+  });
+}
+
+function isStaleNtfyDelivery(capturedOrigin: string, capturedSubGen: number | null): boolean {
+  const currentOrigin = appManager.getConfiguredOrigin() ?? "";
+  if (currentOrigin !== capturedOrigin) return true;
+  if (
+    capturedSubGen !== null &&
+    currentNtfySubscriptionGen !== null &&
+    capturedSubGen !== currentNtfySubscriptionGen
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function syncNtfyActive() {
   setNtfyActive(AppState.currentState === "active" || started);
@@ -80,17 +329,36 @@ function wireNtfy() {
   setNtfyHandlers({
     onMessage: handleNtfyMessage,
     onClear: handleNtfyClear,
+    onSubscriptionChange: (gen) => {
+      currentNtfySubscriptionGen = gen;
+    },
   });
   void initializeNtfy()
     .then(() => syncNtfyActive())
     .catch(() => {});
 }
 
-function handleNtfyMessage(frame: NtfyMessageFrame) {
-  return enqueue(() => handleNtfyMessageNow(frame));
+function handleNtfyMessage(frame: NtfyDeliveredFrame, context?: NtfyFrameContext) {
+  const capturedOrigin = appManager.getConfiguredOrigin() ?? "";
+  let capturedSubGen: number | null = currentNtfySubscriptionGen;
+  if (typeof context?.subscriptionGeneration === "number") {
+    capturedSubGen = context.subscriptionGeneration;
+    if (
+      currentNtfySubscriptionGen === null ||
+      context.subscriptionGeneration > currentNtfySubscriptionGen
+    ) {
+      currentNtfySubscriptionGen = context.subscriptionGeneration;
+    }
+  }
+  return enqueue(() => handleNtfyMessageNow(frame, capturedOrigin, capturedSubGen));
 }
 
-async function handleNtfyMessageNow(frame: NtfyMessageFrame) {
+async function handleNtfyMessageNow(
+  frame: NtfyDeliveredFrame,
+  capturedOrigin: string,
+  capturedSubGen: number | null,
+) {
+  if (isStaleNtfyDelivery(capturedOrigin, capturedSubGen)) return;
   const key = `ntfy:${frame.id}`;
   if (hasSeen(key)) return;
   const parsedRoute = frame.click ? routeFromUrl(frame.click) : null;
@@ -99,27 +367,30 @@ async function handleNtfyMessageNow(frame: NtfyMessageFrame) {
     remember(key);
     return;
   }
-  if (sessionId && appManager.getState().connection === "ready") {
-    const lastGatewayAt = recentGatewayAlertAt.get(sessionId);
-    if (lastGatewayAt !== undefined && Date.now() - lastGatewayAt < CROSS_PATH_DEDUP_MS) {
-      remember(key);
-      return;
-    }
+  const corrKeys = ntfyCorrelationKeys(capturedOrigin, frame, sessionId);
+  if (hasRecentCrossPathKey(recentGatewayCrossKeys, corrKeys)) {
+    remember(key);
+    return;
   }
   await channels();
+  if (isStaleNtfyDelivery(capturedOrigin, capturedSubGen)) return;
   if (sessionId && visibleSession(sessionId)) {
     remember(key);
     return;
   }
-  const configuredOrigin = appManager.getConfiguredOrigin() ?? "";
+  if (hasRecentCrossPathKey(recentGatewayCrossKeys, corrKeys)) {
+    remember(key);
+    return;
+  }
   await notifee.displayNotification({
     id: frame.sequence_id ? `ntfy-seq:${frame.sequence_id}` : `ntfy:${frame.id}`,
     title: notificationLiteral(frame.title || "Hermes"),
     body: notificationLiteral(frame.message || "Hermes update"),
     data: {
       url: frame.click || "hermesmobile://ops",
-      origin: configuredOrigin,
+      origin: capturedOrigin,
       source: "ntfy",
+      ...(capturedSubGen !== null ? { subscriptionGeneration: capturedSubGen } : {}),
     },
     android: {
       channelId: frame.priority >= 4 ? urgentChannel : eventsChannel,
@@ -127,11 +398,24 @@ async function handleNtfyMessageNow(frame: NtfyMessageFrame) {
       visibility: AndroidVisibility.PRIVATE,
     },
   });
+  recordCrossPathKeys(recentNtfyCrossKeys, corrKeys);
   remember(key);
 }
 
-function handleNtfyClear(sequenceId: string) {
+function handleNtfyClear(sequenceId: string, context?: NtfyFrameContext) {
+  const capturedOrigin = appManager.getConfiguredOrigin() ?? "";
+  let capturedSubGen: number | null = currentNtfySubscriptionGen;
+  if (typeof context?.subscriptionGeneration === "number") {
+    capturedSubGen = context.subscriptionGeneration;
+    if (
+      currentNtfySubscriptionGen === null ||
+      context.subscriptionGeneration > currentNtfySubscriptionGen
+    ) {
+      currentNtfySubscriptionGen = context.subscriptionGeneration;
+    }
+  }
   return enqueue(async () => {
+    if (isStaleNtfyDelivery(capturedOrigin, capturedSubGen)) return;
     await notifee.cancelNotification(`ntfy-seq:${sequenceId}`);
   });
 }
@@ -455,13 +739,24 @@ async function route(url: string) {
 }
 async function routeNotification(data: Record<string, unknown>) {
   await appManager.initialize();
-  const configuredOrigin = appManager.getConfiguredOrigin();
-  if (
-    typeof data.url === "string" &&
-    (data.origin === configuredOrigin ||
-      (data.source === "ntfy" && (!data.origin || data.origin === configuredOrigin)))
-  )
+  const configuredOrigin = appManager.getConfiguredOrigin() ?? "";
+  if (typeof data.url !== "string") return;
+  if (data.source === "ntfy") {
+    const dataOrigin = typeof data.origin === "string" ? data.origin : "";
+    if (dataOrigin !== configuredOrigin) return;
+    if (
+      typeof data.subscriptionGeneration === "number" &&
+      currentNtfySubscriptionGen !== null &&
+      data.subscriptionGeneration !== currentNtfySubscriptionGen
+    ) {
+      return;
+    }
     await route(data.url);
+    return;
+  }
+  if (data.origin === configuredOrigin) {
+    await route(data.url);
+  }
 }
 async function handleEvent(event: Event) {
   const data = event.detail.notification?.data;
@@ -531,12 +826,21 @@ async function notifyEventNow(origin: string, event: any) {
         : eventKey(origin, event);
   if (!key) return;
   if (hasSeen(key)) return;
+  const corrKeys = gatewayCorrelationKeys(origin, event);
+  if (hasRecentCrossPathKey(recentNtfyCrossKeys, corrKeys)) {
+    remember(key);
+    return;
+  }
   if (visibleSession(session)) {
     remember(key);
     return;
   }
   await channels();
   if (appManager.getConfiguredOrigin() !== origin) return;
+  if (hasRecentCrossPathKey(recentNtfyCrossKeys, corrKeys)) {
+    remember(key);
+    return;
+  }
   if (visibleSession(session)) {
     remember(key);
     return;
@@ -581,13 +885,7 @@ async function notifyEventNow(origin: string, event: any) {
       style: { type: AndroidStyle.BIGTEXT, text: notificationLiteral(copy.expanded) },
     },
   });
-  const now = Date.now();
-  recentGatewayAlertAt.set(session, now);
-  if (recentGatewayAlertAt.size > 64) {
-    for (const [keySession, ts] of recentGatewayAlertAt) {
-      if (now - ts >= CROSS_PATH_DEDUP_MS) recentGatewayAlertAt.delete(keySession);
-    }
-  }
+  recordCrossPathKeys(recentGatewayCrossKeys, corrKeys);
   remember(key);
 }
 export async function requestNotificationPermission() {

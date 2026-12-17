@@ -34,8 +34,21 @@ class MockWebSocket {
 const mocks = vi.hoisted(() => ({
   secure: new Map<string, string>(),
   meta: new Map<string, string>(),
+  failedFrames: new Map<
+    string,
+    {
+      frame_id: string;
+      attempts: number;
+      dead_letter: number;
+      last_error: string;
+      updated_at: number;
+      rowid: number;
+    }
+  >(),
+  nextRowId: 1,
   netListener: null as null | ((state: { isConnected: boolean | null }) => void),
   sqliteFail: false,
+  sqliteWriteFail: false,
 }));
 
 vi.mock("expo-secure-store", () => ({
@@ -52,16 +65,59 @@ vi.mock("expo-sqlite", () => ({
   openDatabaseSync: () => {
     if (mocks.sqliteFail) throw new Error("sqlite unavailable");
     return {
-      execSync: () => {},
-      getFirstSync: (_sql: string, key: string) => {
+      execSync: () => {
+        if (mocks.sqliteFail) throw new Error("sqlite unavailable");
+      },
+      getFirstSync: (sql: string, key: string) => {
+        if (mocks.sqliteFail) throw new Error("sqlite unavailable");
+        if (sql.includes("FROM ntfy_failed_frames")) {
+          return mocks.failedFrames.get(key) ?? null;
+        }
         const value = mocks.meta.get(key);
         return value !== undefined ? { value } : null;
       },
-      runSync: (sql: string, key: string, value?: string) => {
-        if (sql.startsWith("INSERT")) {
-          if (value !== undefined) mocks.meta.set(key, value);
-        } else if (sql.startsWith("DELETE")) {
-          mocks.meta.delete(key);
+      runSync: (sql: string, ...args: any[]) => {
+        if (mocks.sqliteFail || mocks.sqliteWriteFail) {
+          throw new Error("sqlite write failed");
+        }
+        if (sql.includes("INTO meta")) {
+          const [key, value] = args;
+          if (value !== undefined) mocks.meta.set(String(key), String(value));
+          return;
+        }
+        if (sql.includes("FROM meta")) {
+          mocks.meta.delete(String(args[0]));
+          return;
+        }
+        if (sql.includes("INTO ntfy_failed_frames")) {
+          const [frameId, attempts, deadLetter, lastError, updatedAt] = args;
+          mocks.failedFrames.set(String(frameId), {
+            frame_id: String(frameId),
+            attempts: Number(attempts),
+            dead_letter: Number(deadLetter),
+            last_error: String(lastError),
+            updated_at: Number(updatedAt),
+            rowid: mocks.nextRowId++,
+          });
+          return;
+        }
+        if (sql.includes("DELETE FROM ntfy_failed_frames WHERE frame_id = ?")) {
+          mocks.failedFrames.delete(String(args[0]));
+          return;
+        }
+        if (sql.includes("ORDER BY updated_at DESC, rowid DESC LIMIT ?")) {
+          const limit = Number(args[0]);
+          const ordered = Array.from(mocks.failedFrames.values()).sort(
+            (a, b) => b.updated_at - a.updated_at || b.rowid - a.rowid,
+          );
+          const keep = new Set(ordered.slice(0, limit).map((row) => row.frame_id));
+          for (const key of Array.from(mocks.failedFrames.keys())) {
+            if (!keep.has(key)) mocks.failedFrames.delete(key);
+          }
+          return;
+        }
+        if (sql.trim() === "DELETE FROM ntfy_failed_frames") {
+          mocks.failedFrames.clear();
         }
       },
     };
@@ -85,8 +141,11 @@ beforeEach(() => {
   vi.resetModules();
   mocks.secure.clear();
   mocks.meta.clear();
+  mocks.failedFrames.clear();
+  mocks.nextRowId = 1;
   mocks.netListener = null;
   mocks.sqliteFail = false;
+  mocks.sqliteWriteFail = false;
   MockWebSocket.instances = [];
   (globalThis as any).WebSocket = MockWebSocket;
 });
@@ -283,5 +342,293 @@ describe("ntfyClient", () => {
 
     expect(mocks.meta.has("last_ntfy_id")).toBe(false);
     expect(MockWebSocket.instances[1].url).toBe("wss://new.tailnet.ts.net/new_topic/ws");
+  });
+
+  it("AUD-603 probe: keeps cursor before failed frame 1 when frame 2 succeeds, then recovers cleanly on replay", async () => {
+    vi.useFakeTimers();
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_probe");
+    mocks.meta.set("last_ntfy_id", "zero");
+    const client = await import("./ntfyClient");
+
+    const seen = new Set<string>();
+    const displayed: string[] = [];
+    let failOne = true;
+    client.setNtfyHandlers({
+      onMessage: async (frame) => {
+        if (frame.id === "one" && failOne) {
+          throw new Error("channel creation failed");
+        }
+        if (seen.has(frame.id)) return;
+        seen.add(frame.id);
+        displayed.push(frame.id);
+      },
+    });
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+
+    const ws1 = MockWebSocket.instances[0];
+    expect(ws1.url).toBe("wss://pc.tailnet.ts.net/topic_probe/ws?since=zero");
+    ws1.emitMessage({ event: "open" });
+    ws1.emitMessage({ event: "message", id: "one", message: "urgent 1", priority: 4 });
+    ws1.emitMessage({ event: "message", id: "two", message: "update 2", priority: 3 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(displayed).toEqual(["two"]);
+    // Cursor MUST NOT advance past "one" to "two"
+    expect(mocks.meta.get("last_ntfy_id")).toBe("zero");
+    expect(mocks.failedFrames.get("one")).toMatchObject({
+      frame_id: "one",
+      attempts: 1,
+      dead_letter: 0,
+    });
+
+    // Reconnect replays from before "one" (not ?since=two)
+    ws1.emitClose();
+    await vi.advanceTimersByTimeAsync(3_000);
+    const ws2 = MockWebSocket.instances[1];
+    expect(ws2.url).toBe("wss://pc.tailnet.ts.net/topic_probe/ws?since=zero");
+    expect(ws2.url).not.toContain("since=two");
+
+    // On replay, "one" succeeds and "two" is suppressed without duplicating display
+    failOne = false;
+    ws2.emitMessage({ event: "open" });
+    ws2.emitMessage({ event: "message", id: "one", message: "urgent 1", priority: 4 });
+    ws2.emitMessage({ event: "message", id: "two", message: "update 2", priority: 3 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(displayed).toEqual(["two", "one"]);
+    expect(mocks.meta.get("last_ntfy_id")).toBe("two");
+    expect(mocks.failedFrames.has("one")).toBe(false);
+  });
+
+  it("holds cursor on initial live-only connection when first frame rejects and advances contiguous async frames in order", async () => {
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_order");
+    const client = await import("./ntfyClient");
+
+    const resolvers = new Map<string, { resolve: () => void; reject: (e: Error) => void }>();
+    client.setNtfyHandlers({
+      onMessage: (frame) =>
+        new Promise<void>((resolve, reject) => {
+          resolvers.set(frame.id, { resolve, reject });
+        }),
+    });
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+
+    const ws1 = MockWebSocket.instances[0];
+    expect(ws1.url).toBe("wss://pc.tailnet.ts.net/topic_order/ws");
+    ws1.emitMessage({ event: "open" });
+    ws1.emitMessage({ event: "message", id: "f1", message: "1" });
+    ws1.emitMessage({ event: "message", id: "f2", message: "2" });
+
+    // f2 settles before f1: cursor must still wait for f1
+    resolvers.get("f2")?.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.meta.has("last_ntfy_id")).toBe(false);
+
+    // f1 rejects: cursor stays unset, f1 recorded for retry
+    resolvers.get("f1")?.reject(new Error("boom"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.meta.has("last_ntfy_id")).toBe(false);
+    expect(mocks.failedFrames.get("f1")?.attempts).toBe(1);
+
+    // Reconnect does not send ?since=f2
+    ws1.emitClose();
+    client.retryNtfyNow();
+    expect(MockWebSocket.instances[1].url).toBe("wss://pc.tailnet.ts.net/topic_order/ws");
+  });
+
+  it("persists bounded retry count across process restarts and dead-letters after max retries", async () => {
+    vi.useFakeTimers();
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_dlq");
+    mocks.meta.set("last_ntfy_id", "before");
+
+    // Process run 1: attempt 1 fails
+    let client = await import("./ntfyClient");
+    const calls: string[] = [];
+    client.setNtfyHandlers({
+      onMessage: async (frame) => {
+        calls.push(frame.id);
+        if (frame.id === "poison") throw new Error("bad https://secret.ts.net/topic");
+      },
+    });
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+    MockWebSocket.instances[0].emitMessage({ event: "open" });
+    MockWebSocket.instances[0].emitMessage({ event: "message", id: "poison", message: "bad" });
+    MockWebSocket.instances[0].emitMessage({ event: "message", id: "after", message: "ok" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.meta.get("last_ntfy_id")).toBe("before");
+    expect(mocks.failedFrames.get("poison")).toMatchObject({
+      attempts: 1,
+      dead_letter: 0,
+    });
+    expect(mocks.failedFrames.get("poison")?.last_error).not.toContain("secret.ts.net");
+
+    // Process restart 2: attempt 2 fails
+    vi.resetModules();
+    MockWebSocket.instances = [];
+    client = await import("./ntfyClient");
+    client.setNtfyHandlers({
+      onMessage: async (frame) => {
+        calls.push(frame.id);
+        if (frame.id === "poison") throw new Error("still bad");
+      },
+    });
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+    expect(MockWebSocket.instances[0].url).toBe(
+      "wss://pc.tailnet.ts.net/topic_dlq/ws?since=before",
+    );
+    MockWebSocket.instances[0].emitMessage({ event: "open" });
+    MockWebSocket.instances[0].emitMessage({ event: "message", id: "poison", message: "bad" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.meta.get("last_ntfy_id")).toBe("before");
+    expect(mocks.failedFrames.get("poison")).toMatchObject({
+      attempts: 2,
+      dead_letter: 0,
+    });
+
+    // Process restart 3: attempt 3 hits retry budget -> dead-letters & unblocks contiguous cursor
+    vi.resetModules();
+    MockWebSocket.instances = [];
+    client = await import("./ntfyClient");
+    client.setNtfyHandlers({
+      onMessage: async (frame) => {
+        calls.push(frame.id);
+        if (frame.id === "poison") throw new Error("fatal");
+      },
+    });
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+    MockWebSocket.instances[0].emitMessage({ event: "open" });
+    MockWebSocket.instances[0].emitMessage({ event: "message", id: "poison", message: "bad" });
+    MockWebSocket.instances[0].emitMessage({ event: "message", id: "after", message: "ok" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mocks.failedFrames.get("poison")).toMatchObject({
+      attempts: 3,
+      dead_letter: 1,
+    });
+    expect(mocks.meta.get("last_ntfy_id")).toBe("after");
+
+    // Replaying an already dead-lettered frame skips re-invoking the handler
+    const callsBeforeReplay = calls.length;
+    MockWebSocket.instances[0].emitMessage({ event: "message", id: "poison", message: "bad" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(callsBeforeReplay);
+  });
+
+  it("bounds ntfy_failed_frames table size and handles SQLite failures without advancing past failed frames", async () => {
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_bound");
+    const client = await import("./ntfyClient");
+    client.setNtfyHandlers({
+      onMessage: async () => {
+        throw new Error("handler error");
+      },
+    });
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+    const ws = MockWebSocket.instances[0];
+    ws.emitMessage({ event: "open" });
+
+    for (let i = 0; i < 140; i += 1) {
+      ws.emitMessage({ event: "message", id: `fail-${i}`, message: "err" });
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.failedFrames.size).toBeLessThanOrEqual(128);
+
+    // Now test SQLite write failure fallback
+    vi.resetModules();
+    MockWebSocket.instances = [];
+    mocks.meta.clear();
+    mocks.failedFrames.clear();
+    mocks.sqliteFail = true;
+
+    const fallbackClient = await import("./ntfyClient");
+    let failFirst = true;
+    fallbackClient.setNtfyHandlers({
+      onMessage: async (frame) => {
+        if (frame.id === "sql-1" && failFirst) throw new Error("fail");
+      },
+    });
+    fallbackClient.setNtfyActive(true);
+    await fallbackClient.initializeNtfy();
+
+    const wsSql = MockWebSocket.instances[0];
+    wsSql.emitMessage({ event: "open" });
+    wsSql.emitMessage({ event: "message", id: "sql-0", message: "ok" });
+    await Promise.resolve();
+    wsSql.emitMessage({ event: "message", id: "sql-1", message: "fail" });
+    wsSql.emitMessage({ event: "message", id: "sql-2", message: "ok" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Even without SQLite, in-memory fallback preserves cursor at sql-0 (not sql-2)
+    wsSql.emitClose();
+    fallbackClient.retryNtfyNow();
+    expect(MockWebSocket.instances[1].url).toBe(
+      "wss://pc.tailnet.ts.net/topic_bound/ws?since=sql-0",
+    );
+  });
+
+  it("ignores stale rejections/resolutions and clears failed frames when subscription is replaced while queued", async () => {
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://old.tailnet.ts.net/old_topic");
+    const client = await import("./ntfyClient");
+
+    const deferred: { reject: (err: Error) => void } = { reject: () => {} };
+    const subChanges: number[] = [];
+    let callCount = 0;
+    client.setNtfyHandlers({
+      onSubscriptionChange: (gen) => subChanges.push(gen),
+      onMessage: () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<void>((_resolve, reject) => {
+            deferred.reject = reject;
+          });
+        }
+        return Promise.resolve();
+      },
+    });
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+
+    const oldWs = MockWebSocket.instances[0];
+    oldWs.emitMessage({ event: "open" });
+    oldWs.emitMessage({
+      event: "message",
+      id: "old-queued",
+      message: "old",
+      tags: ["rotating_light", "hermes-event:req:abc"],
+      event_id: "ev-1",
+    });
+
+    await client.saveNtfySubscription("ntfy://new.tailnet.ts.net/new_topic");
+    expect(subChanges.length).toBeGreaterThanOrEqual(2);
+    expect(subChanges[subChanges.length - 1]).toBeGreaterThan(subChanges[0]);
+
+    // Old in-flight rejection settles after replacement -> must NOT record retry or cursor
+    deferred.reject(new Error("late failure"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.failedFrames.has("old-queued")).toBe(false);
+    expect(mocks.meta.has("last_ntfy_id")).toBe(false);
+
+    // New subscription delivers enriched tags/event_id and context
+    const newWs = MockWebSocket.instances[1];
+    newWs.emitMessage({ event: "open" });
+    newWs.emitMessage({
+      event: "message",
+      id: "new-1",
+      message: "fresh",
+      tags: ["white_check_mark", "hermes-event:turn:def"],
+      event_id: "ev-2",
+    });
+    await Promise.resolve();
+    expect(mocks.meta.get("last_ntfy_id")).toBe("new-1");
   });
 });

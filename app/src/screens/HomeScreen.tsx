@@ -43,11 +43,27 @@ import {
   type SessionFilter,
 } from "../components/sessionFilters";
 import { useConnectionGrace } from "../components/useConnectionGrace";
-import { missionControlNative } from "../components/missionControlNative";
+import {
+  missionControlNative,
+  type MissionControlSnapshotPayload,
+} from "../components/missionControlNative";
 import { formatMonitorPulse } from "../components/monitorPulse";
+import { buildSinceYouLeft } from "../components/sinceYouLeft";
+import {
+  clearSinceYouLeftHistory,
+  markSinceYouLeftReviewed,
+  useSinceYouLeftLastReviewedAt,
+  useWidgetShowTitles,
+} from "../preferences";
 import { subscribeDeepLinkAction } from "../notifications";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { connectionMessage, showHomeError } from "../components/status";
+
+let missionSnapshotEpochSeq = 0;
+function nextMissionSnapshotEpoch(): number {
+  missionSnapshotEpochSeq += 1;
+  return missionSnapshotEpochSeq;
+}
 
 function age(value: unknown) {
   if (!value) return "";
@@ -172,8 +188,10 @@ function HomeContent({
         .filter(([, chat]) => !!chat?.prompts?.length)
         .map(([sid, chat]) => [
           sid,
+          chat?.snapshot?.execution_generation ?? null,
           chat!.prompts!.map((p: any) => [
             String(p?.prompt_id ?? p?.id ?? ""),
+            typeof p?.execution_generation === "number" ? p.execution_generation : null,
             Array.isArray(p?.questions)
               ? p.questions.map((q: any) => [q?.id ?? "", !!q?.locked])
               : null,
@@ -187,6 +205,9 @@ function HomeContent({
   const fleet = useFleetStore();
   const projects = useProjectsStore();
   const ops = useOpsStore();
+  const widgetShowTitles = useWidgetShowTitles();
+  const configuredOrigin = appManager.getConfiguredOrigin();
+  const lastReviewedAt = useSinceYouLeftLastReviewedAt(configuredOrigin);
   const lastMissionSnapshotKey = useRef("");
   const connectionGrace = useConnectionGrace();
   const [search, setSearch] = useState("");
@@ -237,7 +258,12 @@ function HomeContent({
     setAttentionOpen(false);
     lastMissionSnapshotKey.current = "";
     if (epochChanged && missionControlNative.available) {
-      void missionControlNative.clearSnapshot().catch(() => {});
+      void missionControlNative
+        .clearSnapshot({
+          snapshotEpoch: nextMissionSnapshotEpoch(),
+          origin: appManager.getConfiguredOrigin(),
+        })
+        .catch(() => {});
     }
   }, [endpointEpoch, setAttentionOpen]);
   useEffect(() => {
@@ -259,31 +285,22 @@ function HomeContent({
     const titleFor = (sid: string) =>
       state.pendingSessionTitles[sid] ?? titleBySession.get(sid) ?? "Session";
     const merged = new Map<string, AttentionItem>();
-    for (const entry of fleet.pendingApprovals) {
-      const key = `${entry.session_id}:${entry.prompt_id}`;
-      merged.set(key, {
-        sessionId: entry.session_id,
-        sessionTitle: titleFor(entry.session_id),
-        promptId: entry.prompt_id,
-        kind: entry.kind,
-        command: entry.command,
-        description: entry.description,
-        question: entry.question,
-        choices: entry.choices,
-        multiSelect: entry.multi_select,
-        questions: entry.questions,
-      });
-    }
+    const origin = configuredOrigin || undefined;
     const chats = appManager.getState().chats;
     for (const [sid, chat] of Object.entries(chats)) {
       if (!chat?.prompts?.length) continue;
+      const snapshotGen =
+        typeof chat.snapshot?.execution_generation === "number" &&
+        Number.isSafeInteger(chat.snapshot.execution_generation) &&
+        chat.snapshot.execution_generation >= 0
+          ? chat.snapshot.execution_generation
+          : undefined;
       for (const raw of chat.prompts) {
         if (!raw || typeof raw !== "object") continue;
         const p = raw as Record<string, unknown>;
         const promptId = String(p.prompt_id ?? p.id ?? "").trim();
         if (!promptId) continue;
         const key = `${sid}:${promptId}`;
-        if (merged.has(key)) continue;
         const kind: "approval" | "clarify" =
           !!p.question || String(p.kind ?? p.type ?? "").includes("clarify")
             ? "clarify"
@@ -303,6 +320,13 @@ function HomeContent({
                 ...(typeof q.locked === "boolean" ? { locked: q.locked } : {}),
               }))
           : undefined;
+        const promptGen =
+          typeof p.execution_generation === "number" &&
+          Number.isSafeInteger(p.execution_generation) &&
+          p.execution_generation >= 0
+            ? p.execution_generation
+            : snapshotGen;
+        const verified = promptGen !== undefined && chat.snapshot !== null;
         merged.set(key, {
           sessionId: sid,
           sessionTitle: titleFor(sid),
@@ -316,23 +340,118 @@ function HomeContent({
           ...(Array.isArray(p.choices) ? { choices: p.choices } : {}),
           ...(typeof p.multi_select === "boolean" ? { multiSelect: p.multi_select } : {}),
           ...(questions && questions.length > 0 ? { questions } : {}),
+          ...(promptGen !== undefined ? { executionGeneration: promptGen } : {}),
+          origin,
+          source: "canonical",
+          verified,
+          stale: false,
+        });
+      }
+    }
+    for (const entry of fleet.pendingApprovals) {
+      const key = `${entry.session_id}:${entry.prompt_id}`;
+      const existing = merged.get(key);
+      if (existing) {
+        // Preserve cached local canonical prompt fields & execution_generation; only fill missing metadata
+        merged.set(key, {
+          ...existing,
+          command: existing.command ?? entry.command,
+          description: existing.description ?? entry.description,
+          question: existing.question ?? entry.question,
+          choices: existing.choices ?? entry.choices,
+          multiSelect: existing.multiSelect ?? entry.multi_select,
+          questions: existing.questions ?? entry.questions,
+          executionGeneration: existing.executionGeneration ?? entry.execution_generation,
+          origin: existing.origin ?? entry.origin ?? origin,
+          lastCheckedAt: entry.lastCheckedAt ?? null,
+        });
+      } else {
+        merged.set(key, {
+          sessionId: entry.session_id,
+          sessionTitle: titleFor(entry.session_id),
+          promptId: entry.prompt_id,
+          kind: entry.kind,
+          command: entry.command,
+          description: entry.description,
+          question: entry.question,
+          choices: entry.choices,
+          multiSelect: entry.multi_select,
+          questions: entry.questions,
+          executionGeneration: entry.execution_generation,
+          origin: entry.origin ?? origin,
+          source: entry.source ?? "legacy",
+          verified: entry.verified ?? false,
+          stale: entry.stale ?? false,
+          lastCheckedAt: entry.lastCheckedAt ?? null,
         });
       }
     }
     return [...merged.values()];
-  }, [fleet.pendingApprovals, attentionKey, promptKey, state.sessions, state.pendingSessionTitles]);
+  }, [
+    fleet.pendingApprovals,
+    attentionKey,
+    promptKey,
+    state.sessions,
+    state.pendingSessionTitles,
+    configuredOrigin,
+  ]);
+  const sinceYouLeftModel = useMemo(
+    () =>
+      buildSinceYouLeft({
+        origin: configuredOrigin,
+        lastReviewedAt,
+        connected: state.connection === "ready",
+        connectionState: state.connection,
+        historyTruncated: state.historyTruncated,
+        sessions: state.sessions,
+        chats: appManager.getState().chats,
+        attentionItems,
+        outbox: state.outbox,
+        queuedEdits: state.queuedEdits,
+        fleet,
+        pendingSessionTitles: state.pendingSessionTitles,
+      }),
+    [
+      configuredOrigin,
+      lastReviewedAt,
+      state.connection,
+      state.historyTruncated,
+      state.sessions,
+      state.outbox,
+      state.queuedEdits,
+      state.pendingSessionTitles,
+      attentionItems,
+      attentionKey,
+      promptKey,
+      fleet,
+    ],
+  );
   useEffect(() => {
     if (!missionControlNative.available) return;
     if (!state.credentialsConfigured) {
       if (lastMissionSnapshotKey.current !== "cleared") {
         lastMissionSnapshotKey.current = "cleared";
-        void missionControlNative.clearSnapshot().catch(() => {});
+        void missionControlNative
+          .clearSnapshot({
+            snapshotEpoch: nextMissionSnapshotEpoch(),
+            origin: appManager.getConfiguredOrigin(),
+          })
+          .catch(() => {});
       }
       return;
     }
-    const payload = {
-      runningCount: monitorPulse.runningCount,
-      attentionCount: Math.max(monitorPulse.urgentCount, attentionItems.length),
+    const attentionCount = Math.max(monitorPulse.urgentCount, attentionItems.length);
+    const widgetPulse = formatMonitorPulse(
+      {
+        connection: state.connection,
+        sessions: state.sessions,
+        chats: appManager.getState().chats,
+      },
+      { showTitles: widgetShowTitles, attentionCount },
+    );
+    const snapshotBody = {
+      runningCount: widgetPulse.runningCount,
+      attentionCount,
       subagentCount: fleet.activeSubagents,
       processCount: fleet.activeProcesses,
       delegationPaused: fleet.delegationPaused,
@@ -342,17 +461,30 @@ function HomeContent({
           : state.connection === "connecting" || state.connection === "reconnecting"
             ? "reconnecting"
             : "offline",
-      headline:
-        monitorPulse.urgentCount > 0 || monitorPulse.runningCount > 0 ? monitorPulse.body : "",
+      headline: widgetShowTitles
+        ? widgetPulse.urgentCount > 0 || widgetPulse.runningCount > 0
+          ? widgetPulse.body
+          : ""
+        : widgetPulse.body,
+      showTitles: widgetShowTitles,
+      origin: configuredOrigin,
     };
-    const key = JSON.stringify([endpointEpoch, payload]);
+    const key = JSON.stringify([endpointEpoch, snapshotBody]);
     if (key === lastMissionSnapshotKey.current) return;
     lastMissionSnapshotKey.current = key;
+    const payload: MissionControlSnapshotPayload = {
+      ...snapshotBody,
+      updatedAtMs: Date.now(),
+      snapshotEpoch: nextMissionSnapshotEpoch(),
+    };
     void missionControlNative.updateSnapshot(payload).catch(() => {});
   }, [
     endpointEpoch,
+    configuredOrigin,
+    widgetShowTitles,
     state.credentialsConfigured,
     state.connection,
+    state.sessions,
     monitorPulse.runningCount,
     monitorPulse.urgentCount,
     monitorPulse.body,
@@ -1238,39 +1370,66 @@ function HomeContent({
       <AttentionInboxSheet
         visible={visible && attentionOpen}
         items={attentionItems}
+        checkedCount={fleet.checkedCount}
+        totalEligibleCount={fleet.totalEligibleCount}
+        failedSessionIds={fleet.failedSessionIds}
+        partialCoverage={fleet.partialCoverage}
+        approvalDiscoverySupported={fleet.approvalDiscoverySupported}
+        fleetError={fleet.error}
+        refreshing={fleet.refreshing}
+        connected={state.connection === "ready"}
         onClose={() => setAttentionOpen(false)}
         onJumpToSession={(sid) => {
           if (appManager.getEndpointEpoch() !== endpointEpoch) return;
           setAttentionOpen(false);
           void appManager.openSession(sid).catch(() => {});
         }}
-        onRespondApproval={async (sid, promptId, choice) => {
+        onRespondApproval={async (item, choice) => {
           const epoch = endpointEpoch;
           appManager.assertEndpointEpoch(epoch);
-          await appManager.respondApproval(sid, promptId, choice);
-          if (appManager.getEndpointEpoch() === epoch) {
-            await fleetStore.refresh(epoch);
-          }
-        }}
-        onRespondClarify={async (sid, promptId, answer) => {
-          const epoch = endpointEpoch;
-          appManager.assertEndpointEpoch(epoch);
-          await appManager.respondClarify(sid, promptId, answer);
-          if (appManager.getEndpointEpoch() === epoch) {
-            await fleetStore.refresh(epoch);
-          }
-        }}
-        onLockClarify={async (_sid, promptId, qid, answer) => {
-          const epoch = endpointEpoch;
-          appManager.assertEndpointEpoch(epoch);
-          await appManager.request("clarify.lock", {
-            request_id: promptId,
-            question_id: qid,
-            answer,
+          await appManager.respondApproval(item.sessionId, item.promptId, choice, {
+            expectedGeneration: item.executionGeneration,
+            expectedOrigin: item.origin ?? appManager.getConfiguredOrigin(),
+            revalidate: true,
           });
           if (appManager.getEndpointEpoch() === epoch) {
             await fleetStore.refresh(epoch);
           }
+        }}
+        onRespondClarify={async (item, answer) => {
+          const epoch = endpointEpoch;
+          appManager.assertEndpointEpoch(epoch);
+          await appManager.respondClarify(item.sessionId, item.promptId, answer, {
+            expectedGeneration: item.executionGeneration,
+            expectedOrigin: item.origin ?? appManager.getConfiguredOrigin(),
+            revalidate: true,
+          });
+          if (appManager.getEndpointEpoch() === epoch) {
+            await fleetStore.refresh(epoch);
+          }
+        }}
+        onLockClarify={async (item, qid, answer) => {
+          const epoch = endpointEpoch;
+          appManager.assertEndpointEpoch(epoch);
+          const result = await appManager.lockClarifyQuestion(item.sessionId, item.promptId, qid, {
+            answer,
+            expectedGeneration: item.executionGeneration,
+            expectedOrigin: item.origin ?? appManager.getConfiguredOrigin(),
+          });
+          if (appManager.getEndpointEpoch() === epoch && result.locked && !result.expired) {
+            await fleetStore.refresh(epoch);
+          }
+          return {
+            locked: result.locked,
+            expired: result.expired,
+            remaining: result.remaining,
+          };
+        }}
+        onRevalidateItem={async (item) => {
+          await fleetStore.retrySessions([item.sessionId], endpointEpoch);
+        }}
+        onRetrySessions={async (sessionIds) => {
+          await fleetStore.retrySessions(sessionIds, endpointEpoch);
         }}
         onApprovalViewed={handleApprovalViewed}
       />
@@ -1283,6 +1442,9 @@ function HomeContent({
         processCount={fleet.activeProcesses}
         cronCount={ops.cronJobs.length}
         recentTitles={state.sessions.slice(0, 5).map((s) => String(s.title ?? "Untitled"))}
+        sinceYouLeft={sinceYouLeftModel}
+        lastReviewedAt={lastReviewedAt}
+        refreshing={fleet.refreshing}
         onClose={() => setBriefingOpen(false)}
         onOpenAttention={() => {
           setBriefingOpen(false);
@@ -1291,6 +1453,29 @@ function HomeContent({
         onOpenOps={() => {
           setBriefingOpen(false);
           onOps();
+        }}
+        onOpenSession={(sid) => {
+          if (appManager.getEndpointEpoch() !== endpointEpoch) return;
+          setBriefingOpen(false);
+          void appManager.openSession(sid).catch(() => {});
+        }}
+        onRetrySession={(sid) => {
+          void fleetStore.retrySessions([sid], endpointEpoch);
+        }}
+        onRetryAllFailed={
+          fleet.failedSessionIds.length > 0
+            ? () => {
+                void fleetStore.retrySessions(fleet.failedSessionIds, endpointEpoch);
+              }
+            : undefined
+        }
+        onMarkReviewed={() => {
+          if (appManager.getEndpointEpoch() !== endpointEpoch) return;
+          markSinceYouLeftReviewed(configuredOrigin, Date.now());
+        }}
+        onClearHistory={() => {
+          if (appManager.getEndpointEpoch() !== endpointEpoch) return;
+          clearSinceYouLeftHistory(configuredOrigin);
         }}
       />
       <Sheet

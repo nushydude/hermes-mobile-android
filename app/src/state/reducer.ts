@@ -69,6 +69,8 @@ export const emptyChat = (): ChatState => ({
   localMessages: [],
   partialUnavailable: false,
   cursor: undefined,
+  transcriptIncomplete: false,
+  transcriptSyncError: null,
 });
 
 export function userSubmissionId(value: unknown): unknown {
@@ -118,6 +120,8 @@ export function snapshotChat(
     ...previous,
     sessionUnavailable: false,
     cursor: undefined,
+    transcriptIncomplete: false,
+    transcriptSyncError: null,
     localMessages,
     snapshot: leanSnapshot as Snapshot,
     messages: rows,

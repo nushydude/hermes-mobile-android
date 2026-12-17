@@ -18,7 +18,7 @@ export default defineConfig({
     serviceWorkers: "block",
   },
   webServer: {
-    command: "npm run build:web && node tools/web/serve.mjs",
+    command: "node tools/web/expo.mjs export && node tools/web/serve.mjs",
     cwd: root,
     url: baseURL,
     timeout: 180_000,

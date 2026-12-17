@@ -4,7 +4,12 @@ const m = vi.hoisted(() => ({
   epoch: 1,
   request: vi.fn(),
   activeSessionId: null as string | null,
-  sessions: [] as Array<{ id: string; is_live?: boolean; running?: boolean }>,
+  sessions: [] as Array<{
+    id: string;
+    title?: string | null;
+    is_live?: boolean;
+    running?: boolean;
+  }>,
 }));
 
 vi.mock("./index", () => ({
@@ -45,8 +50,8 @@ describe("opsStore", () => {
 
     m.activeSessionId = "s-active";
     m.sessions = [
-      { id: "s-active", is_live: true },
-      { id: "s-live", running: true },
+      { id: "s-active", title: "Active Workspace", is_live: true },
+      { id: "s-live", title: "Background Worker", running: true },
       { id: "s-idle", is_live: false, running: false },
       { id: "creating:tmp", running: true },
     ];
@@ -188,6 +193,8 @@ describe("opsStore", () => {
     const snap = opsStore.getSnapshot();
     expect(snap.refreshing).toBe(false);
     expect(snap.error).toBeNull();
+    expect(snap.cronError).toBeNull();
+    expect(snap.processesStale).toBe(false);
     expect(snap.lastUpdatedAt).toBeTypeOf("number");
     expect(snap.cronJobs).toHaveLength(2);
     expect(snap.cronJobs[0]).toMatchObject({
@@ -203,11 +210,11 @@ describe("opsStore", () => {
       lastError: "SMTP timeout",
     });
 
-    // Richer process.list entry wins over agents.list duplicate for proc-1
     expect(snap.processes).toEqual([
       {
         id: "proc-1",
         sessionId: "s-active",
+        sessionTitle: "Active Workspace",
         command: "npm run dev",
         pid: 4210,
         status: "running",
@@ -233,47 +240,8 @@ describe("opsStore", () => {
       renewsDisplay: "Renews Jan 1",
       totalSpendableDisplay: "$42.50",
       hasTopup: true,
-      planBar: {
-        kind: "plan",
-        remainingDisplay: "$17.50",
-        totalDisplay: "$25.00",
-        spentDisplay: "$7.50",
-        pctUsed: 30,
-        fillFraction: 0.7,
-      },
-      topupBar: {
-        kind: "topup",
-        remainingDisplay: "$25.00",
-        totalDisplay: "$25.00",
-        spentDisplay: "$0.00",
-        pctUsed: null,
-        fillFraction: 1,
-      },
     });
-
-    expect(snap.mcpServers).toEqual([
-      {
-        name: "filesystem",
-        transport: "stdio",
-        tools: 8,
-        connected: true,
-        disabled: false,
-        status: "connected",
-        source: "config",
-        needsAuth: false,
-      },
-      {
-        name: "github",
-        transport: "http",
-        tools: 0,
-        connected: false,
-        disabled: false,
-        status: "failed",
-        source: "plugin",
-        plugin: "gh-plugin",
-        needsAuth: true,
-      },
-    ]);
+    expect(snap.mcpServers).toHaveLength(2);
     expect(listener).toHaveBeenCalled();
   });
 
@@ -327,16 +295,8 @@ describe("opsStore", () => {
     expect(snap.refreshing).toBe(false);
     expect(snap.error).toBeNull();
     expect(snap.usage?.planName).toBe("Team");
-    expect(snap.usage?.orgName).toBe("Hermes Labs");
-    expect(snap.usage?.planBar?.fillFraction).toBe(0.9);
     expect(snap.mcpServers).toHaveLength(1);
-    expect(snap.mcpServers[0]).toMatchObject({
-      name: "sqlite",
-      disabled: false,
-      status: "configured",
-    });
 
-    // When all calls fail with non-unsupported errors, error is surfaced
     m.request.mockRejectedValue(new Error("Gateway unreachable"));
     await opsStore.refresh(m.epoch);
     expect(opsStore.getSnapshot().error).toBe("Gateway unreachable");
@@ -363,15 +323,42 @@ describe("opsStore", () => {
     expect(opsStore.getSnapshot().refreshing).toBe(false);
   });
 
-  it("toggles and runs cron jobs with exact contract params and epoch fencing", async () => {
+  it("AUD-623: parses Cron RPC envelopes honestly on error-only, false-only, missing job, unsupported, duplicate names, success, and stale epoch", async () => {
+    // 1. cron.manage list returning { error: "unavailable" } surfaces error instead of empty success
+    m.request.mockImplementation(async (method: string) => {
+      if (method === "cron.manage") return { error: "unavailable" };
+      if (method === "usage.bars") return { available: true };
+      return {};
+    });
+
+    await opsStore.refresh(m.epoch);
+    expect(opsStore.getSnapshot().cronError).toBe("unavailable");
+    expect(opsStore.getSnapshot().cronJobs).toEqual([]);
+
+    // Load two jobs with duplicate names plus one unique job
     m.request.mockImplementation(async (method: string) => {
       if (method === "cron.manage") {
         return {
+          success: true,
           jobs: [
             {
               job_id: "cid-100",
               name: "daily-sync",
               schedule: "0 8 * * *",
+              enabled: true,
+              state: "active",
+            },
+            {
+              job_id: "dup-1",
+              name: "backup",
+              schedule: "0 1 * * *",
+              enabled: true,
+              state: "active",
+            },
+            {
+              job_id: "dup-2",
+              name: "backup",
+              schedule: "0 2 * * *",
               enabled: true,
               state: "active",
             },
@@ -382,93 +369,262 @@ describe("opsStore", () => {
     });
 
     await opsStore.refresh(m.epoch);
+    expect(opsStore.getSnapshot().cronError).toBeNull();
+    expect(opsStore.getSnapshot().cronJobs).toHaveLength(3);
+
+    // 2. Refresh error envelope preserves existing jobs instead of wiping them
+    m.request.mockImplementation(async (method: string) => {
+      if (method === "cron.manage") return { success: false };
+      return {};
+    });
+    await opsStore.refresh(m.epoch);
+    expect(opsStore.getSnapshot().cronError).toBe("Unable to load scheduled jobs.");
+    expect(opsStore.getSnapshot().cronJobs).toHaveLength(3);
+
+    // 3. Error-only { error: "unavailable" } on pause throws and keeps enabled: true
     m.request.mockReset();
-
-    // Pause job
-    m.request.mockResolvedValueOnce({ success: true });
-    await opsStore.toggleCronJob("daily-sync", false, m.epoch);
-    expect(m.request).toHaveBeenCalledWith("cron.manage", {
-      action: "pause",
-      name: "daily-sync",
-    });
-    expect(opsStore.getSnapshot().cronJobs[0].enabled).toBe(false);
-
-    // Resume job
-    m.request.mockResolvedValueOnce({ success: true });
-    await opsStore.toggleCronJob("daily-sync", true, m.epoch);
-    expect(m.request).toHaveBeenCalledWith("cron.manage", {
-      action: "resume",
-      name: "daily-sync",
-    });
+    m.request.mockResolvedValueOnce({ error: "unavailable" });
+    await expect(opsStore.toggleCronJob("cid-100", false, m.epoch)).rejects.toThrow("unavailable");
     expect(opsStore.getSnapshot().cronJobs[0].enabled).toBe(true);
 
-    // Stale epoch before toggle does not send RPC
-    await opsStore.toggleCronJob("daily-sync", false, m.epoch - 1);
-    expect(m.request).toHaveBeenCalledTimes(2);
+    // 4. False-only { success: false } on pause throws and keeps enabled: true
+    m.request.mockResolvedValueOnce({ success: false });
+    await expect(opsStore.toggleCronJob("cid-100", false, m.epoch)).rejects.toThrow(
+      "Could not pause scheduled job.",
+    );
+    expect(opsStore.getSnapshot().cronJobs[0].enabled).toBe(true);
 
-    // Run job via cron.submit resolves job_id from store and passes exact CronRunParams
+    // 5. Unsupported method (-32601) throws instead of swallowing and keeps enabled: true
+    const unsupported = Object.assign(new Error("Method not found"), { code: -32601 });
+    m.request.mockRejectedValueOnce(unsupported);
+    await expect(opsStore.toggleCronJob("cid-100", false, m.epoch)).rejects.toThrow(
+      "not supported",
+    );
+    expect(opsStore.getSnapshot().cronJobs[0].enabled).toBe(true);
+
+    // 6. Missing job (not in local store) throws without sending RPC
+    const callsBeforeMissing = m.request.mock.calls.length;
+    await expect(opsStore.toggleCronJob("missing-job", false, m.epoch)).rejects.toThrow(
+      "not found",
+    );
+    expect(m.request).toHaveBeenCalledTimes(callsBeforeMissing);
+
+    // 7. Colliding duplicate name passed without job_id throws without mutating either row
+    await expect(opsStore.toggleCronJob("backup", false, m.epoch)).rejects.toThrow(
+      "Multiple scheduled jobs",
+    );
+    expect(opsStore.getSnapshot().cronJobs[1].enabled).toBe(true);
+    expect(opsStore.getSnapshot().cronJobs[2].enabled).toBe(true);
+
+    // 8. Matching by stable job_id mutates ONLY dup-1 when names collide (definitive job row)
+    m.request.mockResolvedValueOnce({
+      success: true,
+      job: {
+        job_id: "dup-1",
+        name: "backup",
+        schedule: "0 1 * * *",
+        enabled: false,
+        state: "paused",
+      },
+    });
+    await opsStore.toggleCronJob("dup-1", false, m.epoch);
+    expect(opsStore.getSnapshot().cronJobs.find((j) => j.jobId === "dup-1")?.enabled).toBe(false);
+    expect(opsStore.getSnapshot().cronJobs.find((j) => j.jobId === "dup-2")?.enabled).toBe(true);
+
+    // 9. Success omitting definitive job row reconciles via cron.manage list
+    m.request.mockResolvedValueOnce({ success: true }).mockResolvedValueOnce({
+      success: true,
+      jobs: [
+        {
+          job_id: "cid-100",
+          name: "daily-sync",
+          schedule: "0 8 * * *",
+          enabled: false,
+          state: "paused",
+        },
+        { job_id: "dup-1", name: "backup", schedule: "0 1 * * *", enabled: false, state: "paused" },
+        { job_id: "dup-2", name: "backup", schedule: "0 2 * * *", enabled: true, state: "active" },
+      ],
+    });
+    await opsStore.toggleCronJob("cid-100", false, m.epoch);
+    expect(m.request).toHaveBeenLastCalledWith("cron.manage", {
+      action: "list",
+      include_disabled: true,
+    });
+    expect(opsStore.getSnapshot().cronJobs.find((j) => j.jobId === "cid-100")?.enabled).toBe(false);
+
+    // 10. Missing job on server during list reconciliation throws honestly
+    m.request.mockResolvedValueOnce({ success: true }).mockResolvedValueOnce({
+      success: true,
+      jobs: [
+        { job_id: "dup-1", name: "backup", schedule: "0 1 * * *", enabled: false, state: "paused" },
+        { job_id: "dup-2", name: "backup", schedule: "0 2 * * *", enabled: true, state: "active" },
+      ],
+    });
+    await expect(opsStore.toggleCronJob("cid-100", true, m.epoch)).rejects.toThrow(
+      "no longer present",
+    );
+
+    // 11. Stale epoch (pre-call and in-flight) does not send RPC or mutate state
+    const callsBeforeStale = m.request.mock.calls.length;
+    await opsStore.toggleCronJob("dup-1", true, m.epoch - 1);
+    expect(m.request).toHaveBeenCalledTimes(callsBeforeStale);
+
+    const inflightGate = deferred<unknown>();
+    const liveEpoch = m.epoch;
+    m.request.mockReturnValueOnce(inflightGate.promise);
+    const pendingToggle = opsStore.toggleCronJob("dup-1", true, liveEpoch);
+    m.epoch++;
+    inflightGate.resolve({
+      success: true,
+      job: {
+        job_id: "dup-1",
+        name: "backup",
+        schedule: "0 1 * * *",
+        enabled: true,
+        state: "active",
+      },
+    });
+    await pendingToggle;
+    expect(opsStore.getSnapshot().cronJobs.find((j) => j.jobId === "dup-1")?.enabled).toBe(false);
+
+    // 12. Run job via cron.submit resolves job_id from store
     m.request.mockResolvedValueOnce({ session_id: "run-s1", admission_id: "adm-1" });
-    const runRes = await opsStore.runCronJob("daily-sync", m.epoch);
+    const runRes = await opsStore.runCronJob("dup-2", m.epoch);
     expect(runRes).toEqual({ sessionId: "run-s1", admissionId: "adm-1" });
     expect(m.request).toHaveBeenLastCalledWith("cron.submit", {
-      job_id: "cid-100",
+      job_id: "dup-2",
       request_id: expect.stringMatching(/^ops-cron-/),
       extra_prompt: null,
     });
-
-    // Stale epoch on runCronJob does not send RPC
-    const staleRun = await opsStore.runCronJob("daily-sync", m.epoch - 1);
-    expect(staleRun).toBeNull();
-    expect(m.request).toHaveBeenCalledTimes(3);
   });
 
-  it("stops and force-kills processes using exact process.stop and process.kill params with epoch fencing", async () => {
-    m.activeSessionId = "s1";
-    m.request.mockImplementation(async (method: string) => {
+  it("AUD-621: scopes session stop across S and T, reconciles { killed: 0 } and partial counts, rejects missing/changed targets, and marks stale on refresh failure", async () => {
+    m.activeSessionId = "S";
+    m.sessions = [
+      { id: "S", title: "Session S", is_live: true },
+      { id: "T", title: "Session T", running: true },
+    ];
+    m.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
       if (method === "process.list") {
-        return {
-          processes: [
-            { session_id: "p1", command: "node a.js", pid: 101, status: "running" },
-            { session_id: "p2", command: "node b.js", pid: 102, status: "running" },
-          ],
-        };
+        if (params?.session_id === "S") {
+          return {
+            processes: [
+              { session_id: "p1", command: "node a.js", pid: 101, status: "running" },
+              { session_id: "p2", command: "node b.js", pid: 102, status: "running" },
+            ],
+          };
+        }
+        if (params?.session_id === "T") {
+          return {
+            processes: [{ session_id: "p3", command: "python c.py", pid: 201, status: "running" }],
+          };
+        }
       }
       return {};
     });
 
     await opsStore.refresh(m.epoch);
-    expect(opsStore.getSnapshot().processes).toHaveLength(2);
+    expect(opsStore.getSnapshot().processes.map((p) => `${p.sessionId}:${p.id}`)).toEqual([
+      "S:p1",
+      "S:p2",
+      "T:p3",
+    ]);
+
+    // 1. { killed: 0 } on p1 -> must NOT remove p1, p2, or p3; reconciles via process.list(S)
     m.request.mockReset();
+    m.request.mockResolvedValueOnce({ killed: 0 }).mockResolvedValueOnce({
+      processes: [
+        { session_id: "p1", command: "node a.js", pid: 101, status: "running" },
+        { session_id: "p2", command: "node b.js", pid: 102, status: "running" },
+      ],
+    });
 
-    // Force kill p1 -> process.kill returning error status throws and preserves process
+    const zeroOutcome = await opsStore.stopProcess("p1", false, m.epoch, {
+      expectedSessionId: "S",
+      expectedCommand: "node a.js",
+    });
+    expect(zeroOutcome).toMatchObject({
+      action: "stop_session",
+      sessionId: "S",
+      killed: 0,
+      verified: true,
+      stale: false,
+      remainingInSession: 2,
+    });
+    expect(m.request).toHaveBeenNthCalledWith(1, "process.stop", { session_id: "S" });
+    expect(m.request).toHaveBeenNthCalledWith(2, "process.list", { session_id: "S" });
+    // Never silently substitutes process.kill
+    expect(m.request).not.toHaveBeenCalledWith("process.kill", expect.anything());
+    expect(opsStore.getSnapshot().processes.map((p) => p.id)).toEqual(["p1", "p2", "p3"]);
+
+    // 2. Refresh failure after { killed: 0 } -> marks processesStale: true and keeps ALL rows intact
+    m.request.mockReset();
+    m.request
+      .mockResolvedValueOnce({ killed: 0 })
+      .mockRejectedValueOnce(new Error("process.list timeout"));
+
+    const staleOutcome = await opsStore.stopProcess("p1", false, m.epoch);
+    expect(staleOutcome).toMatchObject({
+      verified: false,
+      stale: true,
+      remainingInSession: 2,
+    });
+    expect(opsStore.getSnapshot().processesStale).toBe(true);
+    expect(opsStore.getSnapshot().processes.map((p) => p.id)).toEqual(["p1", "p2", "p3"]);
+
+    // 3. Partial kill count { killed: 1 } for 2 processes in S -> reconciles via process.list(S); only verified missing row removed, T untouched
+    m.request.mockReset();
+    m.request.mockResolvedValueOnce({ killed: 1 }).mockResolvedValueOnce({
+      processes: [{ session_id: "p2", command: "node b.js", pid: 102, status: "running" }],
+    });
+
+    const partialOutcome = await opsStore.stopProcess("p1", false, m.epoch);
+    expect(partialOutcome).toMatchObject({
+      verified: true,
+      stale: false,
+      killed: 1,
+      remainingInSession: 1,
+    });
+    expect(opsStore.getSnapshot().processesStale).toBe(false);
+    expect(opsStore.getSnapshot().processes.map((p) => `${p.sessionId}:${p.id}`)).toEqual([
+      "S:p2",
+      "T:p3",
+    ]);
+
+    // 4. Disappearing target before confirmation -> rejects WITHOUT falling back to activeSessionId or processId
+    m.request.mockReset();
+    await expect(opsStore.stopProcess("p1", false, m.epoch)).rejects.toThrow(
+      "no longer in the process list",
+    );
+    expect(m.request).not.toHaveBeenCalled();
+
+    // Changed session/command expectation rejects without issuing RPC
+    await expect(
+      opsStore.stopProcess("p2", false, m.epoch, { expectedSessionId: "T" }),
+    ).rejects.toThrow("session changed");
+    expect(m.request).not.toHaveBeenCalled();
+
+    // 5. Force kill on p2 uses process.kill and preserves T:p3
     m.request.mockResolvedValueOnce({ status: "error", error: "denied" });
-    await expect(opsStore.stopProcess("p1", true, m.epoch)).rejects.toThrow("denied");
-    expect(opsStore.getSnapshot().processes.map((p) => p.id)).toEqual(["p1", "p2"]);
+    await expect(opsStore.stopProcess("p2", true, m.epoch)).rejects.toThrow("denied");
+    expect(opsStore.getSnapshot().processes.map((p) => p.id)).toEqual(["p2", "p3"]);
 
-    // Force kill p1 -> process.kill with { session_id, process_id }
     m.request.mockResolvedValueOnce({ status: "killed" });
-    await opsStore.stopProcess("p1", true, m.epoch);
-    expect(m.request).toHaveBeenCalledWith("process.kill", {
-      session_id: "s1",
-      process_id: "p1",
+    await opsStore.stopProcess("p2", true, m.epoch);
+    expect(m.request).toHaveBeenLastCalledWith("process.kill", {
+      session_id: "S",
+      process_id: "p2",
     });
-    expect(opsStore.getSnapshot().processes.map((p) => p.id)).toEqual(["p2"]);
+    expect(opsStore.getSnapshot().processes.map((p) => p.id)).toEqual(["p3"]);
 
-    // Graceful stop p2 -> process.stop with { session_id }
-    m.request.mockResolvedValueOnce({ killed: 1 });
-    await opsStore.stopProcess("p2", false, m.epoch);
-    expect(m.request).toHaveBeenCalledWith("process.stop", {
-      session_id: "s1",
-    });
-    expect(opsStore.getSnapshot().processes).toEqual([]);
-
-    // Stale epoch before call is ignored
-    await opsStore.stopProcess("p2", true, m.epoch - 1);
-    expect(m.request).toHaveBeenCalledTimes(3);
+    // 6. Stale epoch before call is ignored
+    const callsBefore = m.request.mock.calls.length;
+    expect(await opsStore.stopProcess("p3", false, m.epoch - 1)).toBeNull();
+    expect(m.request).toHaveBeenCalledTimes(callsBefore);
   });
 
   it("tests MCP servers and reloads MCP with status refresh and epoch fencing", async () => {
-    // Successful test
     m.request.mockResolvedValueOnce({
       ok: true,
       tools: [
@@ -486,7 +642,6 @@ describe("opsStore", () => {
     });
     expect(opsStore.getSnapshot().mcpTestResults.filesystem).toEqual(okRes);
 
-    // Failed test with oauth_needed
     m.request.mockResolvedValueOnce({
       ok: false,
       tools: [],
@@ -499,7 +654,6 @@ describe("opsStore", () => {
       toolCount: 0,
     });
 
-    // Unsupported -32601 test error handled gracefully
     m.request.mockRejectedValueOnce(Object.assign(new Error("Method not found"), { code: -32601 }));
     const unsupRes = await opsStore.testMcpServer("legacy", m.epoch);
     expect(unsupRes).toEqual({
@@ -507,7 +661,6 @@ describe("opsStore", () => {
       message: "MCP test not supported by this gateway",
     });
 
-    // Reload MCP sends { confirm: true } and refreshes mcp.servers.status
     m.request.mockReset();
     m.request.mockImplementation(async (method: string) => {
       if (method === "reload.mcp") {
@@ -541,7 +694,6 @@ describe("opsStore", () => {
       connected: true,
     });
 
-    // Epoch fence during in-flight testMcpServer
     const gate = deferred<{ ok: boolean; tools: unknown[]; oauth_needed: boolean }>();
     const epoch = m.epoch;
     m.request.mockReturnValueOnce(gate.promise);

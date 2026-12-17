@@ -17,6 +17,7 @@ export interface OpsCronJob {
 export interface OpsProcess {
   id: string;
   sessionId: string;
+  sessionTitle?: string;
   command: string;
   pid: number | null;
   status: string;
@@ -69,9 +70,28 @@ export interface OpsMcpTestResult {
   toolCount?: number;
 }
 
+export interface StopProcessOptions {
+  expectedSessionId?: string;
+  expectedCommand?: string;
+}
+
+export interface StopProcessOutcome {
+  action: "stop_session" | "force_kill";
+  sessionId: string;
+  killed: number;
+  verified: boolean;
+  stale: boolean;
+  remainingInSession: number;
+  message: string;
+}
+
 export interface OpsState {
   cronJobs: OpsCronJob[];
+  cronError: string | null;
   processes: OpsProcess[];
+  processesStale: boolean;
+  processesInventoryPartial: boolean;
+  processesNotice: string | null;
   usage: OpsUsage | null;
   mcpServers: OpsMcpServer[];
   mcpTestResults: Record<string, OpsMcpTestResult>;
@@ -87,7 +107,11 @@ let cronRunSeq = 0;
 function initialState(): OpsState {
   return {
     cronJobs: [],
+    cronError: null,
     processes: [],
+    processesStale: false,
+    processesInventoryPartial: false,
+    processesNotice: null,
     usage: null,
     mcpServers: [],
     mcpTestResults: {},
@@ -143,6 +167,24 @@ function isRealSessionId(raw: unknown): raw is string {
   return typeof raw === "string" && raw.trim().length > 0 && !raw.trim().startsWith("creating:");
 }
 
+export function parseCronManageEnvelope(
+  raw: unknown,
+  fallbackError = "Cron operation failed.",
+): Record<string, unknown> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(fallbackError);
+  }
+  const envelope = raw as Record<string, unknown>;
+  const errText = optionalString(envelope.error);
+  if (errText !== undefined) {
+    throw new Error(errText);
+  }
+  if (envelope.success === false) {
+    throw new Error(optionalString(envelope.message) ?? fallbackError);
+  }
+  return envelope;
+}
+
 function parseCronJob(entry: unknown): OpsCronJob | null {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
   const row = entry as Record<string, unknown>;
@@ -195,7 +237,23 @@ function parseCronJobs(raw: unknown): OpsCronJob[] {
   return jobs;
 }
 
-function parseProcessEntry(entry: unknown, fallbackSessionId?: string): OpsProcess | null {
+function resolveSessionTitles(): Map<string, string> {
+  const titles = new Map<string, string>();
+  const sessions = appManager.getState().sessions;
+  if (!Array.isArray(sessions)) return titles;
+  for (const session of sessions) {
+    if (!session || !isRealSessionId(session.id)) continue;
+    const title = optionalString(session.title);
+    if (title) titles.set(session.id.trim(), title);
+  }
+  return titles;
+}
+
+function parseProcessEntry(
+  entry: unknown,
+  fallbackSessionId?: string,
+  sessionTitles?: Map<string, string>,
+): OpsProcess | null {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
   const row = entry as Record<string, unknown>;
   const rowSessionId = optionalString(row.session_id);
@@ -208,6 +266,7 @@ function parseProcessEntry(entry: unknown, fallbackSessionId?: string): OpsProce
   const pid = finiteNumber(row.pid);
   const uptimeSeconds = finiteNumber(row.uptime_seconds ?? row.uptime);
   const exitCode = finiteNumber(row.exit_code);
+  const sessionTitle = sessionTitles?.get(sessionId);
 
   const proc: OpsProcess = {
     id,
@@ -219,6 +278,7 @@ function parseProcessEntry(entry: unknown, fallbackSessionId?: string): OpsProce
     exitCode,
   };
 
+  if (sessionTitle !== undefined) proc.sessionTitle = sessionTitle;
   const cwd = optionalString(row.cwd);
   if (cwd !== undefined) proc.cwd = cwd;
   const outputPreview = optionalString(row.output_preview) ?? optionalString(row.output_tail);
@@ -227,14 +287,18 @@ function parseProcessEntry(entry: unknown, fallbackSessionId?: string): OpsProce
   return proc;
 }
 
-function parseProcessList(raw: unknown, fallbackSessionId?: string): OpsProcess[] {
+function parseProcessList(
+  raw: unknown,
+  fallbackSessionId?: string,
+  sessionTitles?: Map<string, string>,
+): OpsProcess[] {
   const rows =
     raw && typeof raw === "object" && Array.isArray((raw as { processes?: unknown }).processes)
       ? (raw as { processes: unknown[] }).processes
       : [];
   const items: OpsProcess[] = [];
   for (const entry of rows) {
-    const parsed = parseProcessEntry(entry, fallbackSessionId);
+    const parsed = parseProcessEntry(entry, fallbackSessionId, sessionTitles);
     if (parsed) items.push(parsed);
   }
   return items;
@@ -373,16 +437,20 @@ function parseMcpStatusServers(raw: unknown): OpsMcpServer[] {
   return servers;
 }
 
-function collectProcessSessionIds(): string[] {
+function collectProcessSessionIds(): { sessionIds: string[]; truncated: boolean } {
   const appState = appManager.getState();
   const sessionIds: string[] = [];
   const seen = new Set<string>();
+  let truncated = false;
 
   const add = (raw: unknown) => {
-    if (sessionIds.length >= MAX_PROCESS_SESSIONS) return;
     if (!isRealSessionId(raw)) return;
     const sid = raw.trim();
     if (seen.has(sid)) return;
+    if (sessionIds.length >= MAX_PROCESS_SESSIONS) {
+      truncated = true;
+      return;
+    }
     seen.add(sid);
     sessionIds.push(sid);
   };
@@ -395,7 +463,7 @@ function collectProcessSessionIds(): string[] {
       }
     }
   }
-  return sessionIds;
+  return { sessionIds, truncated };
 }
 
 let state: OpsState = initialState();
@@ -409,6 +477,47 @@ function emit() {
 function setState(next: OpsState) {
   state = next;
   emit();
+}
+
+function replaceSessionProcesses(
+  sessionId: string,
+  verifiedForSession: OpsProcess[],
+): OpsProcess[] {
+  const remaining = new Map(verifiedForSession.map((proc) => [proc.id, proc]));
+  const next: OpsProcess[] = [];
+  for (const existing of state.processes) {
+    if (existing.sessionId !== sessionId) {
+      next.push(existing);
+      continue;
+    }
+    const updated = remaining.get(existing.id);
+    if (updated) {
+      next.push(updated);
+      remaining.delete(existing.id);
+    }
+  }
+  for (const added of remaining.values()) {
+    next.push(added);
+  }
+  return next;
+}
+
+function resolveUniqueCronJob(jobIdOrName: string): OpsCronJob {
+  const target = optionalString(jobIdOrName);
+  if (!target) {
+    throw new Error("Scheduled job identifier is required.");
+  }
+  const byId = state.cronJobs.find((job) => job.jobId === target);
+  if (byId) return byId;
+
+  const byName = state.cronJobs.filter((job) => job.name === target);
+  if (byName.length > 1) {
+    throw new Error(`Multiple scheduled jobs share the name "${target}". Select a job by ID.`);
+  }
+  if (byName.length === 0) {
+    throw new Error("Scheduled job not found in current list. Refresh and try again.");
+  }
+  return byName[0];
 }
 
 export const opsStore = {
@@ -430,7 +539,8 @@ export const opsStore = {
     activeRefresh = flight;
     setState({ ...state, refreshing: true });
 
-    const sessionIds = collectProcessSessionIds();
+    const { sessionIds, truncated } = collectProcessSessionIds();
+    const sessionTitles = resolveSessionTitles();
 
     const [cronResult, agentsResult, usageResult, mcpResult, ...sessionProcessResults] =
       await Promise.allSettled([
@@ -452,23 +562,43 @@ export const opsStore = {
     }
 
     let nextCronJobs = state.cronJobs;
+    let nextCronError = state.cronError;
     let nextProcesses = state.processes;
+    let nextProcessesStale = state.processesStale;
+    let nextProcessesInventoryPartial = state.processesInventoryPartial;
+    let nextProcessesNotice = state.processesNotice;
     let nextUsage = state.usage;
     let nextMcpServers = state.mcpServers;
 
     let succeededCount = 0;
     const errors: string[] = [];
 
-    // 1. Cron jobs
+    // 1. Cron jobs (parse envelope centrally; never treat error envelopes as empty success)
     if (cronResult.status === "fulfilled") {
-      succeededCount++;
-      nextCronJobs = parseCronJobs(cronResult.value);
+      try {
+        const envelope = parseCronManageEnvelope(
+          cronResult.value,
+          "Unable to load scheduled jobs.",
+        );
+        succeededCount++;
+        nextCronJobs = parseCronJobs(envelope);
+        nextCronError = null;
+      } catch (cronErr) {
+        const msg = errorMessage(cronErr, "Unable to load scheduled jobs.");
+        nextCronError = msg;
+        errors.push(msg);
+      }
     } else if (!isUnsupportedRpcError(cronResult.reason)) {
-      errors.push(errorMessage(cronResult.reason));
+      const msg = errorMessage(cronResult.reason, "Unable to load scheduled jobs.");
+      nextCronError = msg;
+      errors.push(msg);
+    } else {
+      nextCronError = null;
     }
 
     // 2. Processes (prefer richer process.list entries, merge agents.list)
     let processSourceSucceeded = false;
+    let processSourceFailed = false;
     const processMap = new Map<string, OpsProcess>();
 
     for (let i = 0; i < sessionProcessResults.length; i++) {
@@ -477,10 +607,11 @@ export const opsStore = {
       if (res.status === "fulfilled") {
         processSourceSucceeded = true;
         succeededCount++;
-        for (const proc of parseProcessList(res.value, sid)) {
+        for (const proc of parseProcessList(res.value, sid, sessionTitles)) {
           processMap.set(proc.id, proc);
         }
       } else if (!isUnsupportedRpcError(res.reason)) {
+        processSourceFailed = true;
         errors.push(errorMessage(res.reason));
       }
     }
@@ -488,17 +619,27 @@ export const opsStore = {
     if (agentsResult.status === "fulfilled") {
       processSourceSucceeded = true;
       succeededCount++;
-      for (const proc of parseProcessList(agentsResult.value)) {
+      for (const proc of parseProcessList(agentsResult.value, undefined, sessionTitles)) {
         if (!processMap.has(proc.id)) {
           processMap.set(proc.id, proc);
         }
       }
     } else if (!isUnsupportedRpcError(agentsResult.reason)) {
+      processSourceFailed = true;
       errors.push(errorMessage(agentsResult.reason));
     }
 
     if (processSourceSucceeded) {
       nextProcesses = Array.from(processMap.values());
+      nextProcessesStale = false;
+      nextProcessesInventoryPartial = truncated || processSourceFailed;
+      nextProcessesNotice = nextProcessesInventoryPartial
+        ? "Process inventory is partial; additional sessions or processes may exist."
+        : null;
+    } else if (processSourceFailed) {
+      nextProcessesStale = state.processes.length > 0;
+      nextProcessesInventoryPartial = true;
+      nextProcessesNotice = "Process refresh failed; displayed list may be stale.";
     }
 
     // 3. Usage bars (with billing.state fallback if unsupported or unavailable)
@@ -577,7 +718,11 @@ export const opsStore = {
     setState({
       ...state,
       cronJobs: nextCronJobs,
+      cronError: nextCronError,
       processes: nextProcesses,
+      processesStale: nextProcessesStale,
+      processesInventoryPartial: nextProcessesInventoryPartial,
+      processesNotice: nextProcessesNotice,
       usage: nextUsage,
       mcpServers: nextMcpServers,
       refreshing: false,
@@ -587,12 +732,14 @@ export const opsStore = {
   },
 
   async runCronJob(
-    name: string,
+    jobIdOrName: string,
     epoch: number,
   ): Promise<{ sessionId?: string; admissionId?: string } | null> {
     if (appManager.getEndpointEpoch() !== epoch) return null;
-    const match = state.cronJobs.find((job) => job.jobId === name || job.name === name);
-    const jobId = match?.jobId ?? name;
+    const match =
+      state.cronJobs.find((job) => job.jobId === jobIdOrName) ??
+      state.cronJobs.find((job) => job.name === jobIdOrName);
+    const jobId = match?.jobId ?? jobIdOrName;
     const requestId = `ops-cron-${Date.now()}-${++cronRunSeq}`;
 
     try {
@@ -616,85 +763,305 @@ export const opsStore = {
     }
   },
 
-  async toggleCronJob(name: string, enable: boolean, epoch: number): Promise<void> {
+  async toggleCronJob(jobIdOrName: string, enable: boolean, epoch: number): Promise<void> {
     if (appManager.getEndpointEpoch() !== epoch) return;
+
+    const matched = resolveUniqueCronJob(jobIdOrName);
+    const fallbackErr = enable
+      ? "Could not resume scheduled job."
+      : "Could not pause scheduled job.";
+
+    let rawResult: unknown;
     try {
-      const result = await appManager.request<{
-        success?: boolean | null;
-        error?: string | null;
-        job?: unknown;
-      }>("cron.manage", {
+      rawResult = await appManager.request<unknown>("cron.manage", {
         action: enable ? "resume" : "pause",
-        name,
+        name: matched.name,
       });
-
+    } catch (error) {
       if (appManager.getEndpointEpoch() !== epoch) return;
-
-      if (result && result.success === false && typeof result.error === "string" && result.error) {
-        throw new Error(result.error);
+      if (isUnsupportedRpcError(error)) {
+        throw new Error("Cron management is not supported by this gateway.");
       }
+      throw error;
+    }
 
-      const updatedJob = result?.job ? parseCronJob(result.job) : null;
-      const nextCronJobs = state.cronJobs.map((job) => {
-        if (job.name !== name && job.jobId !== name) return job;
-        if (updatedJob) return updatedJob;
-        return {
-          ...job,
-          enabled: enable,
-          state: enable ? "active" : "paused",
-        };
-      });
+    if (appManager.getEndpointEpoch() !== epoch) return;
 
+    const envelope = parseCronManageEnvelope(rawResult, fallbackErr);
+    const rawJob = envelope.job;
+    const updatedJob = rawJob ? parseCronJob(rawJob) : null;
+    const rawJobObj =
+      rawJob && typeof rawJob === "object" && !Array.isArray(rawJob)
+        ? (rawJob as Record<string, unknown>)
+        : null;
+    const hasDefinitiveEnabledState =
+      updatedJob !== null &&
+      updatedJob.jobId === matched.jobId &&
+      rawJobObj !== null &&
+      (typeof rawJobObj.enabled === "boolean" || optionalString(rawJobObj.state) !== undefined);
+
+    if (hasDefinitiveEnabledState && updatedJob) {
+      const nextCronJobs = state.cronJobs.map((job) =>
+        job.jobId === matched.jobId ? updatedJob : job,
+      );
       setState({
         ...state,
         cronJobs: nextCronJobs,
+        cronError: null,
         error: null,
       });
-    } catch (error) {
-      if (isUnsupportedRpcError(error)) return;
-      throw error;
+      if (updatedJob.enabled !== enable) {
+        throw new Error(
+          `Gateway kept "${matched.name}" ${updatedJob.enabled ? "enabled" : "paused"}.`,
+        );
+      }
+      return;
+    }
+
+    // Response omitted a definitive job row: reconcile via authoritative cron.manage list.
+    let listRaw: unknown;
+    try {
+      listRaw = await appManager.request<unknown>("cron.manage", {
+        action: "list",
+        include_disabled: true,
+      });
+    } catch (listErr) {
+      if (appManager.getEndpointEpoch() !== epoch) return;
+      if (isUnsupportedRpcError(listErr)) {
+        throw new Error("Cron list reconciliation is not supported by this gateway.");
+      }
+      throw listErr;
+    }
+
+    if (appManager.getEndpointEpoch() !== epoch) return;
+
+    const listEnvelope = parseCronManageEnvelope(
+      listRaw,
+      "Unable to verify scheduled job state after update.",
+    );
+    const refreshedJobs = parseCronJobs(listEnvelope);
+    setState({
+      ...state,
+      cronJobs: refreshedJobs,
+      cronError: null,
+      error: null,
+    });
+
+    const reconciled = refreshedJobs.find((job) => job.jobId === matched.jobId);
+    if (!reconciled) {
+      throw new Error(`Scheduled job "${matched.name}" is no longer present on this gateway.`);
+    }
+    if (reconciled.enabled !== enable) {
+      throw new Error(
+        `Gateway reported "${reconciled.name}" is still ${reconciled.enabled ? "enabled" : "paused"}.`,
+      );
     }
   },
 
-  async stopProcess(processId: string, forceKill: boolean, epoch: number): Promise<void> {
-    if (appManager.getEndpointEpoch() !== epoch) return;
-    const match = state.processes.find((p) => p.id === processId);
-    const activeSid = appManager.getState().activeSessionId;
-    const fallbackSid = isRealSessionId(activeSid) ? activeSid.trim() : undefined;
-    const sessionId = match?.sessionId ?? fallbackSid ?? processId;
+  async stopProcess(
+    processId: string,
+    forceKill: boolean,
+    epoch: number,
+    options?: StopProcessOptions,
+  ): Promise<StopProcessOutcome | null> {
+    if (appManager.getEndpointEpoch() !== epoch) return null;
 
-    try {
-      if (forceKill) {
-        const result = await appManager.request<{
+    const match = state.processes.find((p) => p.id === processId);
+    if (!match) {
+      throw new Error("Target process is no longer in the process list. Refresh and try again.");
+    }
+    if (options?.expectedSessionId !== undefined && match.sessionId !== options.expectedSessionId) {
+      throw new Error("Target process session changed before confirmation. Refresh and try again.");
+    }
+    if (options?.expectedCommand !== undefined && match.command !== options.expectedCommand) {
+      throw new Error("Target process changed before confirmation. Refresh and try again.");
+    }
+
+    const sessionId = match.sessionId;
+    if (!isRealSessionId(sessionId)) {
+      throw new Error("Target process has no valid session ID. Refresh and try again.");
+    }
+
+    const sessionProcesses = state.processes.filter((proc) => proc.sessionId === sessionId);
+
+    const reconcileViaProcessList = async (
+      action: "stop_session" | "force_kill",
+      killedCount: number,
+      baseMessage: string,
+    ): Promise<StopProcessOutcome | null> => {
+      try {
+        const listRes = await appManager.request<unknown>("process.list", {
+          session_id: sessionId,
+        });
+        if (appManager.getEndpointEpoch() !== epoch) return null;
+        const verifiedForSession = parseProcessList(listRes, sessionId, resolveSessionTitles());
+        const nextProcesses = replaceSessionProcesses(sessionId, verifiedForSession);
+        const remainingInSession = verifiedForSession.length;
+        const notice =
+          remainingInSession > 0
+            ? `${baseMessage} Verified ${remainingInSession} still running in session ${sessionId}.`
+            : `${baseMessage} Confirmed no processes remaining in session ${sessionId}.`;
+        setState({
+          ...state,
+          processes: nextProcesses,
+          processesStale: false,
+          processesInventoryPartial: false,
+          processesNotice: notice,
+          error: null,
+        });
+        return {
+          action,
+          sessionId,
+          killed: killedCount,
+          verified: true,
+          stale: false,
+          remainingInSession,
+          message: notice,
+        };
+      } catch (refreshErr) {
+        if (appManager.getEndpointEpoch() !== epoch) return null;
+        const staleMsg = `${baseMessage} Refresh failed (${errorMessage(refreshErr, "unable to verify")}); process list may be stale.`;
+        setState({
+          ...state,
+          processesStale: true,
+          processesNotice: staleMsg,
+        });
+        return {
+          action,
+          sessionId,
+          killed: killedCount,
+          verified: false,
+          stale: true,
+          remainingInSession: sessionProcesses.length,
+          message: staleMsg,
+        };
+      }
+    };
+
+    if (forceKill) {
+      let killResult: { status?: string; error?: string | null } | undefined;
+      try {
+        killResult = await appManager.request<{
           status?: string;
           error?: string | null;
         }>("process.kill", {
           session_id: sessionId,
           process_id: processId,
         });
-        if (appManager.getEndpointEpoch() !== epoch) return;
-        if (result?.status === "error") {
-          throw new Error(optionalString(result?.error) ?? "Could not kill process.");
+      } catch (error) {
+        if (appManager.getEndpointEpoch() !== epoch) return null;
+        if (isUnsupportedRpcError(error)) {
+          return reconcileViaProcessList(
+            "force_kill",
+            0,
+            "Force kill is unavailable on this gateway.",
+          );
         }
-      } else {
-        await appManager.request("process.stop", sessionId ? { session_id: sessionId } : {});
-        if (appManager.getEndpointEpoch() !== epoch) return;
+        throw error;
       }
 
-      const nextProcesses = state.processes.filter((proc) => {
-        if (forceKill) return proc.id !== processId;
-        return proc.id !== processId && proc.sessionId !== sessionId;
-      });
+      if (appManager.getEndpointEpoch() !== epoch) return null;
 
+      if (killResult?.status === "error") {
+        throw new Error(optionalString(killResult?.error) ?? "Could not kill process.");
+      }
+
+      if (killResult?.status === "killed" || killResult?.status === "already_exited") {
+        const nextProcesses = state.processes.filter((proc) => proc.id !== processId);
+        const remainingInSession = nextProcesses.filter(
+          (proc) => proc.sessionId === sessionId,
+        ).length;
+        const msg =
+          killResult.status === "killed"
+            ? `Force-killed "${match.command}".`
+            : `Process "${match.command}" had already exited.`;
+        setState({
+          ...state,
+          processes: nextProcesses,
+          processesNotice: msg,
+          error: null,
+        });
+        return {
+          action: "force_kill",
+          sessionId,
+          killed: killResult.status === "killed" ? 1 : 0,
+          verified: true,
+          stale: false,
+          remainingInSession,
+          message: msg,
+        };
+      }
+
+      return reconcileViaProcessList(
+        "force_kill",
+        0,
+        `Force kill returned status "${optionalString(killResult?.status) ?? "unknown"}".`,
+      );
+    }
+
+    // Graceful session stop: never substitute force-kill; validate count and reconcile.
+    let stopResult: unknown;
+    try {
+      stopResult = await appManager.request<unknown>("process.stop", { session_id: sessionId });
+    } catch (error) {
+      if (appManager.getEndpointEpoch() !== epoch) return null;
+      if (isUnsupportedRpcError(error)) {
+        return reconcileViaProcessList(
+          "stop_session",
+          0,
+          "Session stop is unavailable on this gateway.",
+        );
+      }
+      throw error;
+    }
+
+    if (appManager.getEndpointEpoch() !== epoch) return null;
+
+    const killedRaw =
+      stopResult && typeof stopResult === "object" && !Array.isArray(stopResult)
+        ? (stopResult as { killed?: unknown }).killed
+        : undefined;
+    const killedCount =
+      typeof killedRaw === "number" && Number.isFinite(killedRaw) && killedRaw >= 0
+        ? Math.floor(killedRaw)
+        : null;
+
+    const fullyVerifiedCount =
+      killedCount !== null &&
+      killedCount >= sessionProcesses.length &&
+      sessionProcesses.length > 0 &&
+      !state.processesInventoryPartial &&
+      !state.processesStale;
+
+    if (fullyVerifiedCount) {
+      const nextProcesses = state.processes.filter((proc) => proc.sessionId !== sessionId);
+      const msg = `Stopped ${killedCount} ${killedCount === 1 ? "process" : "processes"} in session ${sessionId}.`;
       setState({
         ...state,
         processes: nextProcesses,
+        processesStale: false,
+        processesNotice: msg,
         error: null,
       });
-    } catch (error) {
-      if (isUnsupportedRpcError(error)) return;
-      throw error;
+      return {
+        action: "stop_session",
+        sessionId,
+        killed: killedCount,
+        verified: true,
+        stale: false,
+        remainingInSession: 0,
+        message: msg,
+      };
     }
+
+    const reason =
+      killedCount === null
+        ? "Session stop returned an ambiguous response."
+        : killedCount === 0
+          ? `Session stop reported 0 processes stopped in session ${sessionId}.`
+          : `Session stop reported ${killedCount} of ${sessionProcesses.length} known processes stopped.`;
+
+    return reconcileViaProcessList("stop_session", killedCount ?? 0, reason);
   },
 
   async testMcpServer(name: string, epoch: number): Promise<OpsMcpTestResult | null> {

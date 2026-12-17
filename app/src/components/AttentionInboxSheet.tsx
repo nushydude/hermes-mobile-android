@@ -17,21 +17,42 @@ export interface AttentionItem {
   choices?: unknown[];
   multiSelect?: boolean;
   questions?: Array<{ id?: string; question: string; choices?: unknown[]; locked?: boolean }>;
+  executionGeneration?: number;
+  origin?: string;
+  source?: "canonical" | "legacy";
+  verified?: boolean;
+  stale?: boolean;
+  lastCheckedAt?: number | null;
+}
+
+export interface LockClarifyOutcome {
+  locked: boolean;
+  expired: boolean;
+  remaining?: number;
 }
 
 export interface AttentionInboxSheetProps {
   visible: boolean;
   items: AttentionItem[];
+  checkedCount?: number;
+  totalEligibleCount?: number;
+  failedSessionIds?: string[];
+  partialCoverage?: boolean;
+  approvalDiscoverySupported?: boolean | null;
+  fleetError?: string | null;
+  refreshing?: boolean;
+  connected?: boolean;
   onClose: () => void;
   onJumpToSession: (sessionId: string) => void;
-  onRespondApproval: (sessionId: string, promptId: string, choice: string) => Promise<void>;
-  onRespondClarify: (sessionId: string, promptId: string, answer: string) => Promise<void>;
+  onRespondApproval: (item: AttentionItem, choice: string) => Promise<void>;
+  onRespondClarify: (item: AttentionItem, answer: string) => Promise<void>;
   onLockClarify?: (
-    sessionId: string,
-    promptId: string,
+    item: AttentionItem,
     questionId: string,
     answer: string,
-  ) => Promise<void>;
+  ) => Promise<LockClarifyOutcome | void>;
+  onRevalidateItem?: (item: AttentionItem) => Promise<void>;
+  onRetrySessions?: (sessionIds: string[]) => Promise<void>;
   onApprovalViewed?: (sessionId: string, promptId: string) => void;
 }
 
@@ -77,30 +98,46 @@ function isDenyChoice(choice: NormalizedChoice): boolean {
   return token.includes("deny") || token.includes("reject") || token.includes("cancel");
 }
 
+function hasValidGeneration(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 function AttentionItemCard({
   item,
   onJumpToSession,
   onRespondApproval,
   onRespondClarify,
   onLockClarify,
+  onRevalidateItem,
 }: {
   item: AttentionItem;
   onJumpToSession: (sessionId: string) => void;
-  onRespondApproval: (sessionId: string, promptId: string, choice: string) => Promise<void>;
-  onRespondClarify: (sessionId: string, promptId: string, answer: string) => Promise<void>;
+  onRespondApproval: (item: AttentionItem, choice: string) => Promise<void>;
+  onRespondClarify: (item: AttentionItem, answer: string) => Promise<void>;
   onLockClarify?: (
-    sessionId: string,
-    promptId: string,
+    item: AttentionItem,
     questionId: string,
     answer: string,
-  ) => Promise<void>;
+  ) => Promise<LockClarifyOutcome | void>;
+  onRevalidateItem?: (item: AttentionItem) => Promise<void>;
 }) {
   const [answer, setAnswer] = useState("");
   const [selectedChoices, setSelectedChoices] = useState<string[]>([]);
   const [batchAnswers, setBatchAnswers] = useState<Record<string, string>>({});
+  const [locallyLockedIds, setLocallyLockedIds] = useState<string[]>([]);
+  const [lockFeedback, setLockFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAnswer("");
+    setSelectedChoices([]);
+    setBatchAnswers({});
+    setLocallyLockedIds([]);
+    setLockFeedback(null);
+    setErrorText(null);
+  }, [item.sessionId, item.promptId, item.executionGeneration]);
 
   const isApproval = item.kind === "approval";
   const isBatchClarify = !isApproval && Array.isArray(item.questions) && item.questions.length > 1;
@@ -114,11 +151,17 @@ function AttentionItemCard({
     parsedChoices.length > 0 ? parsedChoices : [...DEFAULT_APPROVAL_CHOICES];
   const risk = item.command ? classifyCommandRisk(item.command) : null;
 
+  const isStale = item.stale === true;
+  const isAuthoritative =
+    !isStale && item.verified === true && hasValidGeneration(item.executionGeneration);
+  const actionsDisabled = busy || !isAuthoritative;
+
   const runAction = async (fn: () => Promise<void>) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     setErrorText(null);
+    setLockFeedback(null);
     try {
       await fn();
     } catch (err) {
@@ -130,32 +173,61 @@ function AttentionItemCard({
   };
 
   const handleApprovalChoice = (value: string) => {
-    void runAction(() => onRespondApproval(item.sessionId, item.promptId, value));
+    if (!isAuthoritative) return;
+    void runAction(() => onRespondApproval(item, value));
   };
 
   const handleClarifyChoice = (value: string) => {
+    if (!isAuthoritative) return;
     if (item.multiSelect) {
       setSelectedChoices((prev) =>
         prev.includes(value) ? prev.filter((x) => x !== value) : [...prev, value],
       );
       return;
     }
-    void runAction(() => onRespondClarify(item.sessionId, item.promptId, value));
+    void runAction(() => onRespondClarify(item, value));
   };
 
   const handleClarifySubmit = () => {
+    if (!isAuthoritative) return;
     const payload = item.multiSelect
       ? [...selectedChoices, answer.trim()].filter(Boolean).join(", ")
       : answer.trim();
     if (!payload) return;
-    void runAction(() => onRespondClarify(item.sessionId, item.promptId, payload));
+    void runAction(() => onRespondClarify(item, payload));
   };
 
   const handleLockQuestion = (questionId: string, questionAnswer: string) => {
-    if (!onLockClarify) return;
+    if (!onLockClarify || !isAuthoritative) return;
     const trimmed = questionAnswer.trim();
     if (!trimmed) return;
-    void runAction(() => onLockClarify(item.sessionId, item.promptId, questionId, trimmed));
+    void runAction(async () => {
+      const outcome = await onLockClarify(item, questionId, trimmed);
+      if (!outcome) return;
+      if (outcome.expired) {
+        setErrorText("This question prompt has expired and could not be locked.");
+        return;
+      }
+      if (outcome.locked) {
+        setLocallyLockedIds((prev) => (prev.includes(questionId) ? prev : [...prev, questionId]));
+        if (typeof outcome.remaining === "number") {
+          setLockFeedback(
+            outcome.remaining > 0
+              ? `Answer locked · ${outcome.remaining} ${outcome.remaining === 1 ? "question" : "questions"} remaining`
+              : "All questions locked.",
+          );
+        } else {
+          setLockFeedback("Answer locked.");
+        }
+        return;
+      }
+      setErrorText("Could not lock answer. Revalidate or open chat.");
+    });
+  };
+
+  const handleRevalidate = () => {
+    if (!onRevalidateItem) return;
+    void runAction(() => onRevalidateItem(item));
   };
 
   return (
@@ -199,6 +271,35 @@ function AttentionItemCard({
           <Ionicons name="chevron-forward" size={14} color={colors.accent} />
         </Pressable>
       </View>
+
+      {!isAuthoritative ? (
+        <View style={styles.verificationBanner}>
+          <View style={styles.verificationTextWrap}>
+            <Ionicons name="warning-outline" size={15} color={colors.warning} />
+            <Text style={styles.verificationText}>
+              {isStale
+                ? "Stale — last refresh failed. Revalidate or open chat before responding."
+                : "Unverified fleet item — open chat or revalidate against the active session before responding."}
+            </Text>
+          </View>
+          <View style={styles.verificationActions}>
+            {onRevalidateItem ? (
+              <Button
+                label={busy ? "Revalidating…" : "Revalidate"}
+                secondary
+                disabled={busy}
+                onPress={handleRevalidate}
+              />
+            ) : null}
+            <Button
+              label="Open chat"
+              secondary
+              disabled={busy}
+              onPress={() => onJumpToSession(item.sessionId)}
+            />
+          </View>
+        </View>
+      ) : null}
 
       {isApproval ? (
         <>
@@ -253,7 +354,7 @@ function AttentionItemCard({
                 key={choice.value}
                 label={choice.label}
                 secondary={isDenyChoice(choice)}
-                disabled={busy}
+                disabled={actionsDisabled}
                 onPress={() => handleApprovalChoice(choice.value)}
               />
             ))}
@@ -265,7 +366,7 @@ function AttentionItemCard({
             const qId = sub.id ?? String(idx);
             const subChoices = normalizeChoices(sub.choices);
             const value = batchAnswers[qId] ?? "";
-            const isLocked = !!sub.locked;
+            const isLocked = !!sub.locked || locallyLockedIds.includes(qId);
 
             return (
               <View key={qId} style={styles.batchQuestionBox}>
@@ -289,7 +390,7 @@ function AttentionItemCard({
                         key={choice.value}
                         label={choice.label}
                         secondary={value !== choice.value}
-                        disabled={busy}
+                        disabled={actionsDisabled}
                         onPress={() =>
                           setBatchAnswers((prev) => ({ ...prev, [qId]: choice.value }))
                         }
@@ -306,14 +407,14 @@ function AttentionItemCard({
                       onChangeText={(text) => setBatchAnswers((prev) => ({ ...prev, [qId]: text }))}
                       placeholder="Your answer"
                       placeholderTextColor={colors.muted}
-                      editable={!busy}
+                      editable={!actionsDisabled}
                       style={[ui.input, styles.batchInput]}
                     />
                     {onLockClarify ? (
                       <Button
                         label="Lock"
                         secondary
-                        disabled={busy || !value.trim()}
+                        disabled={actionsDisabled || !value.trim()}
                         onPress={() => handleLockQuestion(qId, value)}
                       />
                     ) : null}
@@ -325,8 +426,11 @@ function AttentionItemCard({
 
           <Button
             label="Submit answers"
-            disabled={busy || Object.values(batchAnswers).every((entry) => !entry.trim())}
+            disabled={
+              actionsDisabled || Object.values(batchAnswers).every((entry) => !entry.trim())
+            }
             onPress={() => {
+              if (!isAuthoritative) return;
               const combined = item
                 .questions!.map((sub, idx) => {
                   const qId = sub.id ?? String(idx);
@@ -336,7 +440,7 @@ function AttentionItemCard({
                 .filter(Boolean)
                 .join("\n");
               if (!combined) return;
-              void runAction(() => onRespondClarify(item.sessionId, item.promptId, combined));
+              void runAction(() => onRespondClarify(item, combined));
             }}
           />
         </View>
@@ -355,7 +459,7 @@ function AttentionItemCard({
                     key={choice.value}
                     label={`${isSelected ? "✓ " : ""}${choice.label}`}
                     secondary={!isSelected}
-                    disabled={busy}
+                    disabled={actionsDisabled}
                     onPress={() => handleClarifyChoice(choice.value)}
                   />
                 );
@@ -369,19 +473,21 @@ function AttentionItemCard({
             onChangeText={setAnswer}
             placeholder="Type your answer"
             placeholderTextColor={colors.muted}
-            editable={!busy}
+            editable={!actionsDisabled}
             style={ui.input}
           />
           <Button
             label="Answer"
             disabled={
-              busy ||
+              actionsDisabled ||
               (item.multiSelect ? selectedChoices.length === 0 && !answer.trim() : !answer.trim())
             }
             onPress={handleClarifySubmit}
           />
         </>
       )}
+
+      {lockFeedback ? <Text style={styles.lockFeedbackText}>{lockFeedback}</Text> : null}
 
       {errorText ? (
         <Text accessibilityRole="alert" style={styles.errorText}>
@@ -395,11 +501,21 @@ function AttentionItemCard({
 export function AttentionInboxSheet({
   visible,
   items,
+  checkedCount = 0,
+  totalEligibleCount = 0,
+  failedSessionIds = [],
+  partialCoverage = false,
+  approvalDiscoverySupported = null,
+  fleetError = null,
+  refreshing = false,
+  connected = true,
   onClose,
   onJumpToSession,
   onRespondApproval,
   onRespondClarify,
   onLockClarify,
+  onRevalidateItem,
+  onRetrySessions,
   onApprovalViewed,
 }: AttentionInboxSheetProps) {
   const viewedKeysRef = useRef<Set<string>>(new Set());
@@ -422,15 +538,80 @@ export function AttentionInboxSheet({
   const title =
     items.length > 0 ? `Needs your attention (${items.length})` : "Needs your attention";
 
+  const missingCount = Math.max(
+    failedSessionIds.length,
+    Math.max(0, totalEligibleCount - checkedCount),
+  );
+  const hasCoverageIssue =
+    partialCoverage ||
+    failedSessionIds.length > 0 ||
+    !!fleetError ||
+    approvalDiscoverySupported === false ||
+    !connected;
+
+  const coverageSummary =
+    approvalDiscoverySupported === false
+      ? "Cross-session prompt discovery is not supported by this gateway."
+      : !connected
+        ? "Offline — showing locally observed prompts only."
+        : hasCoverageIssue
+          ? `${checkedCount} of ${totalEligibleCount} sessions checked · ${missingCount} could not be checked`
+          : `${checkedCount} of ${totalEligibleCount} sessions checked`;
+
   return (
     <Sheet visible={visible} title={title} onClose={onClose}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scrollContent}>
-        {items.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Ionicons name="checkmark-circle-outline" size={30} color={colors.accent} />
-            <Text style={styles.emptyTitle}>All caught up</Text>
-            <Text style={ui.muted}>No pending approvals or questions right now.</Text>
+        {(totalEligibleCount > 0 || hasCoverageIssue) && (
+          <View style={[styles.coverageBar, hasCoverageIssue && styles.coverageBarWarning]}>
+            <View style={styles.coverageTextCol}>
+              <Text style={hasCoverageIssue ? styles.coverageWarningText : ui.muted}>
+                {coverageSummary}
+              </Text>
+              {fleetError && approvalDiscoverySupported !== false ? (
+                <Text style={styles.coverageErrorDetail}>{fleetError}</Text>
+              ) : null}
+            </View>
+            {onRetrySessions &&
+            failedSessionIds.length > 0 &&
+            approvalDiscoverySupported !== false ? (
+              <Button
+                label={refreshing ? "Retrying…" : "Retry"}
+                secondary
+                disabled={refreshing}
+                onPress={() => void onRetrySessions(failedSessionIds)}
+              />
+            ) : null}
           </View>
+        )}
+
+        {items.length === 0 ? (
+          hasCoverageIssue ? (
+            <View style={styles.emptyState}>
+              <Ionicons name="alert-circle-outline" size={30} color={colors.warning} />
+              <Text style={styles.emptyTitle}>Inbox coverage incomplete</Text>
+              <Text style={[ui.muted, styles.centeredMuted]}>
+                {approvalDiscoverySupported === false
+                  ? "This gateway does not support cross-session prompt discovery. Open a chat to inspect active prompts."
+                  : `${checkedCount} of ${totalEligibleCount} sessions checked · ${missingCount} could not be checked. Some sessions may still need your attention.`}
+              </Text>
+              {onRetrySessions &&
+              failedSessionIds.length > 0 &&
+              approvalDiscoverySupported !== false ? (
+                <Button
+                  label={refreshing ? "Retrying…" : "Retry failed sessions"}
+                  secondary
+                  disabled={refreshing}
+                  onPress={() => void onRetrySessions(failedSessionIds)}
+                />
+              ) : null}
+            </View>
+          ) : (
+            <View style={styles.emptyState}>
+              <Ionicons name="checkmark-circle-outline" size={30} color={colors.accent} />
+              <Text style={styles.emptyTitle}>All caught up</Text>
+              <Text style={ui.muted}>No pending approvals or questions right now.</Text>
+            </View>
+          )
         ) : (
           items.map((item) => (
             <AttentionItemCard
@@ -440,6 +621,7 @@ export function AttentionInboxSheet({
               onRespondApproval={onRespondApproval}
               onRespondClarify={onRespondClarify}
               onLockClarify={onLockClarify}
+              onRevalidateItem={onRevalidateItem}
             />
           ))
         )}
@@ -455,16 +637,49 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
     gap: 12,
   },
+  coverageBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  coverageBarWarning: {
+    backgroundColor: colors.warningSurface,
+    borderColor: colors.warning,
+  },
+  coverageTextCol: {
+    flex: 1,
+    gap: 2,
+  },
+  coverageWarningText: {
+    color: colors.warning,
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
+  coverageErrorDetail: {
+    color: colors.muted,
+    fontSize: 12,
+  },
   emptyState: {
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 32,
-    gap: 6,
+    gap: 8,
   },
   emptyTitle: {
     color: colors.text,
     fontSize: 16,
     fontWeight: "700",
+  },
+  centeredMuted: {
+    textAlign: "center",
+    paddingHorizontal: 12,
   },
   itemCardApproval: {
     backgroundColor: colors.warningSurface,
@@ -538,6 +753,30 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "700",
   },
+  verificationBanner: {
+    backgroundColor: colors.bg,
+    borderColor: colors.warning,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 10,
+    gap: 8,
+  },
+  verificationTextWrap: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 6,
+  },
+  verificationText: {
+    flex: 1,
+    color: colors.warning,
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  verificationActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
   commandBox: {
     backgroundColor: colors.bg,
     borderColor: colors.border,
@@ -601,40 +840,37 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   batchQuestionBox: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.bg,
     borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     padding: 10,
     gap: 8,
   },
   batchQuestionHeader: {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     gap: 8,
   },
   batchQuestionIndex: {
     color: colors.lavender,
     fontSize: 12,
     fontWeight: "700",
-    marginTop: 2,
   },
   batchQuestionText: {
     flex: 1,
     color: colors.text,
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: 13.5,
+    fontWeight: "600",
   },
   lockedBadge: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    backgroundColor: colors.accentSurface,
-    borderColor: colors.accent,
-    borderWidth: 1,
-    borderRadius: 999,
     paddingHorizontal: 7,
     paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: colors.accentSurface,
   },
   lockedBadgeText: {
     color: colors.accent,
@@ -648,6 +884,11 @@ const styles = StyleSheet.create({
   },
   batchInput: {
     flex: 1,
+  },
+  lockFeedbackText: {
+    color: colors.accent,
+    fontSize: 12.5,
+    fontWeight: "600",
   },
   errorText: {
     color: colors.danger,
