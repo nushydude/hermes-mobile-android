@@ -9,7 +9,45 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Pushes to main and manual runs always build everything.
+          if [[ "$EVENT" != "pull_request" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Docs-only means every changed file is Markdown, under docs/, or a licence file.
+          # Host checks still run (they validate documentation links); the browser and
+          # Android jobs are skipped.
+          code=false
+          while IFS= read -r file; do
+            case "$file" in
+              *.md|docs/*|LICENSE) ;;
+              *) code=true ;;
+            esac
+          done < <(git diff --name-only "$BASE" "$HEAD")
+          echo "code=$code" >> "$GITHUB_OUTPUT"
   checks:
     name: Host checks (${{ matrix.os }})
     strategy:
@@ -39,6 +77,8 @@ jobs:
 
   browser:
     name: Expo Web browser tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -55,6 +95,8 @@ jobs:
 
   android:
     name: Android compilation and JVM tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
