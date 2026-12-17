@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- Refresh the [README](README.md) with a centred hero, badges, a feature summary, a connection diagram and a hands-free voice gallery using existing screenshots and design renders.
 - Add a canonical git-tracked project backlog system ([`BACKLOG.md`](BACKLOG.md), `tools/backlog.mjs`, `tools/backlog.test.mjs`), seed initial deferred roadmap/helper-only items (`BL-001`..`BL-006`), expose `npm run backlog` / `npm run backlog:check` and include `tools/backlog.test.mjs` in `npm run test:host`, and link the **Agent Execution Contract** from [`AGENTS.md`](AGENTS.md), [`docs/README.md`](docs/README.md), and [`docs/verification.md`](docs/verification.md).
 
 ## 0.4.3 (29) - 14 December 2026 local preview
