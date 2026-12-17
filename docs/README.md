@@ -15,6 +15,7 @@
 - [Verification](verification.md) for host, browser, Android, gateway and handset checks.
 - [Protocol package](../packages/hermes-protocol/README.md) and [gateway observations](../PROTOCOL_CONTRACT.md) for contract maintenance and dated compatibility evidence.
 - [Smoke tools](../tools/smoke/README.md), [benchmarks](../tools/bench/README.md) and [PC hook contract](../tools/notifications/HOOK_CONTRACT.md) for test and integration tooling.
+- [Project backlog](../BACKLOG.md) (`npm run backlog` / `node tools/backlog.mjs`) for tracked deferred enhancements, performance work, bug fixes, and cleanups.
 - [Contributing](../CONTRIBUTING.md) and [repository instructions](../AGENTS.md) for change and teardown expectations.
 
 ## Plans and design records

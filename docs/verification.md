@@ -21,6 +21,7 @@ The checks use synthetic data. Initial provisioning may download dependencies, b
 | Command | What it verifies |
 | --- | --- |
 | `npm run typecheck` / `npm run format:check` | Check TypeScript workspaces and the configured first-party JavaScript/TypeScript formatting scope. |
+| `npm run backlog:check` | Validate [`BACKLOG.md`](../BACKLOG.md) structure, unique `BL-###` IDs, and allowed field values (also exercised by `npm run test:host`). |
 | `npm run test:host` | Run protocol, app, preference, plugin and host-tool suites with fixtures. |
 | `npm run bench` | Measure deterministic cache and state work using a synthetic app manager workload. |
 | `npm run test:android:cleanup` | Exercise emulator and Gradle cleanup commands with test substitutes. |

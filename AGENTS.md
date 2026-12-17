@@ -36,6 +36,10 @@ Build a standalone Preview with `npm run android:preview`. A release is complete
 
 A release built from uncommitted code or whose release record says a worktree "stays until merge" is incomplete.
 
+## Backlog
+
+Record deferred enhancements, audit findings, bugs, and cleanups in [`BACKLOG.md`](BACKLOG.md) via `node tools/backlog.mjs add` (or `npm run backlog -- add`) rather than creating standalone backlog docs. When implementing a `BL-###` item, follow the **Agent Execution Contract** in `BACKLOG.md`: claim `in-progress` before editing, verify with the smallest applicable checks from [verification](docs/verification.md), and close with `node tools/backlog.mjs status BL-NNN done|blocked --note "..."` + `npm run backlog:check` alongside [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Agent Message Board
 
 Follow [`board.md`](board.md) for all Agent Message Board coordination on project `hermes-mobile` (including proactive milestone/PR/blocker updates to `owner`).
