@@ -226,7 +226,15 @@ if (scenario === "queued-edit") {
           execution_generation: 2,
         },
         messages: [{ role: "user", text: "Let's review the design.", row_id: 1 }],
-        pending: [queued("q1", "Draft the agenda"), queued("q2", "Book the room")],
+        pending: [
+          queued("q1", "Draft the agenda"),
+          queued("q2", "Book the room"),
+          ...(new URLSearchParams(globalThis.location.search).has("many")
+            ? ["Invite the team", "Order lunch", "Print the plan"].map((text, n) =>
+                queued(`q${n + 3}`, text),
+              )
+            : []),
+        ],
       },
     },
   };

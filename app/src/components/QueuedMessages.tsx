@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { appManager } from "../state";
@@ -64,6 +65,10 @@ export function QueuedMessages({
 }) {
   const pending = chat?.pending ?? [];
   const unavailable = !!(chat?.sessionUnavailable || chat?.localRecovery);
+  const [shownFor, setShownFor] = useState<string | null>(null);
+  const shown = shownFor === sessionId;
+  const waiting = waitingPrompts(pending);
+  const many = waiting.length > 2;
   return (
     <>
       {edits
@@ -119,7 +124,20 @@ export function QueuedMessages({
             </View>
           </Card>
         ))}
-      {[...waitingPrompts(pending), ...unknownPrompts(pending)].map((value, index) => {
+      {many && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${waiting.length} queued messages`}
+          accessibilityState={{ expanded: shown }}
+          onPress={settledTap(() => setShownFor(shown ? null : sessionId))}
+          style={{ minHeight: 48, justifyContent: "center" }}
+        >
+          <Text style={{ color: colors.accent, fontWeight: "700" }}>
+            {shown ? "▾" : "▸"} {waiting.length} queued messages
+          </Text>
+        </Pressable>
+      )}
+      {[...(many && !shown ? [] : waiting), ...unknownPrompts(pending)].map((value, index) => {
         const prompt = obj(value);
         const admission = String(prompt.admission_id ?? "");
         const updating = edits.find((edit) => !edit.error && edit.admission_id === admission);

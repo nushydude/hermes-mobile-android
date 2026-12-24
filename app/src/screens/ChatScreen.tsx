@@ -1903,7 +1903,8 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           active={state.connection === "ready" && !isProvisionalSessionId(id)}
         />
       </View>
-      <View style={{ flex: 1 }}>
+      {/* A third of the space at least. The notices above the input shrink, and the input is capped. */}
+      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: "34%" }} testID="chat-messages">
         <MessageLinks chatId={id}>
           <FlatList
             key={`${endpointEpoch}:${id}`}

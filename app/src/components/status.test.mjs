@@ -80,9 +80,10 @@ test("chat feedback follows actual send, run and queue state", () => {
   assert.equal(chatStatus({ ...base, unsentCount: 1 })?.detail, "1 message waiting for delivery");
   assert.equal(chatStatus({ ...base, running: true })?.label, "Hermes is working");
   assert.equal(
-    chatStatus({ ...base, running: true, streaming: true, queuedCount: 2 })?.detail,
-    "2 messages queued",
+    chatStatus({ ...base, running: true, streaming: true })?.label,
+    "Hermes is responding",
   );
+  assert.equal(chatStatus({ ...base, queuedCount: 2 })?.detail, "2 messages waiting");
   assert.equal(chatStatus({ ...base, acceptedCount: 1 })?.label, "Accepted by Hermes");
   assert.equal(chatStatus({ ...base, acceptedCount: 1 })?.spinning, false);
 });

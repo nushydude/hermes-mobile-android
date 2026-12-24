@@ -92,14 +92,14 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
     if (input.unknownCount)
       return {
         label: "Delivery status unknown",
-        detail: "Review the queued message below",
+        detail: "Review the queued message above",
         tone: "warning",
         spinning: false,
       };
     if (input.failedCount)
       return {
         label: "Saved item needs attention",
-        detail: "Review the saved item below.",
+        detail: "Review the saved item above.",
         tone: "warning",
         spinning: false,
       };
@@ -158,7 +158,7 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
   if (input.unknownCount)
     return {
       label: "Delivery status unknown",
-      detail: "Review the queued message below",
+      detail: "Review the queued message above",
       tone: "warning",
       spinning: false,
     };
@@ -179,17 +179,15 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
     };
   if (input.running)
     return {
+      // The queued messages are listed above this.
       label: input.streaming ? "Hermes is responding" : "Hermes is working",
-      ...(input.queuedCount
-        ? { detail: `${count(input.queuedCount, "message", "messages")} queued` }
-        : {}),
       tone: "active",
       spinning: true,
     };
   if (input.failedCount)
     return {
       label: "Saved item needs attention",
-      detail: "Review the saved item below.",
+      detail: "Review the saved item above.",
       tone: "warning",
       spinning: false,
     };

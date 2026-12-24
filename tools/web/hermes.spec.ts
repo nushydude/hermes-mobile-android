@@ -744,6 +744,57 @@ test("opens a link only when its text says where it leads, or after asking", asy
   expect(await opened()).toHaveLength(2);
 });
 
+test("keeps a third of the space for messages with a long queue, large text and a keyboard", async ({
+  page,
+}) => {
+  const height = 592; // what is left of a 412 x 892 phone above the keyboard
+  await page.setViewportSize({ width: 412, height });
+  await page.goto("/?scenario=queued-edit&many=1");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  const queue = page.getByRole("button", { name: /5 queued messages/ });
+  await expect(queue).toBeVisible();
+  await expect(page.getByText(/^Queued: /)).toHaveCount(0);
+  await queue.click();
+  await expect(page.getByText(/^Queued: /)).toHaveCount(5);
+  const banner = page.getByText("Browser preview · synthetic data"); // not on a phone
+  await banner.evaluate((el) => (el.style.display = "none"));
+  // The browser has no text size setting that the app follows. Later text needs another call.
+  const doubleText = () =>
+    page.evaluate(() => {
+      const sizes = [...document.querySelectorAll<HTMLElement>("*:not([data-doubled])")].map(
+        (el) => {
+          const { fontSize, lineHeight } = getComputedStyle(el);
+          return [el, parseFloat(fontSize) * 2, parseFloat(lineHeight) * 2] as const;
+        },
+      );
+      for (const [el, size, line] of sizes) {
+        el.dataset.doubled = "";
+        el.style.fontSize = `${size}px`;
+        if (line) el.style.lineHeight = `${line}px`;
+      }
+    });
+  const box = async (locator: Locator) => (await locator.boundingBox())!;
+  const list = page.getByTestId("chat-messages");
+  const expectSpace = async (input: Locator) => {
+    await expect.poll(async () => (await box(list)).height).toBeGreaterThan(height / 3);
+    const { y, height: inputHeight } = await box(input);
+    expect(y + inputHeight).toBeLessThanOrEqual(height);
+  };
+  await doubleText();
+  await expectSpace(page.getByRole("textbox", { name: "Message" }));
+  // The queue scrolls in what is left. Its last message shows, not only the button that opened it.
+  await expect(page.getByText("Queued: Print the plan")).toBeInViewport();
+
+  await page.getByRole("button", { name: /^Edit/ }).last().click();
+  const edit = page.getByRole("textbox", { name: "Queued message" });
+  await doubleText();
+  await expectSpace(edit);
+  await edit.fill(Array.from({ length: 8 }, (_, n) => `Line ${n + 1}`).join("\n"));
+  await doubleText();
+  await expectSpace(edit);
+  await expect(page.getByRole("button", { name: "Cancel edit" })).toBeInViewport();
+});
+
 test("Back closes one step at a time in Chat, Home, Settings and Ops", async ({ page }) => {
   const back = () =>
     page.evaluate(() => void globalThis.dispatchEvent(new Event("hermes-fixture-back")));

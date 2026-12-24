@@ -100,8 +100,10 @@ export function ChatComposer({
     [steerMode, setSteerMode] = useState(false),
     [steerBusy, setSteerBusy] = useState(false),
     [suggestions, setSuggestions] = useState<string[]>([]),
+    [noticesHeight, setNoticesHeight] = useState(0),
     [discarded, setDiscarded] = useState<UndoOffer | null>(null);
   useBack(steerMode, () => setSteerMode(false));
+  const notices = useRef<ComponentRef<typeof ScrollView>>(null);
   const submitFlight = useRef<object | null>(null);
   const btwFlight = useRef<object | null>(null);
   const steerFlight = useRef<object | null>(null);
@@ -433,376 +435,391 @@ export function ChatComposer({
       releaseDraftOperation();
     }
   }
+  // What was added last, and what belongs to the input, is at the end.
+  const showEnd = () => notices.current?.scrollToEnd({ animated: false });
   return (
-    <View
-      style={{
-        padding: 12,
-        gap: 8,
-      }}
-    >
-      <BtwReplyDrawer
-        btwReplies={chat?.btwReplies}
-        onDismiss={(replyId) => appManager.dismissBtw(id, replyId)}
-      />
-      {(status || chat?.running || btwBusy || steerBusy) && (
-        <View
-          accessibilityLiveRegion="polite"
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 10,
-            paddingHorizontal: 8,
-            paddingVertical: 5,
-          }}
-        >
-          {status &&
-            (status.spinning ? (
-              <ActivityIndicator size="small" color={colors.accent} />
-            ) : (
-              <Ionicons
-                name="sparkles"
-                size={17}
-                color={status.tone === "warning" ? colors.warning : colors.accent}
-              />
-            ))}
-          <View style={{ flex: 1 }}>
-            {status && (
-              <>
-                <Text
-                  style={{
-                    color: status.tone === "warning" ? colors.warning : colors.accent,
-                    fontSize: 13,
-                    fontWeight: "700",
-                  }}
-                >
-                  {status.label}
-                </Text>
-                {!!status.detail && (
-                  <Text style={[ui.muted, { fontSize: 12 }]}>{status.detail}</Text>
-                )}
-              </>
-            )}
-          </View>
-          {!connectionGrace && <ConnectionActions connection={connection} onSetup={onSetup} />}
-          {(canSendBtw || btwBusy) && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                btwBusy ? "Asking side question" : "Ask non-blocking side question with /btw"
-              }
-              disabled={btwBusy || !canSendBtw}
-              onPress={settledTap(startBtw)}
-              style={{
-                minHeight: 40,
-                paddingHorizontal: 12,
-                borderRadius: 16,
-                backgroundColor: colors.lavenderSurface,
-                borderColor: colors.lavender,
-                borderWidth: 1,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: btwBusy ? 0.65 : 1,
-              }}
-            >
-              <Text style={{ color: colors.lavender, fontSize: 13, fontWeight: "700" }}>
-                {btwBusy ? "Asking /btw…" : "BTW"}
-              </Text>
-            </Pressable>
-          )}
-          {steerUi.visible && !queuedDraft && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={steerUi.accessibilityLabel}
-              accessibilityState={{
-                selected: steerUi.modeActive,
-                busy: steerBusy,
-                disabled: steerUi.disabled,
-              }}
-              disabled={steerUi.disabled}
-              onPress={settledTap(handleSteerPress)}
-              style={{
-                minHeight: 48,
-                justifyContent: "center",
-                opacity: steerUi.disabled ? 0.55 : 1,
-              }}
-            >
-              <View
-                style={
-                  steerUi.modeActive || steerBusy
-                    ? {
-                        paddingHorizontal: 12,
-                        paddingVertical: 8,
-                        borderRadius: 16,
-                        backgroundColor: colors.accentSurface,
-                        borderColor: colors.accent,
-                        borderWidth: 1,
-                      }
-                    : { paddingHorizontal: 10 }
-                }
-              >
-                <Text
-                  style={{
-                    color: colors.accent,
-                    fontSize: steerUi.modeActive || steerBusy ? 13 : undefined,
-                    fontWeight: steerUi.modeActive || steerBusy ? "700" : undefined,
-                  }}
-                >
-                  {steerUi.label}
-                </Text>
-              </View>
-            </Pressable>
-          )}
-        </View>
-      )}
-
-      {outbox
-        .filter((item) => item.error)
-        .map((item) => (
-          <Card key={item.submission_id} style={{ borderColor: colors.warning, borderWidth: 1 }}>
-            <Text style={{ color: colors.warning }}>Message not sent: {item.error}</Text>
-            <Text numberOfLines={2} style={ui.muted}>
-              {item.text || "(Image message)"}
-            </Text>
-            {!!item.attachments?.length && (
-              <Text style={ui.muted}>{item.attachments.length} image attachment(s)</Text>
-            )}
-            <View style={[ui.row, { flexWrap: "wrap" }]}>
-              <Button
-                label="Copy message"
-                secondary
-                onPress={() => void Clipboard.setStringAsync(item.text)}
-              />
-              <Button
-                label="Retry"
-                secondary
-                disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
-                onPress={() =>
-                  void appManager
-                    .retryOutbox(item.submission_id)
-                    .catch((e) => Alert.alert("Retry failed", String(e)))
-                }
-              />
-              <Button
-                label="Discard"
-                secondary
-                onPress={singleTap(
-                  () =>
-                    void appManager
-                      .discardOutbox(item.submission_id)
-                      .then((undo) => undo && setDiscarded({ text: "Message discarded", undo }))
-                      .catch((e) => Alert.alert("Discard failed", String(e))),
-                )}
-              />
-            </View>
-          </Card>
-        ))}
-      <UndoBar
-        offer={discarded}
-        onClose={(done) => setDiscarded((offer) => (offer === done ? null : offer))}
-      />
-      <QueuedMessages
-        sessionId={id}
-        onDiscarded={setDiscarded}
-        chat={chat}
-        edits={queuedEdits}
-        editing={queuedDraft}
-        onEdit={() => {
-          focusQueuedDraft.current = true;
+    <>
+      {/* Gives way when space is short, so that only the input takes space from the messages. */}
+      <ScrollView
+        ref={notices}
+        keyboardShouldPersistTaps="handled"
+        persistentScrollbar
+        contentContainerStyle={{ paddingHorizontal: 12, gap: 8 }}
+        onContentSizeChange={(_width, height) => {
+          if (height === noticesHeight) return;
+          setNoticesHeight(height);
+          showEnd();
         }}
-      />
-      {queuedDraft && (
-        <QueuedDraftBar
-          sessionId={id}
-          draft={queuedDraft}
-          status={queuedStatus}
-          disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
+        onLayout={showEnd}
+        style={{ flexGrow: 0, flexShrink: 1000, minHeight: Math.min(noticesHeight, 60) }}
+      >
+        <BtwReplyDrawer
+          btwReplies={chat?.btwReplies}
+          onDismiss={(replyId) => appManager.dismissBtw(id, replyId)}
         />
-      )}
-      {!queuedDraft && !!attachments.length && (
-        <ScrollView horizontal>
-          {attachments.map((a, i) => (
-            <Pressable
-              key={a.path}
-              accessibilityLabel="Remove attachment"
-              onPress={settledTap(() => setAttachments((old) => old.filter((_, n) => n !== i)))}
-            >
-              <Image
-                source={{ uri: a.uri }}
-                style={{
-                  width: 60,
-                  height: 60,
-                  borderRadius: 10,
-                  marginRight: 8,
-                }}
-              />
-              <Text style={ui.muted}>Remove</Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-      )}
-      {!queuedDraft && !!suggestions.length && (
-        <View style={[ui.row, { flexWrap: "wrap" }]}>
-          {suggestions.map((s) => (
-            <Pressable
-              key={s}
-              onPress={settledTap(() =>
-                appManager.setDraft(id, s.startsWith("/") ? `${s} ` : `/${s} `),
+        {outbox
+          .filter((item) => item.error)
+          .map((item) => (
+            <Card key={item.submission_id} style={{ borderColor: colors.warning, borderWidth: 1 }}>
+              <Text style={{ color: colors.warning }}>Message not sent: {item.error}</Text>
+              <Text numberOfLines={2} style={ui.muted}>
+                {item.text || "(Image message)"}
+              </Text>
+              {!!item.attachments?.length && (
+                <Text style={ui.muted}>{item.attachments.length} image attachment(s)</Text>
               )}
-            >
-              <Text style={{ color: colors.accent }}>{s}</Text>
-            </Pressable>
+              <View style={[ui.row, { flexWrap: "wrap" }]}>
+                <Button
+                  label="Copy message"
+                  secondary
+                  onPress={() => void Clipboard.setStringAsync(item.text)}
+                />
+                <Button
+                  label="Retry"
+                  secondary
+                  disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
+                  onPress={() =>
+                    void appManager
+                      .retryOutbox(item.submission_id)
+                      .catch((e) => Alert.alert("Retry failed", String(e)))
+                  }
+                />
+                <Button
+                  label="Discard"
+                  secondary
+                  onPress={singleTap(
+                    () =>
+                      void appManager
+                        .discardOutbox(item.submission_id)
+                        .then((undo) => undo && setDiscarded({ text: "Message discarded", undo }))
+                        .catch((e) => Alert.alert("Discard failed", String(e))),
+                  )}
+                />
+              </View>
+            </Card>
           ))}
-        </View>
-      )}
-      <View>
-        <TypedReplyAudio
-          playback={speechOwner.playback}
-          leaseRef={typedLease}
-          fallbackFocus={addImageButton}
-        />
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "flex-end",
-            backgroundColor: colors.surface,
-            borderRadius: 28,
-            borderWidth: 1,
-            borderColor: steerUi.modeActive || queuedDraft ? colors.accent : "transparent",
-            minHeight: 58,
-            paddingHorizontal: 4,
-            paddingVertical: 5,
+        <QueuedMessages
+          sessionId={id}
+          onDiscarded={setDiscarded}
+          chat={chat}
+          edits={queuedEdits}
+          editing={queuedDraft}
+          onEdit={() => {
+            focusQueuedDraft.current = true;
           }}
-        >
-          <Pressable
-            ref={addImageButton}
-            accessibilityRole="button"
-            accessibilityLabel="Add image"
-            disabled={
-              uploading || !!queuedDraft || !!(chat?.sessionUnavailable || chat?.localRecovery)
-            }
-            onPress={() =>
-              Alert.alert("Add image", "Choose a source", [
-                { text: "Cancel", style: "cancel" },
-                {
-                  text: "Camera",
-                  onPress: () =>
-                    void attach(true).catch((e) =>
-                      Alert.alert("Could not attach image", String(e)),
-                    ),
-                },
-                {
-                  text: "Photos",
-                  onPress: () =>
-                    void attach(false).catch((e) =>
-                      Alert.alert("Could not attach image", String(e)),
-                    ),
-                },
-              ])
-            }
+        />
+        {(status || chat?.running || btwBusy || steerBusy) && (
+          <View
+            accessibilityLiveRegion="polite"
             style={{
-              width: 48,
-              height: 48,
+              flexDirection: "row",
               alignItems: "center",
-              justifyContent: "center",
-              opacity:
-                uploading || queuedDraft || chat?.sessionUnavailable || chat?.localRecovery
-                  ? 0.4
-                  : 1,
+              gap: 10,
+              paddingHorizontal: 8,
+              paddingVertical: 5,
             }}
           >
-            <Ionicons name="add" size={26} color={colors.accent} />
-          </Pressable>
-          <MessageInput
-            key={`${endpointEpoch}:${id}:${queuedDraft?.admission_id ?? ""}`}
-            inputRef={messageInput}
-            value={queuedDraft ? queuedDraft.text : draft}
-            label={queuedDraft ? "Queued message" : "Message"}
-            placeholder={queuedDraft ? "Edit queued message…" : steerUi.placeholder}
-            onChangeText={(t) =>
-              queuedDraft ? appManager.editQueuedDraft(id, t) : appManager.setDraft(id, t)
-            }
+            {status &&
+              (status.spinning ? (
+                <ActivityIndicator size="small" color={colors.accent} />
+              ) : (
+                <Ionicons
+                  name="sparkles"
+                  size={17}
+                  color={status.tone === "warning" ? colors.warning : colors.accent}
+                />
+              ))}
+            <View style={{ flex: 1 }}>
+              {status && (
+                <>
+                  <Text
+                    style={{
+                      color: status.tone === "warning" ? colors.warning : colors.accent,
+                      fontSize: 13,
+                      fontWeight: "700",
+                    }}
+                  >
+                    {status.label}
+                  </Text>
+                  {!!status.detail && (
+                    <Text style={[ui.muted, { fontSize: 12 }]}>{status.detail}</Text>
+                  )}
+                </>
+              )}
+            </View>
+            {!connectionGrace && <ConnectionActions connection={connection} onSetup={onSetup} />}
+            {(canSendBtw || btwBusy) && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  btwBusy ? "Asking side question" : "Ask non-blocking side question with /btw"
+                }
+                disabled={btwBusy || !canSendBtw}
+                onPress={settledTap(startBtw)}
+                style={{
+                  minHeight: 40,
+                  paddingHorizontal: 12,
+                  borderRadius: 16,
+                  backgroundColor: colors.lavenderSurface,
+                  borderColor: colors.lavender,
+                  borderWidth: 1,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: btwBusy ? 0.65 : 1,
+                }}
+              >
+                <Text style={{ color: colors.lavender, fontSize: 13, fontWeight: "700" }}>
+                  {btwBusy ? "Asking /btw…" : "BTW"}
+                </Text>
+              </Pressable>
+            )}
+            {steerUi.visible && !queuedDraft && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={steerUi.accessibilityLabel}
+                accessibilityState={{
+                  selected: steerUi.modeActive,
+                  busy: steerBusy,
+                  disabled: steerUi.disabled,
+                }}
+                disabled={steerUi.disabled}
+                onPress={settledTap(handleSteerPress)}
+                style={{
+                  minHeight: 48,
+                  justifyContent: "center",
+                  opacity: steerUi.disabled ? 0.55 : 1,
+                }}
+              >
+                <View
+                  style={
+                    steerUi.modeActive || steerBusy
+                      ? {
+                          paddingHorizontal: 12,
+                          paddingVertical: 8,
+                          borderRadius: 16,
+                          backgroundColor: colors.accentSurface,
+                          borderColor: colors.accent,
+                          borderWidth: 1,
+                        }
+                      : { paddingHorizontal: 10 }
+                  }
+                >
+                  <Text
+                    style={{
+                      color: colors.accent,
+                      fontSize: steerUi.modeActive || steerBusy ? 13 : undefined,
+                      fontWeight: steerUi.modeActive || steerBusy ? "700" : undefined,
+                    }}
+                  >
+                    {steerUi.label}
+                  </Text>
+                </View>
+              </Pressable>
+            )}
+          </View>
+        )}
+
+        {queuedDraft && (
+          <QueuedDraftBar
+            sessionId={id}
+            draft={queuedDraft}
+            status={queuedStatus}
+            disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
           />
-          {queuedDraft && (
+        )}
+        {!queuedDraft && !!attachments.length && (
+          <ScrollView horizontal>
+            {attachments.map((a, i) => (
+              <Pressable
+                key={a.path}
+                accessibilityLabel="Remove attachment"
+                onPress={settledTap(() => setAttachments((old) => old.filter((_, n) => n !== i)))}
+              >
+                <Image
+                  source={{ uri: a.uri }}
+                  style={{
+                    width: 60,
+                    height: 60,
+                    borderRadius: 10,
+                    marginRight: 8,
+                  }}
+                />
+                <Text style={ui.muted}>Remove</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        )}
+        {!queuedDraft && !!suggestions.length && (
+          <View style={[ui.row, { flexWrap: "wrap" }]}>
+            {suggestions.map((s) => (
+              <Pressable
+                key={s}
+                onPress={settledTap(() =>
+                  appManager.setDraft(id, s.startsWith("/") ? `${s} ` : `/${s} `),
+                )}
+              >
+                <Text style={{ color: colors.accent }}>{s}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+        {/* Last, because its time is short and the end is what shows when space is short. */}
+        <UndoBar
+          offer={discarded}
+          onClose={(done) => setDiscarded((offer) => (offer === done ? null : offer))}
+        />
+      </ScrollView>
+      <View style={{ paddingHorizontal: 12, paddingTop: 8, paddingBottom: 12 }}>
+        <View>
+          <TypedReplyAudio
+            playback={speechOwner.playback}
+            leaseRef={typedLease}
+            fallbackFocus={addImageButton}
+          />
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "flex-end",
+              backgroundColor: colors.surface,
+              borderRadius: 28,
+              borderWidth: 1,
+              borderColor: steerUi.modeActive || queuedDraft ? colors.accent : "transparent",
+              minHeight: 58,
+              paddingHorizontal: 4,
+              paddingVertical: 5,
+            }}
+          >
             <Pressable
+              ref={addImageButton}
               accessibilityRole="button"
-              accessibilityLabel="Send edited message"
-              accessibilityState={{ disabled: !canSubmitQueuedDraft }}
-              disabled={!canSubmitQueuedDraft}
-              onPress={singleTap(submitQueuedDraft)}
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: 24,
-                alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: colors.accent,
-                opacity: canSubmitQueuedDraft ? 1 : 0.4,
-              }}
-            >
-              <Ionicons name="checkmark" size={24} color={colors.ink} />
-            </Pressable>
-          )}
-          {!queuedDraft && composerActions(draft, attachments.length).showVoice && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Talk in this chat"
-              disabled={talkUnavailable}
-              onPress={settledTap(() => openVoice())}
-              style={{
-                width: 48,
-                height: 48,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: talkUnavailable ? 0.4 : 1,
-              }}
-            >
-              <Ionicons name="pulse-outline" size={22} color={colors.accent} />
-            </Pressable>
-          )}
-          {!queuedDraft && composerActions(draft, attachments.length).showSend && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={steerUi.composerSubmitLabel}
+              accessibilityLabel="Add image"
               disabled={
-                uploading ||
-                submitting ||
-                steerBusy ||
-                draftVersionInFlight ||
-                !!(chat?.sessionUnavailable || chat?.localRecovery) ||
-                (!draft.trim() && !attachments.length)
+                uploading || !!queuedDraft || !!(chat?.sessionUnavailable || chat?.localRecovery)
               }
-              onPress={singleTap(() => {
-                if (steerUi.composerSubmitAction === "steer") startSteer();
-                else startSubmit();
-              })}
+              onPress={() =>
+                Alert.alert("Add image", "Choose a source", [
+                  { text: "Cancel", style: "cancel" },
+                  {
+                    text: "Camera",
+                    onPress: () =>
+                      void attach(true).catch((e) =>
+                        Alert.alert("Could not attach image", String(e)),
+                      ),
+                  },
+                  {
+                    text: "Photos",
+                    onPress: () =>
+                      void attach(false).catch((e) =>
+                        Alert.alert("Could not attach image", String(e)),
+                      ),
+                  },
+                ])
+              }
               style={{
                 width: 48,
                 height: 48,
-                borderRadius: 24,
                 alignItems: "center",
                 justifyContent: "center",
-                backgroundColor: colors.accent,
                 opacity:
-                  uploading ||
-                  submitting ||
-                  steerBusy ||
-                  draftVersionInFlight ||
-                  chat?.sessionUnavailable ||
-                  chat?.localRecovery ||
-                  (!draft.trim() && !attachments.length)
+                  uploading || queuedDraft || chat?.sessionUnavailable || chat?.localRecovery
                     ? 0.4
                     : 1,
               }}
             >
-              <Ionicons
-                name={steerUi.composerSubmitAction === "steer" ? "return-up-forward" : "send"}
-                size={21}
-                color={colors.ink}
-              />
+              <Ionicons name="add" size={26} color={colors.accent} />
             </Pressable>
-          )}
+            <MessageInput
+              key={`${endpointEpoch}:${id}:${queuedDraft?.admission_id ?? ""}`}
+              inputRef={messageInput}
+              value={queuedDraft ? queuedDraft.text : draft}
+              label={queuedDraft ? "Queued message" : "Message"}
+              placeholder={queuedDraft ? "Edit queued message…" : steerUi.placeholder}
+              onChangeText={(t) =>
+                queuedDraft ? appManager.editQueuedDraft(id, t) : appManager.setDraft(id, t)
+              }
+            />
+            {queuedDraft && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Send edited message"
+                accessibilityState={{ disabled: !canSubmitQueuedDraft }}
+                disabled={!canSubmitQueuedDraft}
+                onPress={singleTap(submitQueuedDraft)}
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: 24,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: colors.accent,
+                  opacity: canSubmitQueuedDraft ? 1 : 0.4,
+                }}
+              >
+                <Ionicons name="checkmark" size={24} color={colors.ink} />
+              </Pressable>
+            )}
+            {!queuedDraft && composerActions(draft, attachments.length).showVoice && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Talk in this chat"
+                disabled={talkUnavailable}
+                onPress={settledTap(() => openVoice())}
+                style={{
+                  width: 48,
+                  height: 48,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: talkUnavailable ? 0.4 : 1,
+                }}
+              >
+                <Ionicons name="pulse-outline" size={22} color={colors.accent} />
+              </Pressable>
+            )}
+            {!queuedDraft && composerActions(draft, attachments.length).showSend && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={steerUi.composerSubmitLabel}
+                disabled={
+                  uploading ||
+                  submitting ||
+                  steerBusy ||
+                  draftVersionInFlight ||
+                  !!(chat?.sessionUnavailable || chat?.localRecovery) ||
+                  (!draft.trim() && !attachments.length)
+                }
+                onPress={singleTap(() => {
+                  if (steerUi.composerSubmitAction === "steer") startSteer();
+                  else startSubmit();
+                })}
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: 24,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: colors.accent,
+                  opacity:
+                    uploading ||
+                    submitting ||
+                    steerBusy ||
+                    draftVersionInFlight ||
+                    chat?.sessionUnavailable ||
+                    chat?.localRecovery ||
+                    (!draft.trim() && !attachments.length)
+                      ? 0.4
+                      : 1,
+                }}
+              >
+                <Ionicons
+                  name={steerUi.composerSubmitAction === "steer" ? "return-up-forward" : "send"}
+                  size={21}
+                  color={colors.ink}
+                />
+              </Pressable>
+            )}
+          </View>
         </View>
       </View>
-    </View>
+    </>
   );
 }
