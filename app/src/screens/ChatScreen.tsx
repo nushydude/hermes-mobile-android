@@ -34,7 +34,6 @@ import {
   FlatList,
   Image,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -46,7 +45,6 @@ import {
 import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
-import Markdown from "react-native-markdown-display";
 import {
   appManager,
   isProvisionalSessionId,
@@ -95,13 +93,7 @@ import { useChatReset } from "../components/useChatReset";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { formatUsage, localMessageStatusLabel } from "../components/status";
-import { markdownStylesAssistant, markdownStylesUser } from "../components/markdownStyles";
-import {
-  SAFE_MARKDOWN_IMAGE_HANDLERS,
-  createMarkdownImageRule,
-  type MarkdownImagePlaceholderDescription,
-  type MarkdownImagePolicyDecision,
-} from "../components/markdownImagePolicy";
+import { MessageMarkdown } from "../components/MessageMarkdown";
 import { splitStreamingMarkdown } from "../components/streamingMarkdown";
 import { DiffView } from "../components/DiffView";
 import { ChangesSheet } from "../components/ChangesSheet";
@@ -136,46 +128,6 @@ const text = (x: unknown): string =>
         ? text(obj(x).text ?? obj(x).content ?? obj(x).message ?? "")
         : "";
 const pretty = (x: unknown) => (typeof x === "string" ? x : (JSON.stringify(x, null, 2) ?? ""));
-const CODE_SPLIT_RE =
-  /(\b(?:const|let|var|function|return|if|else|class|import|from|def|for|while|true|false|null|None)\b|"[^"\n]*"|'[^'\n]*'|\b\d+\b)/g;
-const CODE_KEYWORD_RE =
-  /^(const|let|var|function|return|if|else|class|import|from|def|for|while|true|false|null|None)$/;
-const Code = memo(function Code({ value, light = false }: { value: string; light?: boolean }) {
-  const tokens = useMemo(() => value.split(CODE_SPLIT_RE), [value]);
-  return (
-    <View
-      style={{ backgroundColor: light ? "#B8D7C2" : colors.raised, padding: 12, borderRadius: 10 }}
-    >
-      <Text selectable style={{ fontFamily: "monospace", color: light ? colors.ink : colors.text }}>
-        {tokens.map((t, i) => (
-          <Text
-            key={i}
-            style={{
-              color: light
-                ? colors.ink
-                : CODE_KEYWORD_RE.test(t)
-                  ? "#c9a7ec"
-                  : /^['"]/.test(t)
-                    ? colors.accent
-                    : /^\d/.test(t)
-                      ? colors.warning
-                      : colors.text,
-            }}
-          >
-            {t}
-          </Text>
-        ))}
-      </Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Copy code"
-        onPress={() => void Clipboard.setStringAsync(value)}
-      >
-        <Text style={light ? { color: colors.ink } : ui.muted}>Copy code</Text>
-      </Pressable>
-    </View>
-  );
-});
 function historyImages(message: Obj, showActivity: boolean) {
   const content = historyMessageContent(message, showActivity);
   return message.role === "user" ? extractUserImages(content) : extractImages(content);
@@ -204,11 +156,6 @@ function InlineImage({ uri, light }: { uri: string | null; light: boolean }) {
   );
 }
 
-const SAFE_MARKDOWN_IMAGE_PROPS: Record<string, unknown> = {
-  allowedImageHandlers: [...SAFE_MARKDOWN_IMAGE_HANDLERS],
-  defaultImageHandler: "",
-};
-
 const unreadableRow = (kind: string) => (
   <Text style={[ui.muted, { padding: 8 }]}>
     {kind === "prompt"
@@ -218,203 +165,6 @@ const unreadableRow = (kind: string) => (
         : "This message could not be shown. It is still in the chat on your PC."}
   </Text>
 );
-const MarkdownInlineImage = memo(function MarkdownInlineImage({
-  uri,
-  alt,
-  light,
-}: {
-  uri: string;
-  alt: string;
-  light: boolean;
-}) {
-  const [failedUri, setFailedUri] = useState<string | null>(null);
-  if (failedUri === uri) {
-    return (
-      <Text style={light ? { color: colors.ink, fontSize: 13 } : ui.muted}>Image unavailable</Text>
-    );
-  }
-  return (
-    <Image
-      source={{ uri }}
-      accessibilityLabel={alt || "Image"}
-      resizeMode="contain"
-      style={{ width: "100%", height: 220, borderRadius: 10, marginVertical: 4 }}
-      onError={() => setFailedUri(uri)}
-    />
-  );
-});
-
-function MarkdownImagePlaceholderCard({
-  decision,
-  description,
-  light,
-  onRevealImage,
-}: {
-  decision: MarkdownImagePolicyDecision;
-  description: MarkdownImagePlaceholderDescription;
-  light: boolean;
-  onRevealImage?: (url: string) => void;
-}) {
-  const cardBg = light ? "#B8D7C2" : colors.raised;
-  const cardBorder = light ? "#7FA99A" : colors.border;
-  const titleColor = light ? colors.ink : colors.text;
-  const subColor = light ? colors.ink : colors.muted;
-  const actionColor = light ? "#245743" : colors.accent;
-
-  return (
-    <View
-      accessible={false}
-      accessibilityLabel={description.accessibilityLabel}
-      style={{
-        backgroundColor: cardBg,
-        borderColor: cardBorder,
-        borderWidth: 1,
-        borderRadius: 12,
-        padding: 10,
-        marginVertical: 6,
-        gap: 6,
-      }}
-    >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Ionicons name="image-outline" size={16} color={subColor} />
-        <Text style={{ color: titleColor, fontSize: 13, fontWeight: "600", flexShrink: 1 }}>
-          {description.title}
-        </Text>
-      </View>
-      {!!description.altText && (
-        <Text numberOfLines={2} style={{ color: subColor, fontSize: 12 }}>
-          Alt: {description.altText}
-        </Text>
-      )}
-      {(description.canLoadImage || description.canOpenLink) && (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {description.canLoadImage && decision.loadableUrl && onRevealImage && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={description.loadAccessibilityLabel}
-              onPress={() => onRevealImage(decision.loadableUrl!)}
-              style={{
-                minHeight: 40,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: cardBorder,
-                backgroundColor: light ? "#C5E9DF" : colors.surface,
-                justifyContent: "center",
-              }}
-            >
-              <Text style={{ color: actionColor, fontSize: 12, fontWeight: "700" }}>
-                Load image
-              </Text>
-            </Pressable>
-          )}
-          {description.canOpenLink && decision.openableUrl && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={description.openAccessibilityLabel}
-              onPress={() =>
-                void Linking.openURL(decision.openableUrl!).catch((e) =>
-                  Alert.alert("Could not open link", String(e)),
-                )
-              }
-              style={{
-                minHeight: 40,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: cardBorder,
-                backgroundColor: light ? "#C5E9DF" : colors.surface,
-                justifyContent: "center",
-              }}
-            >
-              <Text style={{ color: actionColor, fontSize: 12, fontWeight: "700" }}>Open link</Text>
-            </Pressable>
-          )}
-        </View>
-      )}
-    </View>
-  );
-}
-
-function buildMarkdownRules(
-  light: boolean,
-  searchQuery: string,
-  revealedImageUrls?: ReadonlySet<string>,
-  onRevealImage?: (url: string) => void,
-) {
-  return {
-    ...(searchQuery
-      ? {
-          text: (
-            node: any,
-            _children: any,
-            _parent: any,
-            styles: any,
-            inheritedStyles: any = {},
-          ) => (
-            <Text key={node.key} style={[inheritedStyles, styles.text]}>
-              {highlightParts(node.content, searchQuery).map((part, index) => (
-                <Text
-                  key={index}
-                  style={
-                    part.match ? { backgroundColor: colors.warning, color: colors.ink } : undefined
-                  }
-                >
-                  {part.text}
-                </Text>
-              ))}
-            </Text>
-          ),
-        }
-      : {}),
-    image: createMarkdownImageRule({
-      revealedUrls: revealedImageUrls,
-      renderImage: ({ key, uri, alt }) => (
-        <MarkdownInlineImage key={key} uri={uri} alt={alt} light={light} />
-      ),
-      renderPlaceholder: ({ key, decision, description }) => (
-        <MarkdownImagePlaceholderCard
-          key={key}
-          decision={decision}
-          description={description}
-          light={light}
-          onRevealImage={onRevealImage}
-        />
-      ),
-    }),
-    fence: (node: any) => <Code key={node.key} value={node.content} light={light} />,
-    code_block: (node: any) => <Code key={node.key} value={node.content} light={light} />,
-  };
-}
-const ASSISTANT_MARKDOWN_RULES = buildMarkdownRules(false, "");
-
-const MarkdownBlock = memo(function MarkdownBlock({
-  content,
-  searchQuery,
-  revealedImageUrls,
-  onRevealImage,
-}: {
-  content: string;
-  searchQuery: string;
-  revealedImageUrls?: ReadonlySet<string>;
-  onRevealImage?: (url: string) => void;
-}) {
-  const rules = useMemo(
-    () =>
-      searchQuery || onRevealImage || revealedImageUrls?.size
-        ? buildMarkdownRules(false, searchQuery, revealedImageUrls, onRevealImage)
-        : ASSISTANT_MARKDOWN_RULES,
-    [searchQuery, revealedImageUrls, onRevealImage],
-  );
-  return (
-    <Markdown rules={rules} style={markdownStylesAssistant} {...SAFE_MARKDOWN_IMAGE_PROPS}>
-      {content}
-    </Markdown>
-  );
-});
-
 const StreamingMessage = memo(function StreamingMessage({
   sessionId,
   onActions,
@@ -467,23 +217,16 @@ const StreamingMessage = memo(function StreamingMessage({
           <Text style={{ color: colors.accent, fontWeight: "700", fontSize: 12 }}>Hermes</Text>
         </View>
         <ErrorBoundary name="Message" fallback={unreadableRow("live")} resetKey={liveText}>
-          {settled.map((block, index) => (
-            <MarkdownBlock
+          {(tail ? [...settled, tail] : settled).map((block, index) => (
+            <MessageMarkdown
               key={index}
               content={block}
+              live={index === settled.length}
               searchQuery={searchQuery}
               revealedImageUrls={revealedImageUrls}
               onRevealImage={onRevealImage}
             />
           ))}
-          {!!tail && (
-            <MarkdownBlock
-              content={tail}
-              searchQuery={searchQuery}
-              revealedImageUrls={revealedImageUrls}
-              onRevealImage={onRevealImage}
-            />
-          )}
         </ErrorBoundary>
         <View
           style={{
@@ -541,10 +284,6 @@ const Message = memo(function Message({
     extracted = historyImages(m, showActivity),
     content = extracted.text,
     user = m.role === "user";
-  const markdownRules = useMemo(
-    () => buildMarkdownRules(user, searchQuery, revealedImageUrls, onRevealImage),
-    [user, searchQuery, revealedImageUrls, onRevealImage],
-  );
   if (!content && !extracted.images.length && !m.reasoning) return null;
   return (
     <Pressable
@@ -602,13 +341,13 @@ const Message = memo(function Message({
           ) : null,
         )}
         {!!content && (
-          <Markdown
-            rules={markdownRules}
-            style={user ? markdownStylesUser : markdownStylesAssistant}
-            {...SAFE_MARKDOWN_IMAGE_PROPS}
-          >
-            {content}
-          </Markdown>
+          <MessageMarkdown
+            content={content}
+            user={user}
+            searchQuery={searchQuery}
+            revealedImageUrls={revealedImageUrls}
+            onRevealImage={onRevealImage}
+          />
         )}
         <View
           style={{

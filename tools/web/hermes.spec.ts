@@ -1056,6 +1056,36 @@ test("renders only the composer while typing, and only the live text while it st
   await expect(page.getByText(/^1 matching message/)).toBeVisible();
 });
 
+test("changes streamed code in place and colours it when it is complete", async ({ page }) => {
+  await page.goto("/?scenario=streaming");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  await expect(page.getByText("The design", { exact: true })).toBeVisible();
+  const delta = (text: string) =>
+    page.evaluate(
+      (detail) => globalThis.dispatchEvent(new CustomEvent("hermes-fixture-delta", { detail })),
+      text,
+    );
+  await delta("\n\nLike this:\n\n```js\nconst parts = 1;");
+  const code = page.getByText(/const parts = 1;/);
+  await expect(code).toBeVisible();
+  const first = await code.elementHandle();
+  for (let line = 2; line < 40; line++) await delta(`\nconst parts${line} = ${line};`);
+  await expect(code).toContainText("const parts39 = 39;");
+  // One element holds all the code, and it is still the same one.
+  expect(await first!.evaluate((el) => [el.isConnected, el.childElementCount])).toEqual([true, 0]);
+  await delta("\n```\n\nThat is all.");
+  await expect(page.getByText("That is all.")).toBeVisible();
+  // It is coloured now, with one element for each change of colour.
+  expect(await first!.evaluate((el) => [el.isConnected, el.childElementCount])).toEqual([
+    true,
+    39 * 4,
+  ]);
+  await expect(page.getByText("const", { exact: true }).first()).toHaveCSS(
+    "color",
+    "rgb(201, 167, 236)",
+  );
+});
+
 test("says that chats are loading until Hermes has answered", async ({ page }) => {
   await page.goto("/?scenario=no-list");
   await expect(page.getByText("Loading your chats…")).toBeVisible();
