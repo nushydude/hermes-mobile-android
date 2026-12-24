@@ -13,3 +13,8 @@ expoModule {
 android {
   namespace 'net.taild39a23.hermesmobile.connectivity'
 }
+
+dependencies {
+  implementation 'com.facebook.react:react-android'
+  testImplementation 'junit:junit:4.13.2'
+}

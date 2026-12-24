@@ -27,7 +27,7 @@ Mobile. Preserve any unrelated Serve mappings and avoid public Funnel.
 | Playback owner | Bounded TTS sections, one-next-section prefetch and cancellation-safe resources | [playback](../app/src/components/voicePlayback.ts) |
 | Notifications | Local display/dedup, safe action routing and optional foreground monitor | [adapter](../app/src/notifications.ts) |
 | Native share inbox | Cold/warm Android intents, private copies, type/size checks and bounded provider I/O | [module](../app/modules/hermes-sharing/android/src/main/java/net/taild39a23/hermesmobile/sharing/HermesSharingModule.kt) |
-| Android connectivity | Default-network VPN transport changes used as a reconnect hint for Tailscale origins | [module](../app/modules/hermes-connectivity) |
+| Android connectivity | Default-network VPN transport changes used as a reconnect hint for Tailscale origins; ping interval that fails WebSockets whose route died | [module](../app/modules/hermes-connectivity) |
 | Android location | Saved-place geofence callbacks, Automatic Stops capture, Dashboard enrollment and sync | [module](../app/modules/hermes-place-visits) |
 | Share chooser | Explicit recipient, review, image preparation and durable draft import | [chooser](../app/src/sharing/IncomingShareSheet.tsx) |
 | PC notification plugin | Non-blocking, bounded best-effort generic ntfy publication | [hook](../tools/notifications/plugin/phone-notify/__init__.py) |

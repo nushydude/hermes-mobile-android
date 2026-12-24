@@ -6,12 +6,14 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
+import com.facebook.react.modules.websocket.WebSocketModule
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 /**
  * Reports the default network's VPN transport. Android does not identify a
  * VPN provider here, and no default network means the status is unknown.
+ * It also makes React Native's WebSockets notice a route that died silently.
  */
 class HermesConnectivityModule : Module() {
   private val handler = Handler(Looper.getMainLooper())
@@ -99,6 +101,7 @@ class HermesConnectivityModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("HermesConnectivity")
     Events("onVpnChanged")
+    OnCreate { WebSocketModule.setCustomClientBuilder { it.failDeadSockets() } }
     AsyncFunction("getVpnState") { vpnSnapshot().first }
     OnStartObserving("onVpnChanged") { startObserving() }
     OnStopObserving("onVpnChanged") { stopObserving() }

@@ -9,6 +9,7 @@ const WEB_STATE: NtfyState = {
   hostLabel: null,
   status: "unconfigured",
   errorMessage: null,
+  changedAt: null,
 };
 
 export function getNtfyState(): NtfyState {
@@ -30,6 +31,8 @@ export async function initializeNtfy(): Promise<void> {}
 export function setNtfyActive(_nextActive: boolean): void {}
 
 export function retryNtfyNow(): void {}
+
+export function checkNtfyConnection(): void {}
 
 export async function saveNtfySubscription(_rawUrl: string): Promise<ParsedNtfySubscription> {
   throw new Error("PC alerts are available in the Android app.");

@@ -39,7 +39,7 @@ try {
     }
 
     $gradleArgs = @(
-        ':hermes-connectivity:compileDebugKotlin',
+        ':hermes-connectivity:testDebugUnitTest',
         ':hermes-sharing:testDebugUnitTest',
         ':hermes-mission-control:testDebugUnitTest',
         ':hermes-place-visits:testDebugUnitTest',

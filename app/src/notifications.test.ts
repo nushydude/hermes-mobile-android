@@ -25,7 +25,8 @@ const m = vi.hoisted(() => ({
   },
   mode: "off",
   change: undefined as undefined | (() => void),
-  appChange: undefined as undefined | (() => void),
+  appChange: undefined as undefined | ((state: string) => void),
+  checkNtfy: vi.fn(),
   runner: undefined as any,
   bg: undefined as any,
   fg: undefined as any,
@@ -133,6 +134,7 @@ vi.mock("./preferences", () => ({
   subscribeMonitorMode: () => () => {},
 }));
 vi.mock("./ntfyClient", () => ({
+  checkNtfyConnection: m.checkNtfy,
   initializeNtfy: vi.fn(async () => {}),
   setNtfyActive: vi.fn((active: boolean) => {
     m.ntfyActiveCalls.push(active);
@@ -532,8 +534,12 @@ describe("native notification adapter", () => {
     m.change?.();
     await vi.advanceTimersByTimeAsync(0);
     expect(m.display).not.toHaveBeenCalled();
+    m.checkNtfy.mockClear();
+    m.appChange?.("background");
+    expect(m.checkNtfy).not.toHaveBeenCalled();
     (AppState as any).currentState = "active";
-    m.appChange?.();
+    m.appChange?.("active");
+    expect(m.checkNtfy).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(0);
     expect(m.display).toHaveBeenCalledWith(expect.objectContaining({ id: "hermes-monitor" }));
     vi.useRealTimers();

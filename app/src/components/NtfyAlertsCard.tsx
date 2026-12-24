@@ -287,6 +287,12 @@ function NativeNtfyAlertsCard({
           >
             {statusLine}
           </Text>
+          {ntfy.changedAt !== null && (
+            <Text style={styles.description}>
+              {ntfy.status === "connected" ? "Connected since" : "Not connected since"}{" "}
+              {new Date(ntfy.changedAt).toLocaleString()}
+            </Text>
+          )}
           {ntfy.status === "error" && ntfy.errorMessage && (
             <Text accessibilityLiveRegion="polite" style={styles.error}>
               {ntfy.errorMessage}

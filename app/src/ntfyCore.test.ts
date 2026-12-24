@@ -75,6 +75,12 @@ describe("parseNtfyFrame", () => {
     expect(parseNtfyFrame(JSON.stringify({ event: "open", topic: "t" }))).toEqual({
       event: "open",
     });
+    expect(parseNtfyFrame(JSON.stringify({ event: "open", time: 1_766_500_000 }))).toEqual({
+      event: "open",
+      time: 1_766_500_000,
+    });
+    for (const time of [0, -1, 1.5, "1766500000", null])
+      expect(parseNtfyFrame(JSON.stringify({ event: "open", time }))).toEqual({ event: "open" });
     expect(parseNtfyFrame(JSON.stringify({ event: "keepalive" }))).toEqual({
       event: "keepalive",
     });

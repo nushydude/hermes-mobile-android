@@ -53,6 +53,14 @@ gateway alerts, and `message_clear` frames cancel pending alerts by `sequence_id
 delivery relies on Hermes Mobile's `Connection monitor` foreground service set to **Always**; the
 separate ntfy Android app remains optional.
 
+Since 24 December 2026 the app pings each open WebSocket every 60 seconds from native code. If the
+previous ping got no answer, the socket fails and the listener reconnects from the last delivered
+alert, so a route that died without closing the socket is noticed within two minutes while Android
+lets the app run. The check is native because an ntfy WebSocket carries only ping frames between
+alerts, and React Native does not pass those to JavaScript. The listener also reconnects when
+Tailscale comes back or changes its network. Settings shows how long it has been connected or
+without a connection. Delivery remains best-effort.
+
 ## Refinement (24 December 2026)
 
 Approval alerts first offered **Allow once** and **Deny**. The preview leaves out the command, so

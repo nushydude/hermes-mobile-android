@@ -29,7 +29,7 @@ The checks use synthetic data. Initial provisioning may download dependencies, b
 | `npm run build:web` | Export the browser fixture to `.artifacts/web`. |
 | `npm run test:web` | Build the site into `.artifacts/web`, serve it on loopback and exercise the shared Home, Chat and Settings screens. Failure traces and screenshots are in `.artifacts/web-test-results`. |
 | `npm run build:android:bundle` | Export the Android JavaScript bundle and assets into `.artifacts/bundle`. |
-| `npm run test:android` | Generate or refresh the Android project, compile Connectivity, run the Sharing and Place Visits JVM suites and compile the Place Visits instrumentation sources. |
+| `npm run test:android` | Generate or refresh the Android project, run the Connectivity, Sharing and Place Visits JVM suites and compile the Place Visits instrumentation sources. |
 | `npm run test:android -- -Offline` | Run the same Android tasks with cached tooling and dependencies. Add `-SkipPrebuild` when using an existing, current generated Android tree. |
 | `npm run android:preview` | Package a standalone arm64 Android Preview APK on Windows. See [signing](development.md#signing-and-update-identity) before building for an existing install. |
 
@@ -217,7 +217,14 @@ an update failure. The owner requested to perform device behaviour testing perso
 - Password, secret and 2FA requests: the prompt names the chat and command, the keyboard opens without hiding
   **Submit**, Back declines, and TalkBack reads a second request when it replaces the first. Decline a
   `sudo` request and record whether the waiting command on the PC stops, fails or asks again.
-- PC/ntfy with Hermes Mobile closed, request resolution/clear, path overlap and Windows logon startup.
+- PC/ntfy with Hermes Mobile closed, request resolution/clear, path overlap and Windows logon startup. With
+  **Always** on:
+  - Turn Tailscale off on the PC. The phone gets no network event, so this tests the native ping: within about
+    two minutes **PC alerts** must show **Not connected since**. Turn it on again and check that an alert sent
+    meanwhile arrives.
+  - Restart Tailscale on the phone and check that a PC alert sent afterwards still arrives.
+  - Leave the phone awake and idle on an open chat for ten minutes. The chat must stay connected and
+    **PC alerts** must still show the same connection time.
 - Network loss/reconnect, offline outbox, replay gaps and uncertain-delivery recovery.
 - Gateway restart recovery only in an owner-approved restart window; never restart just to complete this checklist.
 

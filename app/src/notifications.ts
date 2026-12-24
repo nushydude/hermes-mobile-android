@@ -22,6 +22,7 @@ import { monitorStatus } from "./components/monitorStatus";
 import { formatMonitorPulse } from "./components/monitorPulse";
 import { missionControlNative } from "./components/missionControlNative";
 import {
+  checkNtfyConnection,
   initializeNtfy,
   setNtfyActive,
   setNtfyHandlers,
@@ -475,7 +476,10 @@ function installMonitorWatch() {
   monitorWatchInstalled = true;
   appManager.subscribe(reconcileService);
   subscribeMonitorMode(reconcileService);
-  AppState.addEventListener("change", reconcileService);
+  AppState.addEventListener("change", (next) => {
+    reconcileService();
+    if (next === "active") checkNtfyConnection();
+  });
 }
 function enqueue(work: () => Promise<void>) {
   notificationTail = notificationTail.catch(() => {}).then(work);
