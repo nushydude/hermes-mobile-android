@@ -6,7 +6,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import expo.modules.kotlin.functions.Coroutine
@@ -184,7 +183,7 @@ class HermesPlaceVisitsModule : Module() {
       }
       check(PlaceVisitCapture.foreground(context)) { "foreground_permission_required" }
       val cancellation = CancellationTokenSource()
-      val location = try { withTimeout(20_000) { LocationServices.getFusedLocationProviderClient(context).getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY,cancellation.token).awaitVisitTask() } } finally { cancellation.cancel() }
+      val location = try { withTimeout(20_000) { PlayServices.location(context).getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY,cancellation.token).awaitVisitTask() } } finally { cancellation.cancel() }
       check(location != null && location.hasAccuracy() && location.accuracy <= 100f) { "location_fix_unavailable" }
       val store = PlaceVisitStore(context)
       var generation = synchronized(PlaceVisitLock.lock) {

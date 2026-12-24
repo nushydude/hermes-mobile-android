@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Build
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
-import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -53,9 +52,9 @@ internal object AutomaticReadingCapture {
       .setMinUpdateIntervalMillis(120_000).setMaxUpdateDelayMillis(600_000).setMaxUpdateAgeMillis(0).build()
     val intent = pending(context, generation)
     try {
-      withTimeout(5_000) { LocationServices.getFusedLocationProviderClient(context).requestLocationUpdates(request, intent).awaitVisitTask() }
+      withTimeout(5_000) { PlayServices.location(context).requestLocationUpdates(request, intent).awaitVisitTask() }
     } catch (error: Exception) {
-      runCatching { LocationServices.getFusedLocationProviderClient(context).removeLocationUpdates(intent) }
+      runCatching { PlayServices.location(context).removeLocationUpdates(intent) }
       if (store.captureFailed(generation)) {
         runCatching { AutomaticReadingSync.cancel(context, generation) }
         runCatching { AutomaticReadingSync.schedule(context) }
@@ -63,7 +62,7 @@ internal object AutomaticReadingCapture {
       throw error
     }
     if (store.generation() != generation) {
-      LocationServices.getFusedLocationProviderClient(context).removeLocationUpdates(intent)
+      PlayServices.location(context).removeLocationUpdates(intent)
     } else {
       store.captureResult(generation, true)
       confirmedGeneration = generation
@@ -71,7 +70,7 @@ internal object AutomaticReadingCapture {
   }
   suspend fun stop(context: Context, generation: Long) = registration.withLock {
     if (confirmedGeneration == generation) confirmedGeneration = null
-    try { withTimeout(3_000) { LocationServices.getFusedLocationProviderClient(context).removeLocationUpdates(pending(context, generation)).awaitVisitTask() } }
+    try { withTimeout(3_000) { PlayServices.location(context).removeLocationUpdates(pending(context, generation)).awaitVisitTask() } }
     catch (_: Exception) { /* Generation fencing rejects callbacks from a late platform registration. */ }
   }
   suspend fun reconcile(context: Context) {

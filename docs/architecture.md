@@ -129,6 +129,12 @@ backup, and a bounded native sync queue. Android supplies dwell and exit callbac
 keeps geofence centres locally and syncs place names, approximate intervals, and known gaps
 directly to the paired Home Dashboard. Its Keystore-backed credential is separate from Hermes
 pairing. The dashboard retains 90 days and exposes an owner-only Weekly Review query.
+When Android stops only the app, its geofences keep working, so the next start keeps an open visit
+open. Its end counts once Android has seen the phone at the place again, about five minutes later.
+An exit before that ends the visit as unknown, because it can also mean the real exit was missed.
+After a phone restart, an app update, lost permission or a registration error the visit ends as
+unknown, with a gap. A force stop does the same on Android 15 and later. Older versions do not show
+the app that it was force stopped, so there the open visit continues.
 See [ADR 0013](adr/0013-private-place-visits.md) and the [wire contract](plans/place-visits-v1-contract.md).
 
 Automatic Stops has separate opt-in, capture registration and upload status. With precise and

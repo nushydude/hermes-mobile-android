@@ -3,6 +3,7 @@ package net.taild39a23.hermesmobile.placevisits
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.location.Location
+import android.provider.Settings
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -142,12 +143,33 @@ internal class PlaceVisitStore(private val context: Context) {
       if (get("gapStart").isEmpty()) { resetGap("capture"); put("gapStart",now); gap(now,now,"capture") }
     }
   }
-  fun prepareRegistration(expected: Long): Long? = transaction {
+  // Android drops all fences when the phone restarts or the app is updated.
+  private fun installation(): String {
+    val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    val updated = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+    return if (boot < 0) "" else "$boot:$updated"
+  }
+  data class Registration(val generation: Long, val restored: Boolean)
+  /**
+   * The generation to register the fences under. After Android stopped only the app, its fences still
+   * work ([stillHeld]), so they keep their generation and an open visit continues. It is unconfirmed
+   * until the phone is seen at the place again. Otherwise an exit may have been missed: the visit ends
+   * as unknown, with a gap.
+   */
+  fun prepareRegistration(expected: Long, stillHeld: Boolean): Registration? = transaction {
     reconcileCredentialLocked()
     if (generation() != expected || get("recording") != "true") return@transaction null
-    if (get("recording") == "true" && get("registered") == "true" && get("gapStart").isEmpty()) { replacementGap(System.currentTimeMillis()); nextGeneration() }
-    generation()
+    val restored = get("registered") == "true" && get("gapStart").isEmpty()
+    if (!restored) return@transaction Registration(generation(), false)
+    val now = System.currentTimeMillis()
+    if (stillHeld && get("installation").isNotEmpty() && get("installation") == installation()) {
+      put("unconfirmed", openVisits().joinToString(" "))
+      return@transaction Registration(generation(), true)
+    }
+    replacementGap(now)
+    Registration(nextGeneration(), false)
   }
+  private fun openVisits() = db.rawQuery("SELECT id FROM visits WHERE state='open'", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
   fun rememberFence(expected: Long): List<Long>? = transaction {
     reconcileCredentialLocked()
     if (generation() != expected || get("recording") != "true") return@transaction null
@@ -191,7 +213,7 @@ internal class PlaceVisitStore(private val context: Context) {
   fun resumed(expectedGeneration: Long) = transaction {
     reconcileCredentialLocked()
     val start = get("gapStart").toLongOrNull()
-    if (generation() == expectedGeneration && get("recording") == "true") { put("registered", "true"); if (start != null) { val now = System.currentTimeMillis(); gap(now,start,"capture"); put("gapStart", ""); resetGap("capture"); bound(now) } }
+    if (generation() == expectedGeneration && get("recording") == "true") { put("registered", "true"); put("installation", installation()); if (start != null) { val now = System.currentTimeMillis(); gap(now,start,"capture"); put("gapStart", ""); resetGap("capture"); bound(now) } }
   }
   fun removePlace(placeId: String) = transaction {
     reconcileCredentialLocked()
@@ -206,9 +228,16 @@ internal class PlaceVisitStore(private val context: Context) {
     if (!db.rawQuery("SELECT 1 FROM places WHERE id=? AND active=1", arrayOf(placeId)).use { it.moveToFirst() }) return@transaction
     val open = db.rawQuery("SELECT id,start,revision FROM visits WHERE place_id=? AND state='open'", arrayOf(placeId)).use { if (it.moveToFirst()) Triple(it.getString(0),it.getLong(1),it.getInt(2)) else null }
     val t = PlaceVisitPolicy.bucket(now)
+    val unconfirmed = get("unconfirmed").split(" ")
     if (dwell && open == null) {
       val visit = id(); db.execSQL("INSERT INTO visits (id,place_id,start,revision,state) VALUES (?,?,?,1,'open')", arrayOf<Any>(visit,placeId,t))
       enqueue(JSONObject().put("type","visit").put("id",visit).put("revision",1).put("placeId",placeId).put("start",t).put("end",JSONObject.NULL).put("state","open"),now)
+    } else if (dwell && open != null) {
+      put("unconfirmed", (unconfirmed - open.first).joinToString(" "))
+    } else if (!dwell && open != null && open.first in unconfirmed) {
+      // Android also reports an exit when the phone was already outside as the fences were restored.
+      // The real exit was missed then, and nothing tells the two apart.
+      closeOpen(now, placeId)
     } else if (!dwell && open != null) {
       val revision = open.third + 1; db.execSQL("DELETE FROM visits WHERE id=?",arrayOf(open.first))
       enqueue(JSONObject().put("type","visit").put("id",open.first).put("revision",revision).put("placeId",placeId).put("start",open.second).put("end",maxOf(t,open.second)).put("state","complete"),now)
