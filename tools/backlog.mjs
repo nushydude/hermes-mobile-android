@@ -460,27 +460,17 @@ export function updateBacklogStatus(
   }
   if (!found) throw new Error(`Backlog item "${id}" not found.`);
 
-  // Existing notes hold the item's evidence link, so a new note is always added to them.
-  const cleanNote = normalizeText(note);
-  const datedNote = cleanNote && `${today}: ${cleanNote}`;
-  if (CLOSED_STATUSES.includes(nextStatus)) {
-    const nextNotes = datedNote
-      ? joinNotes(datedNote, found.notes)
-      : found.notes
-        ? `${today}: ${found.notes}`
-        : today;
-    const updatedItem = { ...found, status: nextStatus, notes: nextNotes };
-    completedRows.unshift(updatedItem);
-    writeAtomic(filePath, serializeWithTables(parsed, activeRows, completedRows));
-    return updatedItem;
-  }
-
+  // Existing notes hold the item's evidence link and history, so a dated entry always
+  // goes after them. Closing an item records the date even without a note.
+  const closed = CLOSED_STATUSES.includes(nextStatus);
+  const entry = normalizeText(note) || (closed ? nextStatus : "");
   const updatedItem = {
     ...found,
     status: nextStatus,
-    notes: joinNotes(found.notes, datedNote),
+    notes: joinNotes(found.notes, entry && `${today}: ${entry}`),
   };
-  activeRows = sortActiveRows([...activeRows, updatedItem]);
+  if (closed) completedRows.unshift(updatedItem);
+  else activeRows = sortActiveRows([...activeRows, updatedItem]);
   writeAtomic(filePath, serializeWithTables(parsed, activeRows, completedRows));
   return updatedItem;
 }
@@ -584,7 +574,7 @@ export function runCli(argv = process.argv.slice(2)) {
   if (cmd === "status") {
     const [, id, nextStatus] = positional;
     if (!id || !nextStatus) {
-      throw new Error("Usage: backlog.mjs status <BL-NNN> <new-status> [--note <text>]");
+      throw new Error("Usage: backlog.mjs status <BL-NNN> <new-status> [--note <text to add>]");
     }
     const updated = updateBacklogStatus(filePath, id, nextStatus, { note: flags.note || "" });
     console.log(`Updated ${updated.id} -> ${updated.status}: ${formatTableRow(updated)}`);

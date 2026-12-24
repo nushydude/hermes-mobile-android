@@ -216,7 +216,7 @@ test("status moves items between Active and Completed cleanly, always keeps prio
   });
   assert.equal(closed.id, "BL-001");
   assert.equal(closed.status, "done");
-  assert.equal(closed.notes, "2026-12-16: Fixed in abc123; note-1");
+  assert.equal(closed.notes, "note-1; 2026-12-16: Fixed in abc123");
   assert.deepEqual(
     listBacklogItems(file).map((i) => i.id),
     ["BL-002"],
@@ -229,14 +229,14 @@ test("status moves items between Active and Completed cleanly, always keeps prio
   const closedWithoutNote = updateBacklogStatus(file, "BL-002", "wontfix", {
     today: "2026-12-17",
   });
-  assert.equal(closedWithoutNote.notes, "2026-12-17: note-2");
+  assert.equal(closedWithoutNote.notes, "note-2; 2026-12-17: wontfix");
 
   const reopened = updateBacklogStatus(file, "BL-001", "in-progress", {
     note: "Reopened",
     today: "2026-12-18",
   });
   assert.equal(reopened.status, "in-progress");
-  assert.equal(reopened.notes, "2026-12-16: Fixed in abc123; note-1; 2026-12-18: Reopened");
+  assert.equal(reopened.notes, "note-1; 2026-12-16: Fixed in abc123; 2026-12-18: Reopened");
   assert.deepEqual(
     listBacklogItems(file).map((i) => i.id),
     ["BL-001"],
@@ -275,7 +275,7 @@ test("status notes never erase an item's reference", () => {
   const [item] = listBacklogItems(file, { status: "all", search: "Has a reference" });
   assert.match(
     item.notes,
-    /^\d{4}-\d\d-\d\d: Shipped; .* `app\/a\.ts`; \d{4}-\d\d-\d\d: Waiting for a phone check\.$/,
+    / `app\/a\.ts`; \d{4}-\d\d-\d\d: Waiting for a phone check; \d{4}-\d\d-\d\d: Shipped$/,
   );
   assert.ok(item.notes.includes(ref));
 

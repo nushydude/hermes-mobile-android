@@ -29,7 +29,7 @@ node tools/backlog.mjs status BL-001 done --note "Shipped in commit ..."
 npm run backlog:check
 ```
 
-`--note` adds a dated note and keeps the existing reference.
+`--note` adds a dated note after the existing reference and earlier notes.
 
 ## Agent Execution Contract
 
@@ -91,7 +91,7 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-035 | P2 | ux | app-ui | M | open | Add Undo for archive and discard, and a list of archived chats | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-716). Confirm gateway support for listing. `app/src/screens/HomeScreen.tsx` |
 | BL-036 | P2 | ux | app-ui | S | open | Make Android Back close the innermost open item first | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-717). `ChatScreen.tsx`, `OpsScreen.tsx`, `SettingsScreen.tsx` |
 | BL-037 | P2 | ux | app-ui | M | open | Limit the height of the area around the composer so messages stay visible | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-718). `app/src/screens/ChatScreen.tsx` |
-| BL-038 | P2 | ux | voice | S | open | Keep the screen on during a hands-free conversation | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-720). `app/src/components/VoiceSheet.tsx` |
+| BL-038 | P2 | ux | voice | S | open | Keep the screen on during a hands-free conversation | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-720). Needs an owner phone check. `app/src/components/VoiceSheet.tsx` |
 | BL-039 | P2 | ux | app-ui | M | open | Fix TalkBack labels, touch targets and contrast on the listed controls | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-721). Needs an owner TalkBack pass. `app/src/screens/HomeScreen.tsx` |
 | BL-040 | P2 | bug | app-ui | M | open | List every file and correct totals for diffs over 2,000 lines | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-723). `app/src/components/diffParser.ts`, `DiffView.tsx` |
 | BL-041 | P2 | cleanup | web-fixture | M | open | Add browser tests for approvals, secure prompts and queue actions | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-727). `tools/web/`, `app/App.web.tsx` |
@@ -145,4 +145,4 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
-| BL-007 | P1 | bug | tools | S | done | Make `backlog.mjs status --note` append to Ref / Notes instead of replacing it, and add a `security` category | 2026-12-24: status --note keeps the reference, and security is a category. Covered in tools/backlog.test.mjs; `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-746). Do first, it protects the references below. `tools/backlog.mjs` |
+| BL-007 | P1 | bug | tools | S | done | Make `backlog.mjs status --note` append to Ref / Notes instead of replacing it, and add a `security` category | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-746). `tools/backlog.mjs`; 2026-12-24: status --note keeps the reference, and security is a category. Covered in tools/backlog.test.mjs |
