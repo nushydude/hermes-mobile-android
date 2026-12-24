@@ -211,7 +211,9 @@ an update failure. The owner requested to perform device behaviour testing perso
 - Review-first long wait, matching reply playback, controls, headset routing and background/navigation cleanup.
 - With **Read typed replies aloud** enabled, check the compact controls, composer focus and TalkBack
   focus after stopping reply audio. Check that a stopped turn produces no auto-play.
-- Local notifications while backgrounded/locked, safe actions, deep links and channel/watch settings.
+- Local notifications while backgrounded/locked, deep links and channel/watch settings. On an approval alert,
+  **Review** opens the chat at the request and **Deny** denies it. Check both with the app open on another
+  chat, in the background and closed. Android may ask for an unlock before either action.
 - PC/ntfy with Hermes Mobile closed, request resolution/clear, path overlap and Windows logon startup.
 - Network loss/reconnect, offline outbox, replay gaps and uncertain-delivery recovery.
 - Gateway restart recovery only in an owner-approved restart window; never restart just to complete this checklist.

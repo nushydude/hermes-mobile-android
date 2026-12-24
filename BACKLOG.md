@@ -59,7 +59,7 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 |---|---|---|---|---|---|---|---|
 | BL-008 | P1 | bug | protocol | M | open | Keep the gateway connected when it refuses to open one chat, without leaving that chat's subscription open | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-701). Changes a recorded decision in `PROTOCOL_CONTRACT.md`. `packages/hermes-protocol/src/client.ts`, `app/src/state/index.ts` |
 | BL-009 | P1 | security | app-ui | M | open | Show the chat, command and variable in password and secret prompts, queue overlapping requests, and add **Decline** | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-702). `app/App.tsx`, `app/src/state/index.ts` |
-| BL-010 | P1 | security | notifications | S | in-progress | Replace **Allow once** on approval notifications with **Review** | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-703). Amends ADR 0005 and `NOTIFICATIONS.md`. `app/src/notifications.ts` |
+| BL-010 | P1 | security | notifications | S | blocked | Replace **Allow once** on approval notifications with **Review** | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-703). Amends ADR 0005 and `NOTIFICATIONS.md`. `app/src/notifications.ts`; 2026-12-24: Implemented and unit tested. Waiting for the owner phone check in docs/verification.md: Review and Deny, locked and unlocked, app in the background and closed |
 | BL-011 | P1 | bug | app-state | M | open | Keep the draft of a new chat when creation fails, the user leaves, or Android stops the app | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-704). `app/src/state/index.ts` |
 | BL-012 | P1 | bug | notifications | M | open | Detect a dead ntfy connection from missed keepalives and reconnect from the saved cursor | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-705). `app/src/ntfyClient.ts` |
 | BL-001 | P2 | feature | app-ui | M | open | Build **Review with context** approvals tying each request to agent, project, intended change, diff, and verification status | `docs/audits/2026-12-14-hermes-mobile-audit.md` (Roadmap #2) |
@@ -138,6 +138,8 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-080 | P3 | arch | release | M | open | Set up a production signing key and process | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-19). After AUD-728. Needs an owner decision. ADR 0010 |
 | BL-081 | P3 | arch | docs | S | open | Decide whether to support multiple gateways and record it | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-13). ADR |
 | BL-082 | P3 | ux | app-ui | S | open | Declare the dark theme in `app.json` and decide whether to add a light one | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-10). ADR 0007 |
+| BL-083 | P3 | ux | notifications | S | open | Open the chat when the "Could not respond to approval" notice is tapped | Found reviewing BL-010. The notice carries no `data`, so a tap opens the app but not the chat, and the original alert is already gone. `app/src/notifications.ts` |
+| BL-084 | P3 | bug | notifications | S | open | Do not route to a chat on the next app start after Deny was pressed on its alert | Found reviewing BL-010 by reading Notifee, not on a phone. Notifee keeps every action press as the initial notification, so opening the app later can jump to that chat. `app/src/notifications.ts` |
 
 ## Completed
 

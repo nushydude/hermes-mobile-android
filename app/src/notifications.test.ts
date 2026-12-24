@@ -49,6 +49,7 @@ const m = vi.hoisted(() => ({
   openSession: vi.fn(async (_sessionId: string, _opts?: any) => {
     if (m.openFail) throw Error("open");
   }),
+  deny: vi.fn(async (_data: any) => {}),
 }));
 vi.mock("@notifee/react-native", () => ({
   default: {
@@ -124,6 +125,7 @@ vi.mock("./state", () => ({
     },
     initialize: async () => {},
     openSession: m.openSession,
+    denyNotificationApproval: m.deny,
   },
 }));
 vi.mock("./preferences", () => ({
@@ -173,6 +175,8 @@ beforeEach(() => {
   m.state.connection = "ready";
   m.ntfyActiveCalls = [];
   m.openSession.mockClear();
+  m.deny.mockReset();
+  m.deny.mockResolvedValue(undefined);
 });
 describe("native notification adapter", () => {
   it("persists a child terminal identity across replays and ignores unconfirmed outcomes", async () => {
@@ -288,12 +292,62 @@ describe("native notification adapter", () => {
       prompts: [event.payload],
     });
     expect(m.display).toHaveBeenCalledTimes(1);
-    expect(m.display.mock.calls[0][0].android.actions.map((a: any) => a.pressAction.id)).toEqual([
-      "once",
-      "deny",
-    ]);
     await reconcileSnapshot("https://example.test", "s", { prompts: [] });
     expect(m.cancel).toHaveBeenCalledTimes(1);
+  });
+  it("offers Review and Deny on approvals, never a way to approve", async () => {
+    const actionsFor = async (seq: number, over: object) => {
+      await notifyEvent(m.origin, { ...event, seq, session_id: `s${seq}`, ...over });
+      return m.display.mock.calls.at(-1)![0].android.actions;
+    };
+    const review = { title: "Review", pressAction: { id: "review", launchActivity: "default" } };
+    const deny = { title: "Deny", pressAction: { id: "deny" } };
+    expect(await actionsFor(1, {})).toEqual([review, deny]);
+    expect(
+      await actionsFor(2, { payload: { prompt_id: "p", choices: ["once", "always"] } }),
+    ).toEqual([review]);
+    expect(await actionsFor(3, { execution_generation: undefined })).toEqual([review]);
+    expect(
+      await actionsFor(4, {
+        type: "clarify.request",
+        payload: { prompt_id: "p", question: "Which?", choices: ["once", "deny"] },
+      }),
+    ).toEqual([]);
+  });
+  it("opens the chat from Review without answering, even when opening fails", async () => {
+    registerNotifications();
+    await notifyEvent(m.origin, event);
+    const notification = m.display.mock.calls[0][0];
+    const press = { type: 2, detail: { notification, pressAction: { id: "review" } } };
+    m.openFail = true;
+    await m.bg(press);
+    expect(m.cancel).not.toHaveBeenCalled();
+    m.openFail = false;
+    await m.bg(press);
+    expect(m.openSession).toHaveBeenLastCalledWith("s", expect.anything());
+    expect(m.cancel).toHaveBeenCalledExactlyOnceWith(notification.id);
+    expect(m.deny).not.toHaveBeenCalled();
+  });
+  it("denies from an alert, and refuses to approve from one posted by an older version", async () => {
+    registerNotifications();
+    await notifyEvent(m.origin, event);
+    const notification = m.display.mock.calls[0][0];
+    const press = (id: string) => m.bg({ type: 2, detail: { notification, pressAction: { id } } });
+    await press("deny");
+    expect(m.deny).toHaveBeenCalledExactlyOnceWith(notification.data);
+    expect(m.cancel).toHaveBeenCalledExactlyOnceWith(notification.id);
+    m.display.mockClear();
+    await press("once");
+    expect(m.deny).toHaveBeenCalledTimes(1);
+    expect(m.cancel).toHaveBeenCalledTimes(1);
+    expect(m.display.mock.calls[0][0]).toMatchObject({
+      title: "Could not respond to approval",
+      body: "Open Hermes Mobile to check the request.",
+    });
+    m.display.mockClear();
+    await press("always");
+    expect(m.deny).toHaveBeenCalledTimes(1);
+    expect(m.display).not.toHaveBeenCalled();
   });
   it("previews the final reply, replaces only that session alert, and keeps routing", async () => {
     m.state.sessions = [{ id: "s", title: "PC upgrade" }];

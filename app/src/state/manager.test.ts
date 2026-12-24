@@ -2681,7 +2681,7 @@ it("flushes pending starts and approvals before deciding which old sessions may 
 });
 
 describe("notification approval actions", () => {
-  it("resumes and checks endpoint, generation, prompt and offered choice before response", async () => {
+  it("resumes and checks endpoint, generation, prompt and offered choice before denying", async () => {
     mocks.secure.set("hermes.baseUrl", "https://example.test");
     mocks.secure.set("hermes.token", "secret");
     const manager = new AppManager();
@@ -2689,14 +2689,12 @@ describe("notification approval actions", () => {
     await flush();
     const data = { origin: "https://example.test", session: "s", prompt: "p", generation: "1" };
     await expect(
-      manager.respondNotificationApproval({ ...data, origin: "https://other.test" }, "once"),
+      manager.denyNotificationApproval({ ...data, origin: "https://other.test" }),
     ).rejects.toThrow();
-    await expect(
-      manager.respondNotificationApproval({ ...data, generation: "2" }, "once"),
-    ).rejects.toThrow();
-    await expect(manager.respondNotificationApproval(data, "always")).rejects.toThrow();
+    await expect(manager.denyNotificationApproval({ ...data, generation: "2" })).rejects.toThrow();
+    await expect(manager.denyNotificationApproval({ ...data, prompt: "other" })).rejects.toThrow();
     expect(mocks.wire).toHaveLength(0);
-    await manager.respondNotificationApproval(data, "deny");
+    await manager.denyNotificationApproval(data);
     expect(mocks.wire).toEqual([
       {
         method: "approval.respond",

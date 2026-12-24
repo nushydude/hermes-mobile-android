@@ -11,8 +11,8 @@ import * as SQLite from "expo-sqlite";
 import { appManager } from "./state";
 import {
   eventKey,
+  offersDeny,
   routeFromUrl,
-  safeChoices,
   sessionUrl,
   taskTerminalKey,
 } from "./notificationCore";
@@ -764,11 +764,19 @@ async function handleEvent(event: Event) {
     await routeNotification(data);
     return;
   }
-  const choice = event.detail.pressAction?.id;
-  if (event.type !== EventType.ACTION_PRESS || !data || (choice !== "once" && choice !== "deny"))
+  const action = event.detail.pressAction?.id;
+  if (event.type !== EventType.ACTION_PRESS || !data) return;
+  if (action === "review") {
+    await routeNotification(data);
+    if (event.detail.notification?.id)
+      await notifee.cancelNotification(event.detail.notification.id);
     return;
+  }
+  // "once" can only come from an alert posted by an older version. It must not approve.
+  if (action !== "deny" && action !== "once") return;
   try {
-    await appManager.respondNotificationApproval(data, choice);
+    if (action !== "deny") throw new Error("Approvals need review in the app");
+    await appManager.denyNotificationApproval(data);
     if (event.detail.notification?.id)
       await notifee.cancelNotification(event.detail.notification.id);
   } catch {
@@ -847,13 +855,16 @@ async function notifyEventNow(origin: string, event: any) {
   }
   const prompt = typeof p.prompt_id === "string" ? p.prompt_id : "";
   const approval = event.type === "approval.request";
-  const actions =
-    approval && prompt && Number.isSafeInteger(event.execution_generation)
-      ? safeChoices(p.choices).map((choice) => ({
-          title: choice === "once" ? "Allow once" : "Deny",
-          pressAction: { id: choice },
-        }))
-      : [];
+  const actions: { title: string; pressAction: { id: string; launchActivity?: string } }[] = [];
+  if (approval) {
+    // Without launchActivity, Android would not open the app from an action button.
+    actions.push({
+      title: "Review",
+      pressAction: { id: "review", launchActivity: "default" },
+    });
+    if (prompt && Number.isSafeInteger(event.execution_generation) && offersDeny(p.choices))
+      actions.push({ title: "Deny", pressAction: { id: "deny" } });
+  }
   const state = appManager.getState();
   const info = state.chats[session]?.snapshot?.info;
   const title =

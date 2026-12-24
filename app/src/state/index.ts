@@ -27,7 +27,7 @@ import { ImageReads } from "./imageReads";
 import { notifyEvent, reconcileSnapshot } from "../notifications";
 import { limitedText } from "./voiceHttp";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
-import { validAction } from "../notificationCore";
+import { canDenyFromAlert } from "../notificationCore";
 import { buildVersion } from "../buildVersion";
 import { vpnStatus } from "./vpnStatus";
 
@@ -2748,7 +2748,7 @@ export class AppManager {
     this.assertEndpointEpoch(epoch);
     return result;
   };
-  respondNotificationApproval = async (data: Record<string, unknown>, choice: string) => {
+  denyNotificationApproval = async (data: Record<string, unknown>) => {
     const deadline = Date.now() + 15000;
     const timeout = <T>(work: Promise<T>): Promise<T> =>
       new Promise((resolve, reject) => {
@@ -2785,7 +2785,7 @@ export class AppManager {
     if (
       this.client !== client ||
       Date.now() >= deadline ||
-      !validAction(data, origin, snapshot, choice)
+      !canDenyFromAlert(data, origin, snapshot)
     )
       throw new Error("Approval is no longer available");
     await timeout(
@@ -2793,7 +2793,7 @@ export class AppManager {
         session_id: data.session,
         execution_generation: snapshot.execution_generation,
         prompt_id: data.prompt,
-        choice,
+        choice: "deny",
       }),
     );
     this.assertEndpointEpoch(epoch);

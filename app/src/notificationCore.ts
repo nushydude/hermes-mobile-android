@@ -76,19 +76,25 @@ export function taskTerminalKey(origin: string, event: any): string | null {
     return null;
   return JSON.stringify(["task", origin, event.session_id, id]);
 }
-export function safeChoices(choices: unknown): ("once" | "deny")[] {
-  if (!Array.isArray(choices)) return [];
-  const values = choices.map((c) =>
-    typeof c === "string" ? c : c && typeof c === "object" ? (c.value ?? c.id ?? c.label) : null,
+export function offersDeny(choices: unknown): boolean {
+  return (
+    Array.isArray(choices) &&
+    choices.some(
+      (c) =>
+        (typeof c === "string"
+          ? c
+          : c && typeof c === "object"
+            ? (c.value ?? c.id ?? c.label)
+            : null) === "deny",
+    )
   );
-  return (["once", "deny"] as const).filter((c) => values.includes(c));
 }
-export function validAction(data: any, origin: string, snapshot: any, choice: string) {
+/** Alerts hide the command, so they can only deny. Approving needs the open chat (ADR 0005). */
+export function canDenyFromAlert(data: any, origin: string, snapshot: any) {
   if (
     !data ||
     !origin ||
     data.origin !== origin ||
-    !["once", "deny"].includes(choice) ||
     data.session !== snapshot?.session_id ||
     String(snapshot.execution_generation) !== data.generation
   )
@@ -100,7 +106,7 @@ export function validAction(data: any, origin: string, snapshot: any, choice: st
         p &&
         p.prompt_id === data.prompt &&
         (p.execution_generation == null || String(p.execution_generation) === data.generation) &&
-        safeChoices(p.choices).includes(choice as "once" | "deny") &&
+        offersDeny(p.choices) &&
         !p.question &&
         !String(p.kind ?? p.type ?? "").includes("clarify"),
     )

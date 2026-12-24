@@ -1,7 +1,7 @@
 # ADR 0005: Local alerts plus best-effort PC notifications
 
 - **Status:** Accepted
-- **Decision date:** 16 November 2026; refined 17 November 2026 and 10 December 2026
+- **Decision date:** 16 November 2026; refined 17 November, 10 December and 24 December 2026
 - **Recorded:** 17 November 2026
 - **Decision makers:** Owner and implementer
 
@@ -16,8 +16,9 @@ background process, and the PC can produce work from Desktop without the phone v
 Use Notifee local notifications for subscribed sessions and an optional foreground connection
 monitor. Suppress alerts for the currently visible chat. Show session-titled completion previews and
 distinct failure, approval and clarification states; do not put reasoning, approval commands or raw
-errors into those previews. Approval actions are limited to offered Allow once/Deny choices and are
-revalidated against the current gateway origin, prompt and generation.
+errors into those previews. Approval alerts can open the chat or deny, but not approve (refined
+24 December 2026, below). A denial is revalidated against the current gateway origin, prompt and
+generation.
 
 Provide a separate tailnet-only ntfy service and Hermes user hook for generic alerts and session
 links when the app is closed. The two paths are independent. The PC hook uses a bounded best-effort
@@ -51,6 +52,18 @@ replays are deduplicated against seen IDs, open foreground sessions, and recentl
 gateway alerts, and `message_clear` frames cancel pending alerts by `sequence_id`. Background
 delivery relies on Hermes Mobile's `Connection monitor` foreground service set to **Always**; the
 separate ntfy Android app remains optional.
+
+## Refinement (24 December 2026)
+
+Approval alerts first offered **Allow once** and **Deny**. The preview leaves out the command, so
+**Allow once** approved something the owner had not seen, and could do so from the lock screen if
+Android shows notification content there. The owner chose to replace it with **Review**, which opens
+the chat at the request. **Deny** stays because it fails safe. It can still be used without opening
+the app.
+
+The app has no code path that approves from an alert. An **Allow once** button left on an alert from
+an older version sends nothing and asks the owner to open the app. The alternative, keeping **Allow
+once** behind a setting that is off by default, was not selected.
 
 ## Evidence
 

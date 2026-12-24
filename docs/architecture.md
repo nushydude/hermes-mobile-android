@@ -137,7 +137,8 @@ wire contract and staged Dashboard work.
 ## Notification delivery
 
 The local tier needs a live process/socket and subscribed sessions. Visible-chat alerts are
-suppressed. Notification actions revalidate origin, request, generation and offered safe choices.
+suppressed. An approval alert can open the chat or deny the request, never approve it. A denial
+first revalidates the origin, request, generation and offered choices.
 The optional remoteMessaging service helps connectivity but is not a delivery guarantee.
 
 The PC/ntfy tier is independent and best-effort. It uses generic messages/session links, not reply
