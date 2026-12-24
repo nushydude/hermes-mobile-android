@@ -11,7 +11,8 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { appManager, useAppStore, type SessionRow } from "../state";
+import { appManager, useAppStore, type AppState, type SessionRow } from "../state";
+import { useRenderCounter } from "../state/conversationDiagnostics";
 import { fleetStore, useFleetStore } from "../state/fleetStore";
 import { opsStore, useOpsStore } from "../state/opsStore";
 import { projectsStore, useProjectsStore } from "../state/projectsStore";
@@ -161,6 +162,19 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
   );
 }
 
+/** Home stays mounted under an open chat, so it leaves out what is typed there until it shows again. */
+function useHomeDrafts() {
+  const current = useAppStore((s) =>
+    s.activeSessionId === null ? { drafts: s.drafts, edits: s.queuedDrafts } : null,
+  );
+  const shown = useRef<{ drafts: AppState["drafts"]; edits: AppState["queuedDrafts"] }>(
+    current ?? { drafts: {}, edits: {} },
+  );
+  if (current) shown.current = current;
+  const { drafts, edits } = shown.current;
+  return useMemo(() => draftsWithOpenEdits(drafts, edits), [drafts, edits]);
+}
+
 function HomeContent({
   visible,
   attentionOpen,
@@ -178,12 +192,11 @@ function HomeContent({
   onSetup: () => void;
   onOps: () => void;
 }) {
+  useRenderCounter("home");
   const state = useAppStore((s) => ({
     credentialsConfigured: s.credentialsConfigured,
     sessions: s.sessions,
     pendingSessionTitles: s.pendingSessionTitles,
-    drafts: s.drafts,
-    queuedDrafts: s.queuedDrafts,
     outbox: s.outbox,
     queuedEdits: s.queuedEdits,
     connection: s.connection,
@@ -192,6 +205,7 @@ function HomeContent({
     error: s.error,
     historyTruncated: s.historyTruncated,
   }));
+  const drafts = useHomeDrafts();
   const monitorPulse = useAppStore((s) => formatMonitorPulse(s));
   const attentionKey = useAppStore((s) => chatAttentionKey(s.chats));
   const promptKey = useAppStore((s) =>
@@ -691,10 +705,6 @@ function HomeContent({
   const [renaming, setRenaming] = useState(false);
   const renameBusy = selected !== null && state.pendingSessionTitles[selected] !== undefined;
   const [renameError, setRenameError] = useState("");
-  const drafts = useMemo(
-    () => draftsWithOpenEdits(state.drafts, state.queuedDrafts),
-    [state.drafts, state.queuedDrafts],
-  );
   const projectedSessions = useMemo(
     () =>
       projectLocalWork(

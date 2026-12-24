@@ -1040,6 +1040,12 @@ test("renders only the composer while typing, and only the live text while it st
     message_input: expect.any(Number),
   });
 
+  // Home was mounted all along. It shows what was typed when it is back.
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await expect(page.getByRole("button", { name: /Open Design review/ })).toContainText("hello");
+  expect((await renders()).home).toBeGreaterThan(typed.home);
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+
   // Find also searches the text that is still streaming.
   await page.getByRole("button", { name: "Find in chat" }).click();
   await page.getByRole("textbox", { name: "Find in loaded messages" }).fill("appendix");

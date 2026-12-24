@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Home no longer redraws while you type in a chat (BL-030):** Home stays loaded under an open chat and followed every keystroke there. It now reads your drafts when it shows again.
 - **Typing and streaming no longer redraw the whole chat (BL-028):** The message field with its buttons is now a component of its own, and the reply that streams in reads its own text. A keystroke or a new piece of a reply used to run the whole chat screen, with its header, list and sheets. A browser test counts renders to keep it that way. Frame times on a phone are not measured.
 - **Home says when location recording stops (BL-024):** When Place Visits or its uploads stop and need you, Home shows one notice per problem, with **Open Place Visits** and **Dismiss**. It goes away once the problem is solved. A slow answer from Google Play services no longer removes a recording that worked, and the background upload also repairs stopped recording while Automatic Stops is on.
 - **Opening the app no longer cuts a visit short (BL-023):** If Android had stopped the app during a visit, opening it ended that visit as unknown, and Weekly Review lost its length. The visit now stays open and gets its real end, unless you leave within about five minutes of opening the app. After a phone restart, an update, a force stop (Android 15 and later), lost permission or an error it still ends as unknown. Phone check pending.

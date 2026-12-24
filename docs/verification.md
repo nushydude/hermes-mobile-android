@@ -143,9 +143,9 @@ captures add frame times and the app's own timings. They need an owner-authorize
    - **Opening:** from Home, open five different chats in sequence, returning to Home between them.
 4. Return to **Settings → About → Diagnostics**, tap **Copy response timings**, and save the
    clipboard next to the frame file. It holds trace stages, duration samples (`persist_ms` with payload size,
-   `session_open_ms`, `connect_ready_ms`, `cache_restore_ms`) and render counts for `ChatScreen`,
-   timeline items, the live message and the composer. Turn the switch off and on to clear it
-   between scenarios.
+   `session_open_ms`, `connect_ready_ms`, `cache_restore_ms`) and render counts for Home, the chat
+   screen, timeline items, the live message and the composer. Turn the switch off and on to clear
+   it between scenarios.
 
 Summarize timings with `node tools/smoke/timing-summary-cli.mjs` (see the
 [smoke guide](../tools/smoke/README.md)). Record the build, device and scenario with each capture.

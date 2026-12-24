@@ -222,7 +222,14 @@ describe("duration samples", () => {
     expect(conversationDiagnostics.report()).toEqual({
       events: [],
       samples: [],
-      renders: { chat_screen: 0, timeline_item: 0, live_message: 0, composer: 0, message_input: 0 },
+      renders: {
+        home: 0,
+        chat_screen: 0,
+        timeline_item: 0,
+        live_message: 0,
+        composer: 0,
+        message_input: 0,
+      },
     });
     manager.dispose();
   });

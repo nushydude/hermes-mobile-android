@@ -4,7 +4,7 @@ export const stages = ['transcription','connect','create','resume','submit_recei
 const voiceStages = ['capture_end','transcription_start','transcription_end','submission_start','submission_saved','submit_sent','first_delta','reply_complete','tts_request_start','tts_ready','playback_start'];
 const traceIntervals = [['stt_tail','transcription_start','transcription_end'],['send_after_save','submission_saved','submit_sent'],['first_delta_after_submit','submission_start','first_delta'],['reply_after_submit','submission_start','reply_complete'],['tts_synthesis','tts_request_start','tts_ready'],['audio_after_reply','reply_complete','playback_start']];
 export const sampleNames = ['persist_ms','session_open_ms','connect_ready_ms','cache_restore_ms'];
-const renderNames = ['chat_screen','timeline_item','live_message','composer','message_input'];
+const renderNames = ['home','chat_screen','timeline_item','live_message','composer','message_input'];
 const arms = new Set(['baseline','candidate']);
 
 export function parseLiveArgs(args) {

@@ -40,8 +40,9 @@ const sampleNames = new Set<DiagnosticSampleName>([
 export type DiagnosticTimer = { readonly at: number; readonly generation: number };
 
 export type RenderCounterName =
-  "chat_screen" | "timeline_item" | "live_message" | "composer" | "message_input";
+  "home" | "chat_screen" | "timeline_item" | "live_message" | "composer" | "message_input";
 const renderNames: readonly RenderCounterName[] = [
+  "home",
   "chat_screen",
   "timeline_item",
   "live_message",
