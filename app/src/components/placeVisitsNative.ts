@@ -32,6 +32,9 @@ export type AutomaticReadingsStatus = {
   expiredCount: number;
 };
 
+/** Why each kind of location recording has stopped by itself. Null while it works or is off. */
+export type StoppedRecording = { visits: string | null; automatic: string | null };
+
 export type PlaceVisitsNativeModule = {
   status(): Promise<PlaceVisitsStatus>;
   pair(origin: string, code: string): Promise<void>;
@@ -47,6 +50,7 @@ export type PlaceVisitsNativeModule = {
   retryAutomaticCapture?(): Promise<void>;
   retryAutomaticUpload?(): Promise<void>;
   resumeUploads?(): Promise<void>;
+  stopped?(): Promise<StoppedRecording>;
 };
 
 export const placeVisitsNative =

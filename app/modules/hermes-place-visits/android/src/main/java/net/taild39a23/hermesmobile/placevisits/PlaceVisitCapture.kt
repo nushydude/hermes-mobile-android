@@ -63,7 +63,7 @@ internal object PlaceVisitCapture {
       store.places()
     }
     if (current.first != expected) return@withTimeout null
-    if (registeredGeneration == current.first) return@withTimeout current.first
+    if (registeredGeneration == current.first && stillHeld(context, current.first)) return@withTimeout current.first
     if (current.second.isEmpty()) return@withTimeout null
     val (generation, restored) = synchronized(PlaceVisitLock.lock) {
       if (CredentialStore.read(context) !is CredentialReadResult.Present || store.status()["recording"] != true) return@withTimeout null
@@ -112,6 +112,14 @@ internal object PlaceVisitCapture {
     } catch (_: Exception) {
       store.interrupted(generation)?.let { removeIfGeneration(context,it) }
     }
+  }
+  /**
+   * For the background worker: registers again only when the fences are known to be gone. Doing it
+   * every time would restart Android's dwell timer.
+   */
+  suspend fun repair(context: Context) {
+    val store = PlaceVisitStore(context)
+    if (store.captureInterrupted() || !stillHeld(context, store.places().first)) reconcile(context)
   }
   suspend fun removeIfGeneration(context: Context, generation: Long) = registrationLock.withLock {
     val store = PlaceVisitStore(context)
@@ -172,7 +180,7 @@ class PlaceVisitBootReceiver : BroadcastReceiver() {
             withTimeout(7_000) {
               coroutineScope {
                 launch { runCatching { PlaceVisitCapture.reconcile(context) } }
-                launch { runCatching { AutomaticReadingCapture.reconcile(context) } }
+                launch { runCatching { AutomaticReadingCapture.reconcile(context, force = true) } }
               }
             }
           }

@@ -190,7 +190,6 @@ class PlaceVisitRecoveryTest {
     assertNull(autoStore.generation())
     assertEquals(AutomaticBatchResult.Unavailable, autoStore.batchResult(autoGen))
     assertNull(autoStore.batch(autoGen))
-    assertFalse(autoStore.captureFailed(autoGen))
     autoStore.addReadings(autoGen, listOf(ReadingInput(now + 3_000, -33.82, 151.22, 15f)))
 
     val statusDuringOutage = autoStore.status()
@@ -234,7 +233,7 @@ class PlaceVisitRecoveryTest {
     assertTrue(harness.savedPlaces.isEmpty())
     assertEquals(0, harness.outboxCount)
     assertEquals(false, autoStore.status()["enabled"])
-    assertEquals("automatic_pair_again", autoStore.status()["reason"])
+    assertEquals("automatic_turned_off", autoStore.status()["reason"])
     assertEquals(0, autoStore.status()["pendingCount"])
 
     // Stale 401 revocation from credA cannot revoke replacement credB.

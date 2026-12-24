@@ -14,6 +14,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { readPlaceVisitsPairing, type PlaceVisitsPairing } from "../state/placeVisitsPairing";
 import { colors } from "../theme";
 import { Button, Card, ui } from "./UI";
+import { explanation } from "./placeVisitWarnings";
 import {
   placeVisitsNative,
   type AutomaticReadingsStatus,
@@ -32,47 +33,6 @@ function confirmAction(
   if (globalThis.confirm([title, message].filter(Boolean).join("\n\n"))) {
     buttons?.findLast((button) => button.style !== "cancel")?.onPress?.();
   }
-}
-
-const explanations: Record<string, string> = {
-  foreground_permission_required: "Allow precise location while using the app.",
-  background_permission_required:
-    "Choose Allow all the time to record visits when the app is closed.",
-  location_disabled: "Turn on Android location services to record visits.",
-  location_fix_unavailable:
-    "A sufficiently accurate location is unavailable. Try again near the place.",
-  geofence_unavailable: "Android geofencing is unavailable on this device.",
-  overlapping_places: "That place is too close to another saved place.",
-  place_limit: "You can monitor up to eight places.",
-  queue_full: "Sync pending visits before adding another place.",
-  work_exists: "Remove the saved Work place before adding a different one.",
-  invalid_place: "Enter a place name between 1 and 40 characters.",
-  activity_unavailable: "Open Hermes Mobile to change location permissions.",
-  not_paired: "Pair with Home Dashboard first.",
-  no_places: "Add a place before enabling recording.",
-  dashboard_update_required: "Update Home Dashboard to use this feature.",
-  automatic_readings_disabled: "Enable automatic location readings in Home Dashboard Settings.",
-  automatic_capture_unavailable: "Automatic location recording is unavailable on this device.",
-  automatic_connection_unavailable: "Connect to Home Dashboard over Tailscale, then try again.",
-  automatic_tls_error:
-    "The secure connection to Home Dashboard could not be verified. Check its certificate and address, then retry upload.",
-  automatic_sync_rejected: "Home Dashboard could not accept the readings. Check its Settings.",
-  automatic_pair_again: "Pair again in Home Dashboard Settings.",
-  credential_unavailable:
-    "Encrypted credential storage is temporarily unavailable on this phone. Try again in a moment.",
-  invalid_pairing: "Create a fresh pairing code in Home Dashboard Settings.",
-  pairing_failed: "Check Tailscale, then create a fresh pairing code in Home Dashboard Settings.",
-  pairing_commit_failed:
-    "Could not save the new pairing on this phone. Your local places and data were kept, but the scanned code cannot be reused — create a fresh pairing code in Home Dashboard Settings to try again.",
-  pairing_rejected: "Create a fresh pairing code in Home Dashboard Settings.",
-  pair_again: "Pair again in Home Dashboard Settings.",
-  coverage_lost: "Some older visits could not sync. Home Dashboard may have a tracking gap.",
-  sync_rejected:
-    "Home Dashboard could not accept these visits. Open its Settings to check the connection.",
-};
-
-function explanation(code: string | null | undefined) {
-  return code && Object.hasOwn(explanations, code) ? explanations[code] : null;
 }
 
 function failureMessage(error: unknown) {

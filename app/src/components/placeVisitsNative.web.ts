@@ -4,6 +4,7 @@ import type {
   AutomaticReadingsStatus,
 } from "./placeVisitsNative";
 export type {
+  StoppedRecording,
   PlaceKind,
   PlaceVisitSetting,
   PlaceVisitsNativeModule,
@@ -57,6 +58,10 @@ const unavailable = async () => {
 export const placeVisitsNative: PlaceVisitsNativeModule = {
   status: async () => ({ ...status }),
   automaticStatus: async () => ({ ...automatic }),
+  stopped: async () => ({
+    visits: status.recovery ?? status.reason,
+    automatic: automatic.reason ?? automatic.captureReason ?? null,
+  }),
   pair: unavailable,
   addCurrentPlace: unavailable,
   setRecording: async (recording) => {

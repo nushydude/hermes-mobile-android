@@ -407,6 +407,25 @@ test("explains terminal TLS upload failure and displays an explicit retry", asyn
   await expect(page.getByRole("button", { name: "Check reading status" })).toBeVisible();
 });
 
+test("tells on Home that location uploads stopped, until solved or dismissed", async ({ page }) => {
+  await page.goto("/?recovery=sync");
+  const automatic = page.getByText("Automatic stops: uploads stopped");
+  const places = page.getByText("Saved places: uploads stopped");
+  await expect(automatic).toBeVisible();
+  await expect(places).toBeVisible();
+  await page
+    .getByRole("button", { name: "Dismiss. Saved places: uploads stopped", exact: true })
+    .click();
+  await expect(places).toHaveCount(0);
+  await page.getByRole("button", { name: "Open Place Visits" }).click();
+  await page.getByRole("button", { name: "Retry readings upload" }).click();
+  await expect(page.getByRole("button", { name: "Check reading status" })).toBeVisible();
+  await page.getByRole("button", { name: "Back to chats" }).click();
+  await expect(automatic).toHaveCount(0);
+  // The other problem is still there, and stays dismissed.
+  await expect(places).toHaveCount(0);
+});
+
 test("keeps Settings touch targets at least 48 pixels at a narrow phone width", async ({
   page,
 }) => {

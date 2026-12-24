@@ -23,6 +23,7 @@ internal class TestPlayServices(private val context: Application) {
   var answer: (method: String) -> Task<Void> = { Tasks.forResult(null) }
   private val original = Triple(PlayServices.available, PlayServices.geofencing, PlayServices.location)
   private val fenceMs = PlayServices.fenceMs
+  private val answerMs = PlayServices.answerMs
 
   fun install() {
     shadowOf(context).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
@@ -36,6 +37,7 @@ internal class TestPlayServices(private val context: Application) {
     PlayServices.geofencing = original.second
     PlayServices.location = original.third
     PlayServices.fenceMs = fenceMs
+    PlayServices.answerMs = answerMs
   }
   private inline fun <reified T> client(): T =
     Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->

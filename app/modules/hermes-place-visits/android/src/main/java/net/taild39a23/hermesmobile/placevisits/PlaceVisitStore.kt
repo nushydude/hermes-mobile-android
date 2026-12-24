@@ -197,6 +197,7 @@ internal class PlaceVisitStore(private val context: Context) {
     }
     bound(now); generation()
   }
+  fun captureInterrupted(): Boolean = transaction { get("recording") == "true" && get("gapStart").isNotEmpty() }
   fun interrupted(expected: Long): Long? = transaction {
     reconcileCredentialLocked()
     if (generation() != expected || get("recording") != "true") return@transaction null

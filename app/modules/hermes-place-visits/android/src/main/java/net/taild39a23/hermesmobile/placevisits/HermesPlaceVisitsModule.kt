@@ -12,6 +12,7 @@ import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
@@ -20,11 +21,12 @@ import kotlinx.coroutines.sync.withLock
 
 class HermesPlaceVisitsModule : Module() {
   private val automaticOperation = Mutex()
+  @Volatile private var recovery: Job? = null
   private fun context(): Context = appContext.reactContext ?: throw IllegalStateException("capture_unavailable")
   override fun definition() = ModuleDefinition {
     Name("HermesPlaceVisits")
     OnActivityEntersForeground {
-      appContext.backgroundCoroutineScope.launch(Dispatchers.IO) {
+      recovery = appContext.backgroundCoroutineScope.launch(Dispatchers.IO) {
         val context = appContext.reactContext ?: return@launch
         if (CredentialStore.read(context) is CredentialReadResult.Present) {
           try { withTimeout(7_000) { PlaceVisitCapture.reconcile(context) } } catch (_: Exception) { /* Retry on the next foreground. */ }
@@ -33,6 +35,11 @@ class HermesPlaceVisitsModule : Module() {
         try { withTimeout(7_000) { AutomaticReadingCapture.reconcile(context) } } catch (_: Exception) { }
         runCatching { AutomaticReadingSync.schedule(context, now = true) }
       }
+    }
+    AsyncFunction("stopped") Coroutine { ->
+      val context = context()
+      recovery?.join() // what the app repairs by itself on opening needs no notice
+      withContext(Dispatchers.IO) { StoppedRecording.read(context) }
     }
     // The app calls this when the VPN returns.
     AsyncFunction("resumeUploads") Coroutine { ->
@@ -49,10 +56,7 @@ class HermesPlaceVisitsModule : Module() {
         is CredentialReadResult.Unavailable -> status["reason"] ?: "credential_unavailable"
         is CredentialReadResult.Present -> if (status["enabled"] == true) status["reason"] ?: PlaceVisitCapture.reason(context) else status["reason"]
       }
-      val generation = AutomaticReadingStore(context).generation()
-      val captureReason = if (status["enabled"] == true && !AutomaticReadingCapture.confirmed(generation))
-        "automatic_capture_unavailable" else status["captureReason"]
-      status + mapOf("reason" to reason, "captureReason" to captureReason)
+      status + mapOf("reason" to reason)
     }
     AsyncFunction("setAutomaticRecording") Coroutine { enabled: Boolean ->
       automaticOperation.withLock {
@@ -88,7 +92,7 @@ class HermesPlaceVisitsModule : Module() {
             AutomaticReadingSync.schedule(context)
             AutomaticReadingCapture.start(context, generation)
           } catch (_: Exception) {
-            AutomaticReadingCapture.stop(context, generation)
+            // Consent stays, and the background worker asks Android again.
             throw IllegalStateException("automatic_capture_unavailable")
           }
         }

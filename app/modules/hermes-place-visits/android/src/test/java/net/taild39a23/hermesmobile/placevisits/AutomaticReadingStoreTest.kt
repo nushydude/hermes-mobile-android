@@ -78,7 +78,7 @@ class AutomaticReadingStoreTest {
     CredentialStore.save(context, credential.origin, "pv1_" + "b".repeat(42) + "A")
     assertNull(store.batch(generation))
     assertEquals(false, store.status()["enabled"])
-    assertEquals("automatic_pair_again", store.status()["reason"])
+    assertEquals("automatic_turned_off", store.status()["reason"])
     assertEquals(0, store.status()["pendingCount"])
   }
 
@@ -105,18 +105,14 @@ class AutomaticReadingStoreTest {
     val second = store.enable(credential)
     store.captureResult(first, true)
     assertEquals("automatic_capture_unavailable", store.status()["captureReason"])
-    store.captureResult(second, true)
-    store.add(second, listOf(reading(System.currentTimeMillis() + 1)))
-    assertTrue(store.captureFailed(second))
-    val replacement = store.generation()!!
-    assertNotEquals(second, replacement)
-    store.captureResult(second, true)
-    store.add(second, listOf(reading(System.currentTimeMillis() + 2)))
-    assertEquals(1, store.status()["pendingCount"])
-    assertEquals(true, store.status()["enabled"])
+    // A late answer for the old request proves nothing about the new one. A reading for it does.
+    store.add(first, listOf(reading(System.currentTimeMillis() + 1)))
     assertEquals("automatic_capture_unavailable", store.status()["captureReason"])
-    store.captureResult(replacement, true)
+    store.add(second, listOf(reading(System.currentTimeMillis() + 2)))
     assertNull(store.status()["captureReason"])
+    store.captureResult(second, false)
+    assertEquals("automatic_capture_unavailable", store.status()["captureReason"])
+    assertEquals(1, store.status()["pendingCount"])
   }
 
   @Test fun terminalTlsPreservesQueueUntilExplicitRetryAndStillPrunes() {

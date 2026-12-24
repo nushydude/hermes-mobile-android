@@ -11,6 +11,8 @@ import com.google.android.gms.location.LocationServices
 internal object PlayServices {
   /** How long registering the geofences may take. */
   @Volatile var fenceMs = 4_000L
+  /** How long to wait for an answer about location updates. */
+  @Volatile var answerMs = 5_000L
   @Volatile var available: (Context) -> Boolean =
     { GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(it) == ConnectionResult.SUCCESS }
   @Volatile var geofencing: (Context) -> GeofencingClient = { LocationServices.getGeofencingClient(it) }

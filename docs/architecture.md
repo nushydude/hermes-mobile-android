@@ -139,11 +139,15 @@ See [ADR 0013](adr/0013-private-place-visits.md) and the [wire contract](plans/p
 
 Automatic Stops has separate opt-in, capture registration and upload status. With precise and
 background location granted, Android supplies periodic readings. The app queues timestamped
-coordinates for the paired Dashboard. A failed registration keeps consent and offers a capture
-retry. A certificate or host name failure holds uploads until an explicit retry. A connection lost
-during the TLS handshake is tried again like any other network failure. A current-enrollment 401
-requires re-pairing. See the [integration handoff](plans/automatic-stops-dashboard-handoff.md) for the mobile
-wire contract and staged Dashboard work.
+coordinates for the paired Dashboard. A failed or late registration keeps consent and whatever was
+registered before it. The upload worker asks Android again when capture is known to have stopped or
+has been silent for an hour. It also repairs lost geofences, but only while Automatic Stops is on. A
+certificate or host name failure holds uploads until an explicit retry. A connection lost during the
+TLS handshake is tried again like any other network failure. A current-enrollment 401 requires
+re-pairing. When recording or uploads stop and need the owner, Home shows one notice for each
+problem, with **Open Place Visits** and **Dismiss**. It goes away when the problem does. See the
+[integration handoff](plans/automatic-stops-dashboard-handoff.md) for the mobile wire contract and
+staged Dashboard work.
 
 ## Notification delivery
 

@@ -53,6 +53,8 @@ class AutomaticReadingWorker(context: Context, params: WorkerParameters) : Worke
     val store = AutomaticReadingStore(context)
     val generation = inputData.getLong(AutomaticReadingSync.GENERATION, -1)
     if (generation < 0) return Result.failure()
+    runCatching { runBlocking { AutomaticReadingCapture.reconcile(context) } }
+    runCatching { runBlocking { PlaceVisitCapture.repair(context) } }
     while (!isStopped) {
       synchronized(AutomaticReadingSync.transportLock) {
         if (isStopped) return Result.retry()

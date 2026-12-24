@@ -21,6 +21,7 @@ import { SettingsScreen } from "./SettingsScreen";
 import { OpsScreen } from "./OpsScreen";
 import { Button, Card, ui } from "../components/UI";
 import { MissionStrip } from "../components/MissionStrip";
+import { PlaceVisitNotices } from "../components/PlaceVisitNotices";
 import { readAgentRequest } from "../components/agentRequest";
 import { AttentionInboxSheet, type AttentionItem } from "../components/AttentionInboxSheet";
 import { BriefingSheet } from "../components/BriefingSheet";
@@ -100,7 +101,7 @@ function matchesProjectCwd(sessionCwd: unknown, projectCwd: unknown): boolean {
   );
 }
 export function HomeScreen({ onSetup }: { onSetup: () => void }) {
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<false | "chats" | "places">(false);
   const [ops, setOps] = useState(false);
   const [attentionOpen, setAttentionOpen] = useState(false);
   const homeVisible = useAppStore((s) => s.activeSessionId === null);
@@ -127,7 +128,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
       }),
     [],
   );
-  const overlayOpen = settings || ops;
+  const overlayOpen = !!settings || ops;
   return (
     <>
       <View
@@ -139,13 +140,15 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
           visible={homeVisible && !overlayOpen}
           attentionOpen={attentionOpen}
           setAttentionOpen={setAttentionOpen}
-          onSettings={() => setSettings(true)}
+          onSettings={() => setSettings("chats")}
+          onPlaceVisits={() => setSettings("places")}
           onSetup={onSetup}
           onOps={() => setOps(true)}
         />
       </View>
       {settings && homeVisible && (
         <SettingsScreen
+          initialTab={settings}
           onBack={() => setSettings(false)}
           onSetup={() => {
             setSettings(false);
@@ -163,6 +166,7 @@ function HomeContent({
   attentionOpen,
   setAttentionOpen,
   onSettings,
+  onPlaceVisits,
   onSetup,
   onOps,
 }: {
@@ -170,6 +174,7 @@ function HomeContent({
   attentionOpen: boolean;
   setAttentionOpen: (open: boolean) => void;
   onSettings: () => void;
+  onPlaceVisits: () => void;
   onSetup: () => void;
   onOps: () => void;
 }) {
@@ -1025,7 +1030,8 @@ function HomeContent({
         }
         contentContainerStyle={{ paddingBottom: 105, gap: 10 }}
         ListHeaderComponent={
-          <View style={projects.projects.length > 0 ? { gap: 10 } : undefined}>
+          <View style={{ gap: 10 }}>
+            <PlaceVisitNotices visible={visible} onOpen={onPlaceVisits} />
             <MissionStrip
               runningCount={inventory.counts.running}
               subagentCount={fleet.activeSubagents}

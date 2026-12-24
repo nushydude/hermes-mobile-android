@@ -4,11 +4,14 @@ import { colors } from "../theme";
 
 export function Button({
   label,
+  about,
   onPress,
   secondary = false,
   disabled = false,
 }: {
   label: string;
+  /** What the button belongs to, for a screen reader, when several buttons have the same label. */
+  about?: string;
   onPress: () => void;
   secondary?: boolean;
   disabled?: boolean;
@@ -16,7 +19,7 @@ export function Button({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={about ? `${label}. ${about}` : label}
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
