@@ -284,6 +284,17 @@ when that limit is reached, and offers exact-title lookup for older sessions. Lo
 therefore covers the loaded inventory, not unlimited gateway history. This refines PLAN.md's
 unqualified search requirement without changing the gateway or inventing RPC parameters.
 
+The vendored contract has since added `query`, `cursor` and `next_cursor` to `session.list`. **This
+comes from the contract types, not from a live gateway.** The app sends `cursor` and `query` only after
+the stored list has answered with a `next_cursor`. Without one it behaves as described above. What
+`query` matches besides titles is not recorded in the contract, and neither is the order of the list.
+The app assumes the last active chat first, but only to notice that a chat of the first page is gone;
+chats of later pages stay until the owner pulls down.
+
+`session.list` has no parameter or row field for archived sessions. The app can therefore undo an
+archive that it just made (also not yet run against a live gateway), but cannot list archived chats. `include_hidden` is about sessions hidden
+with `session.set_hidden`.
+
 Approval scopes, **from the contract types, not from a live gateway**: `ApprovalChoice` is `once`,
 `session`, `always` or `deny`, and a request carries `pattern_key`, `allow_session` and
 `allow_permanent`. The app therefore says that `session` and `always` cover commands of the same kind.

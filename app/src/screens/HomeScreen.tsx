@@ -65,6 +65,7 @@ import { subscribeDeepLinkAction } from "../notifications";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { connectionMessage, showHomeError } from "../components/status";
 import { ErrorBoundary } from "../components/ErrorBoundary";
+import { UndoBar, type UndoOffer } from "../components/UndoBar";
 
 let missionSnapshotEpochSeq = 0;
 function nextMissionSnapshotEpoch(): number {
@@ -195,6 +196,81 @@ const saveReviewed = (save: () => void) => {
     Alert.alert("Could not save", error instanceof Error ? error.message : String(error));
   }
 };
+/** Below the chats that are loaded: the next page, or what a search finds among all older chats. */
+function OlderChats({
+  query,
+  shown,
+  epoch,
+  status,
+  onLoad,
+}: {
+  query: string;
+  shown: readonly { id: string }[];
+  epoch: number;
+  status: "idle" | "loading" | "failed";
+  onLoad: () => void;
+}) {
+  const [found, setFound] = useState<{ query: string; rows: SessionRow[] | null } | null>(null);
+  useEffect(() => {
+    if (query.length < 2) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void appManager
+        .searchSessions(query)
+        .catch(() => null)
+        .then((rows) => {
+          if (current) setFound({ query, rows });
+        });
+    }, 400);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [query, epoch]);
+  if (query.length < 2)
+    return status === "loading" ? (
+      <Text accessibilityLiveRegion="polite" style={[ui.muted, { textAlign: "center" }]}>
+        Loading older chats…
+      </Text>
+    ) : (
+      // Scrolling loads them too, but not after a filter, or when the end was reached while offline.
+      <Button
+        label={status === "failed" ? "Could not load older chats. Try again" : "Load older chats"}
+        secondary
+        onPress={onLoad}
+      />
+    );
+  const known = new Set(shown.map((row) => row.id));
+  const rows = found?.query === query ? found.rows?.filter((row) => !known.has(row.id)) : undefined;
+  return (
+    <View style={{ gap: 4 }}>
+      <Text accessibilityLiveRegion="polite" style={ui.muted}>
+        {found?.query !== query
+          ? "Searching older chats…"
+          : !rows
+            ? "Could not search older chats."
+            : rows.length
+              ? "Also found in Hermes"
+              : "No older chats match."}
+      </Text>
+      {rows?.map((row) => (
+        <Pressable
+          key={row.id}
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${row.title || "Untitled session"}`}
+          onPress={() => void appManager.openKnownSession(row.id, epoch).catch(() => {})}
+          style={{ minHeight: 48, justifyContent: "center" }}
+        >
+          <Text numberOfLines={2} style={{ color: colors.accent, fontSize: 16 }}>
+            {row.title || "Untitled session"}
+            {row.pinned ? " · Pinned" : ""}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
 function HomeContent({
   visible,
   attentionOpen,
@@ -225,6 +301,7 @@ function HomeContent({
     vpnActive: s.vpnActive,
     error: s.error,
     historyTruncated: s.historyTruncated,
+    sessionCursor: s.sessionCursor,
   }));
   const drafts = useHomeDrafts();
   const monitorPulse = useAppStore((s) => formatMonitorPulse(s));
@@ -265,6 +342,9 @@ function HomeContent({
   const lookupGeneration = useRef(0);
   const foundEpoch = useRef<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  /** The gateway can send older chats and search them. */
+  const paged = !!state.sessionCursor;
+  const [older, setOlder] = useState<"idle" | "loading" | "failed">("idle");
   const [creating, setCreating] = useState(false);
   const [createPanel, setCreatePanel] = useState<"main" | "workspace" | "model">("main");
   const [workspace, setWorkspace] = useState("");
@@ -297,6 +377,8 @@ function HomeContent({
     lookupGeneration.current++;
     foundEpoch.current = null;
     setFound(null);
+    setArchived(null);
+    setOlder("idle");
     fleetStore.reset();
     opsStore.reset();
     projectsStore.reset();
@@ -717,6 +799,7 @@ function HomeContent({
     }
   }, [creating, creatingHere]);
 
+  const [archived, setArchived] = useState<UndoOffer | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef<string | null>(null);
   const selectionGeneration = useRef(0);
@@ -793,6 +876,16 @@ function HomeContent({
     selectedProjectId,
     projects.projects,
   ]);
+  const narrowed = !!search.trim() || filter !== "all" || !!selectedProjectId;
+  function loadOlder() {
+    if (!paged || state.connection !== "ready") return;
+    const epoch = endpointEpoch;
+    setOlder("loading");
+    void appManager.loadMoreSessions().then(
+      () => setOlder("idle"),
+      () => setOlder(appManager.getEndpointEpoch() === epoch ? "failed" : "idle"),
+    );
+  }
   const selectedRow = state.sessions.find((s) => s.id === selected);
   const workingCount = state.sessions.filter(
     (s) => inventory.flags[s.id]?.running && !inventory.flags[s.id]?.attention,
@@ -814,6 +907,24 @@ function HomeContent({
     } catch (e) {
       if (appManager.getEndpointEpoch() !== epoch || selectedRef.current !== target) return;
       Alert.alert("Could not update session", e instanceof Error ? e.message : "Please try again.");
+    }
+  }
+  async function archive() {
+    if (!selected) return;
+    const target = selected,
+      epoch = endpointEpoch,
+      title = selectedRow?.title || "Untitled session";
+    setSelected(null);
+    try {
+      const undo = await appManager.archiveSession(target);
+      if (appManager.getEndpointEpoch() === epoch)
+        setArchived({ text: `Archived “${title}”`, undo });
+    } catch (e) {
+      if (appManager.getEndpointEpoch() === epoch)
+        Alert.alert(
+          "Could not archive session",
+          e instanceof Error ? e.message : "Please try again.",
+        );
     }
   }
   return (
@@ -875,9 +986,9 @@ function HomeContent({
             <ConnectionActions connection={state.connection} onSetup={onSetup} />
           </View>
         )}
-        {state.historyTruncated && (
+        {state.historyTruncated && !paged && (
           <Text style={ui.muted}>
-            Showing the most recent 200 stored sessions. Search covers these sessions.
+            Older chats are not in this list. Search covers only the chats shown.
           </Text>
         )}
         {showHomeError(state.error, state.connection, connectionGrace) ? (
@@ -967,11 +1078,11 @@ function HomeContent({
             </Pressable>
           ))}
         </ScrollView>
-        {state.historyTruncated && (
+        {state.historyTruncated && !paged && (
           <Button
             label="Look up exact title"
             secondary
-            disabled={!search.trim()}
+            disabled={!search.trim() || state.connection !== "ready"}
             onPress={() => {
               const query = search.trim(),
                 epoch = endpointEpoch,
@@ -1050,7 +1161,7 @@ function HomeContent({
               setRefreshing(true);
               const epoch = endpointEpoch;
               void Promise.all([
-                appManager.refreshSessions(),
+                appManager.reloadSessions(),
                 state.connection === "ready" ? fleetStore.refresh(epoch) : Promise.resolve(),
                 state.connection === "ready" ? projectsStore.refresh(epoch) : Promise.resolve(),
               ])
@@ -1060,6 +1171,21 @@ function HomeContent({
           />
         }
         contentContainerStyle={{ paddingBottom: 105, gap: 10 }}
+        onEndReachedThreshold={1}
+        onEndReached={() => {
+          if (!narrowed && older === "idle") loadOlder();
+        }}
+        ListFooterComponent={
+          paged && state.connection === "ready" ? (
+            <OlderChats
+              query={search.trim()}
+              shown={rows}
+              epoch={endpointEpoch}
+              status={older}
+              onLoad={loadOlder}
+            />
+          ) : undefined
+        }
         ListHeaderComponent={
           <View style={{ gap: 10 }}>
             <PlaceVisitNotices visible={visible} onOpen={onPlaceVisits} />
@@ -1171,7 +1297,7 @@ function HomeContent({
               projectedSessions.length ? "loaded" : state.sessionList,
               state.connection === "ready",
               filter,
-              !!search || !!selectedProjectId,
+              narrowed,
             )}
           </Text>
         }
@@ -1383,6 +1509,12 @@ function HomeContent({
         <Ionicons name="add" size={22} color={colors.ink} />
         <Text style={{ color: colors.ink, fontSize: 15, fontWeight: "700" }}>New chat</Text>
       </Pressable>
+      <View style={{ position: "absolute", left: 20, right: 20, bottom: 88 }}>
+        <UndoBar
+          offer={archived}
+          onClose={(done) => setArchived((offer) => (offer === done ? null : offer))}
+        />
+      </View>
       <AttentionInboxSheet
         visible={visible && attentionOpen}
         items={attentionItems}
@@ -1781,7 +1913,7 @@ function HomeContent({
                 label="Archive"
                 icon="archive"
                 tone="#F2C477"
-                onPress={() => void action("archive", { archived: true })}
+                onPress={() => void archive()}
               />
               <Action
                 label="Delete"

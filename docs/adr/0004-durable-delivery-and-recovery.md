@@ -35,7 +35,8 @@ Local state is ordinary app SQLite, not a claim of end-to-end encrypted history.
 wins for remote state, while locally recoverable work is retained separately. Changing gateway origin
 is blocked while unresolved drafts or pending messages need attention. Home search covers the
 loaded inventory and local work, with a separate exact-title lookup on the gateway. The observed
-stored-session list caps each call at 200 rows. Transcript paging is a separate operation. Find
+stored-session list caps each call at 200 rows. Since December 2026 the app loads further pages and
+searches all stored sessions when the gateway offers it. Transcript paging is a separate operation. Find
 in a chat searches its currently loaded visible messages.
 
 ## Evidence

@@ -28,6 +28,7 @@ import { formatSteerError, getSteerUiState } from "./steerControls";
 import { settledTap, singleTap } from "./tapGuard";
 import { TypedReplyAudio } from "./TypedReplyAudio";
 import { Button, Card, ui } from "./UI";
+import { UndoBar, type UndoOffer } from "./UndoBar";
 import { useChatReset } from "./useChatReset";
 
 export type Attachment = { uri: string; path: string; mime: string };
@@ -97,7 +98,8 @@ export function ChatComposer({
     [btwBusy, setBtwBusy] = useState(false),
     [steerMode, setSteerMode] = useState(false),
     [steerBusy, setSteerBusy] = useState(false),
-    [suggestions, setSuggestions] = useState<string[]>([]);
+    [suggestions, setSuggestions] = useState<string[]>([]),
+    [discarded, setDiscarded] = useState<UndoOffer | null>(null);
   const submitFlight = useRef<object | null>(null);
   const btwFlight = useRef<object | null>(null);
   const steerFlight = useRef<object | null>(null);
@@ -105,6 +107,7 @@ export function ChatComposer({
   const addImageButton = useRef<ComponentRef<typeof Pressable>>(null);
   const messageInput = useRef<ComponentRef<typeof TextInput> | null>(null);
   useChatReset(id, endpointEpoch, navigationRevision, () => {
+    setDiscarded(null);
     submitFlight.current = null;
     setSubmitting(false);
     btwFlight.current = null;
@@ -580,17 +583,24 @@ export function ChatComposer({
               <Button
                 label="Discard"
                 secondary
-                onPress={() =>
-                  void appManager
-                    .discardOutbox(item.submission_id)
-                    .catch((e) => Alert.alert("Discard failed", String(e)))
-                }
+                onPress={singleTap(
+                  () =>
+                    void appManager
+                      .discardOutbox(item.submission_id)
+                      .then((undo) => undo && setDiscarded({ text: "Message discarded", undo }))
+                      .catch((e) => Alert.alert("Discard failed", String(e))),
+                )}
               />
             </View>
           </Card>
         ))}
+      <UndoBar
+        offer={discarded}
+        onClose={(done) => setDiscarded((offer) => (offer === done ? null : offer))}
+      />
       <QueuedMessages
         sessionId={id}
+        onDiscarded={setDiscarded}
         chat={chat}
         edits={queuedEdits}
         editing={queuedDraft}

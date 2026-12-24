@@ -28,6 +28,7 @@ import {
   reduceEvent,
   snapshotChat,
   sortSessionRows,
+  time,
   userSubmissionId,
 } from "./reducer";
 import { ImageReads } from "./imageReads";
@@ -83,6 +84,7 @@ function interruptUnstarted({ chats, drafts }: LocalWork): LocalWork {
   return { chats: next, drafts };
 }
 type Credentials = { version: 1; origin: string; token: string };
+type StoredPage = { sessions: SessionRow[]; next_cursor?: string | null };
 const cacheKey = (origin: string) => `state:${origin}`;
 const usesTailscale = (origin: string) =>
   new URL(origin).hostname.replace(/\.$/, "").endsWith(".ts.net");
@@ -270,6 +272,11 @@ export class AppManager {
   private cacheTimer: ReturnType<typeof setTimeout> | null = null;
   private listTimer: ReturnType<typeof setTimeout> | null = null;
   private listRefreshedAt = -Infinity;
+  /** Whether the list holds chats beyond the first page, which a refresh does not read again. */
+  private pastFirstPage = false;
+  /** What the last read of the first page contained. */
+  private firstPage = new Set<string>();
+  private pageFlight: Promise<void> | null = null;
   private cleanup: Array<() => void> = [];
   /** Password, secret and code requests in arrival order. The first one is shown. */
   private secrets: Array<{ request: SecureRequest; settle: (answer: string | Error) => void }> = [];
@@ -1084,7 +1091,9 @@ export class AppManager {
         if (changing || binding) {
           const pending = this.pendingCaches.get(cacheKey(origin));
           this.restoreCache(pending && binding ? JSON.parse(pending.data).payload : target);
-          this.update({ sessionList: undefined });
+          this.pastFirstPage = false;
+          this.pageFlight = null;
+          this.update({ sessionList: undefined, sessionCursor: undefined });
         }
         this.update({
           // The owner may have opened setup from a new chat that did not start, and returns to it.
@@ -2051,7 +2060,7 @@ export class AppManager {
         limit: 200,
         picker: true,
       }),
-      client.request<{ sessions: SessionRow[] }>("session.list", {
+      client.request<StoredPage>("session.list", {
         scope: "stored",
         limit: 200,
         picker: true,
@@ -2059,10 +2068,15 @@ export class AppManager {
     ]);
     this.assertEndpointEpoch(epoch);
     if (this.inventoryRevision !== revision) return;
-    const listed = mergeSessions(live.sessions, stored.sessions).map((row) => {
+    const answered = mergeSessions(live.sessions, stored.sessions);
+    if (!stored.next_cursor) this.pastFirstPage = false;
+    const later = this.pastFirstPage ? this.laterRows(answered) : [];
+    this.firstPage = new Set(answered.map((row) => row.id));
+    const before = new Map(this.state.sessions.map((row) => [row.id, row]));
+    const listed = [...answered, ...later].map((row) => {
       const pin = this.pinStates.get(row.id);
       if (pin) return { ...row, pinned: pin.desired };
-      const old = this.state.sessions.find((item) => item.id === row.id);
+      const old = before.get(row.id);
       return row.pinned == null && old?.pinned != null ? { ...row, pinned: old.pinned } : row;
     });
     const recovered = listed.filter((row) => this.state.chats[row.id]?.localRecovery);
@@ -2071,11 +2085,19 @@ export class AppManager {
     this.update({
       chats,
       sessionList: "loaded",
-      historyTruncated: stored.sessions.length >= 200,
+      ...(this.pastFirstPage
+        ? {}
+        : {
+            sessionCursor: stored.next_cursor || null,
+            // Older gateways do not send pages, so a full list may leave chats out.
+            historyTruncated:
+              !!stored.next_cursor ||
+              (stored.next_cursor === undefined && stored.sessions.length >= 200),
+          }),
       sessions: sortSessionRows([
         ...listed.map((row) => ({
           ...row,
-          unread: !!this.state.sessions.find((old) => old.id === row.id)?.unread,
+          unread: !!before.get(row.id)?.unread,
           needs_attention: !!this.state.chats[row.id]?.prompts.length,
         })),
         ...this.state.sessions.filter(
@@ -2087,6 +2109,70 @@ export class AppManager {
       ]),
     });
     await (recovered.length ? this.persist() : this.persistList());
+  };
+  /**
+   * Chats after the first page. One that left that page while it is newer than the rest of it is gone;
+   * an older one was moved to the next page by newer chats.
+   */
+  private laterRows(firstPage: SessionRow[]) {
+    const present = new Set(firstPage.map((row) => row.id));
+    const oldest = Math.min(
+      ...firstPage
+        .filter((row) => !row.is_live && !row.pinned && time(row.last_active_at))
+        .map((row) => time(row.last_active_at)),
+    );
+    return this.state.sessions
+      .filter(
+        (row) =>
+          !present.has(row.id) &&
+          !this.state.chats[row.id]?.sessionUnavailable &&
+          !(this.firstPage.has(row.id) && time(row.last_active_at) > oldest),
+      )
+      .map((row) => ({ ...row, is_live: false, running: false }));
+  }
+  /** Adds the next page of stored chats to the list. */
+  loadMoreSessions = (): Promise<void> => {
+    if (this.pageFlight) return this.pageFlight;
+    const cursor = this.state.sessionCursor;
+    if (!cursor) return Promise.resolve();
+    const client = this.requireClient(),
+      epoch = this.endpointEpoch;
+    const flight = (async () => {
+      let page: StoredPage, revision: number;
+      do {
+        // A chat that was deleted or pinned meanwhile makes this answer old.
+        revision = this.inventoryRevision;
+        page = await client.request<StoredPage>("session.list", {
+          scope: "stored",
+          limit: 200,
+          picker: true,
+          cursor,
+        });
+        this.assertEndpointEpoch(epoch);
+        if (this.state.sessionCursor !== cursor) return;
+      } while (revision !== this.inventoryRevision);
+      const known = new Set(this.state.sessions.map((row) => row.id));
+      const added = this.withKnownPins(mergeSessions([], page.sessions)).filter(
+        (row) => !known.has(row.id),
+      );
+      const next = page.next_cursor && page.next_cursor !== cursor ? page.next_cursor : null;
+      this.pastFirstPage = true;
+      this.update({
+        sessions: sortSessionRows([...this.state.sessions, ...added]),
+        sessionCursor: next,
+        historyTruncated: !!next,
+      });
+      await this.persistList();
+    })().finally(() => {
+      if (this.pageFlight === flight) this.pageFlight = null;
+    });
+    this.pageFlight = flight;
+    return flight;
+  };
+  /** Reads the list from its start, without the later pages. */
+  reloadSessions = () => {
+    this.pastFirstPage = false;
+    return this.refreshSessions();
   };
   /** The gateway announces every change of a chat, so read the list at most once in two seconds. */
   private refreshSessionsSoon(client: CanonicalClient) {
@@ -2152,21 +2238,26 @@ export class AppManager {
     if (rows.some((row, i) => row !== this.state.sessions[i])) this.update({ sessions: rows });
     return [...live.values()].filter((row) => row.running && !this.isWatching(row.id));
   };
-  findByTitle = async (title: string) => {
+  private withKnownPins(rows: SessionRow[], changed = false) {
+    return rows.map((row) => {
+      const known = this.state.sessions.find((item) => item.id === row.id);
+      const pinned =
+        this.pinStates.get(row.id)?.desired ??
+        (changed ? (known?.pinned ?? row.pinned) : (row.pinned ?? known?.pinned));
+      return pinned == null ? row : { ...row, pinned };
+    });
+  }
+  private async lookUp(params: Record<string, unknown>) {
     const revision = this.inventoryRevision;
-    const result = await this.request<{ sessions: SessionRow[] }>("session.list", { title });
+    const result = await this.request<{ sessions: SessionRow[] }>("session.list", params);
     return sortSessionRows(
-      mergeSessions([], result.sessions).map((row) => {
-        const known = this.state.sessions.find((item) => item.id === row.id);
-        const pinned =
-          this.pinStates.get(row.id)?.desired ??
-          (revision !== this.inventoryRevision
-            ? (known?.pinned ?? row.pinned)
-            : (row.pinned ?? known?.pinned));
-        return pinned == null ? row : { ...row, pinned };
-      }),
+      this.withKnownPins(mergeSessions([], result.sessions), revision !== this.inventoryRevision),
     );
-  };
+  }
+  findByTitle = (title: string) => this.lookUp({ title });
+  /** Searches all stored chats. Only gateways that send the list in pages know this request. */
+  searchSessions = (query: string) =>
+    this.lookUp({ scope: "stored", query, limit: 50, picker: true });
   openLocalRecovery = async (sessionId: string, expectedEpoch: number) => {
     this.assertEndpointEpoch(expectedEpoch);
     if (this.state.sessions.some((row) => row.id === sessionId)) return this.openSession(sessionId);
@@ -2886,8 +2977,31 @@ export class AppManager {
       if (this.state.connection === "ready") void this.refreshSessions().catch(() => {});
       return result;
     }
+    if (operation === "archive") {
+      // A refresh reads only the first page of the list, which may never have had this row.
+      this.inventoryRevision++;
+      if (payload.archived === true) {
+        this.update({ sessions: this.state.sessions.filter((row) => row.id !== sessionId) });
+        void this.persistList().catch(() => {});
+      }
+      void this.refreshSessions().catch(() => {});
+      return result;
+    }
     await this.refreshSessions();
     return result;
+  };
+  /** Archives a chat and returns what undoes it. Hermes sends no list of archived chats. */
+  archiveSession = async (sessionId: string) => {
+    const epoch = this.endpointEpoch;
+    const row = this.state.sessions.find((item) => item.id === sessionId);
+    await this.mutate(sessionId, "archive", { archived: true });
+    return async () => {
+      this.assertEndpointEpoch(epoch);
+      await this.mutate(sessionId, "archive", { archived: false });
+      if (!row || this.state.sessions.some((item) => item.id === sessionId)) return;
+      this.update({ sessions: sortSessionRows([...this.state.sessions, row]) });
+      void this.persistList().catch(() => {});
+    };
   };
   private setPinned(sessionId: string, desired: boolean): Promise<any> {
     const client = this.requireClient();
@@ -3512,11 +3626,11 @@ export class AppManager {
       }
     });
   discardOutbox = (submissionId: string) =>
-    this.queueForEndpoint(() => this.discardOutboxWork(submissionId));
+    this.queueForEndpoint(() => this.discardOutboxWork(submissionId, this.endpointEpoch));
   retryOutbox = (submissionId: string) =>
     this.queueForEndpoint(() => this.retryOutboxWork(submissionId));
   discardQueuedEdit = (submissionId: string) =>
-    this.queueForEndpoint(() => this.discardQueuedEditWork(submissionId));
+    this.queueForEndpoint(() => this.discardQueuedEditWork(submissionId, this.endpointEpoch));
   retryQueuedEdit = (submissionId: string) =>
     this.queueForEndpoint(() => this.retryQueuedEditWork(submissionId));
   private replaceQueuedWork = async (sessionId: string, admissionId: string, text: string) => {
@@ -3561,7 +3675,22 @@ export class AppManager {
     }
     void this.drain();
   };
-  private discardOutboxWork = async (submissionId: string) => {
+  /** Undo for discarded work. It comes back as it was, so a refused message is not sent again. */
+  private putBack(epoch: number, sessionId: string, restore: () => void) {
+    return async () => {
+      this.assertEndpointEpoch(epoch);
+      await this.queueForEndpoint(async () => {
+        if (
+          !this.state.chats[sessionId] &&
+          !this.state.sessions.some((row) => row.id === sessionId)
+        )
+          throw new Error("This chat is no longer available.");
+        restore();
+        await this.persist();
+      });
+    };
+  }
+  private discardOutboxWork = async (submissionId: string, epoch: number) => {
     const key = `outbox:${submissionId}`,
       version = this.version(key);
     const item = this.state.outbox.find((x) => x.submission_id === submissionId);
@@ -3586,31 +3715,36 @@ export class AppManager {
           }
         : {}),
     });
+    const restore = () => {
+      this.version(key);
+      const current = this.state.chats[item.session_id] ?? emptyChat();
+      this.update({
+        outbox: restorePosition(this.state.outbox, item),
+        ...(local
+          ? {
+              chats: {
+                ...this.state.chats,
+                [item.session_id]: {
+                  ...current,
+                  localMessages: restorePosition(current.localMessages ?? [], local),
+                },
+              },
+            }
+          : {}),
+      });
+    };
     try {
       await this.persist();
     } catch (error) {
       if (this.operationVersions.get(key) === version) {
-        const current = this.state.chats[item.session_id] ?? emptyChat();
-        this.update({
-          outbox: restorePosition(this.state.outbox, item),
-          ...(local
-            ? {
-                chats: {
-                  ...this.state.chats,
-                  [item.session_id]: {
-                    ...current,
-                    localMessages: restorePosition(current.localMessages ?? [], local),
-                  },
-                },
-              }
-            : {}),
-        });
+        restore();
         try {
           await this.persist();
         } catch {}
       }
       throw error;
     }
+    return this.putBack(epoch, item.session_id, restore);
   };
   private retryOutboxWork = async (submissionId: string) => {
     const key = `outbox:${submissionId}`,
@@ -3674,7 +3808,7 @@ export class AppManager {
     }
     void this.drain();
   };
-  private discardQueuedEditWork = async (submissionId: string) => {
+  private discardQueuedEditWork = async (submissionId: string, epoch: number) => {
     const key = `edit:${submissionId}`,
       version = this.version(key);
     const old = this.state.queuedEdits.find((x) => x.submission_id === submissionId);
@@ -3682,6 +3816,10 @@ export class AppManager {
     this.update({
       queuedEdits: this.state.queuedEdits.filter((x) => x.submission_id !== submissionId),
     });
+    const restore = () => {
+      this.version(key);
+      this.update({ queuedEdits: restorePosition(this.state.queuedEdits, old) });
+    };
     try {
       await this.persist();
     } catch (error) {
@@ -3689,13 +3827,14 @@ export class AppManager {
         this.operationVersions.get(key) === version &&
         !this.state.queuedEdits.some((x) => x.submission_id === submissionId)
       ) {
-        this.update({ queuedEdits: restorePosition(this.state.queuedEdits, old) });
+        restore();
         try {
           await this.persist();
         } catch {}
       }
       throw error;
     }
+    return this.putBack(epoch, old.session_id, restore);
   };
   private retryQueuedEditWork = async (submissionId: string) => {
     const key = `edit:${submissionId}`,

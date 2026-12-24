@@ -8,6 +8,7 @@ import { queueControl, unknownPrompts, waitingPrompts } from "./pendingQueue";
 import { formatSteerError } from "./steerControls";
 import { settledTap, singleTap } from "./tapGuard";
 import { Button, Card, ui } from "./UI";
+import type { UndoOffer } from "./UndoBar";
 
 const obj = (value: unknown) =>
   (value && typeof value === "object" ? value : {}) as Record<string, any>;
@@ -52,12 +53,14 @@ export function QueuedMessages({
   edits,
   editing,
   onEdit,
+  onDiscarded,
 }: {
   sessionId: string;
   chat: QueueChat | undefined;
   edits: QueuedEdit[];
   editing: QueuedDraft | undefined;
   onEdit: () => void;
+  onDiscarded: (offer: UndoOffer) => void;
 }) {
   const pending = chat?.pending ?? [];
   const unavailable = !!(chat?.sessionUnavailable || chat?.localRecovery);
@@ -109,6 +112,7 @@ export function QueuedMessages({
                   () =>
                     void appManager
                       .discardQueuedEdit(edit.submission_id)
+                      .then((undo) => undo && onDiscarded({ text: "Edit discarded", undo }))
                       .catch(report("Discard failed")),
                 )}
               />
@@ -137,14 +141,26 @@ export function QueuedMessages({
                 label="Discard unknown"
                 warning
                 onPress={() =>
-                  void appManager
-                    .request("prompt.resolve_unknown", {
-                      session_id: sessionId,
-                      admission_id: admission,
-                      execution_generation:
-                        prompt.execution_generation ?? chat?.snapshot?.execution_generation,
-                    })
-                    .catch(report("Could not resolve prompt"))
+                  Alert.alert(
+                    "Discard this message?",
+                    "Hermes may already have started it. You cannot undo this.",
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Discard",
+                        style: "destructive",
+                        onPress: () =>
+                          void appManager
+                            .request("prompt.resolve_unknown", {
+                              session_id: sessionId,
+                              admission_id: admission,
+                              execution_generation:
+                                prompt.execution_generation ?? chat?.snapshot?.execution_generation,
+                            })
+                            .catch(report("Could not resolve prompt")),
+                      },
+                    ],
+                  )
                 }
               />
             )}

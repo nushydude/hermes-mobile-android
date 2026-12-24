@@ -69,7 +69,7 @@ stealing newer navigation. Images removed by a failed send are restored alongsid
 
 ## Inventory, history and images
 
-Home merges live and stored session lists and overlays local work. Filters query the loaded inventory. Connected exact-title lookup lets users find a stored session beyond the cap. Local recovery rows open saved drafts and failed work when a session is missing from the bounded inventory. Sending waits for an authoritative session match. A new chat has a temporary `creating:` ID until the gateway creates it. While it holds text or images it is saved and listed first on Home; if creation fails or is interrupted, it stays there until the owner retries or discards it.
+Home merges live and stored session lists and overlays local work. Filters query the loaded inventory. When the gateway sends the stored list in pages of 200, Home loads the next page as you scroll, and a search also asks the gateway about all stored sessions. A list refresh reads only the first page and keeps the later ones; pulling down starts again. With an older gateway, connected exact-title lookup finds a stored session beyond the cap. Local recovery rows open saved drafts and failed work when a session is missing from the bounded inventory. Sending waits for an authoritative session match. A new chat has a temporary `creating:` ID until the gateway creates it. While it holds text or images it is saved and listed first on Home; if creation fails or is interrupted, it stays there until the owner retries or discards it.
 
 Chat loads the newest transcript page first, with a page size of 50. The connected client uses the server cursor to load earlier messages. Find searches loaded visible messages. Desktop pinning is shared session metadata.
 

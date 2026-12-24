@@ -289,6 +289,44 @@ if (scenario === "no-list") {
   state = { ...state, sessionList: undefined, chats: {}, drafts: {} };
   if (!saved) state = { ...state, sessions: [] };
 }
+const manyChats = Array.from({ length: 450 }, (_, n) => ({
+  id: `many-${n + 1}`,
+  title: n === 449 ? "The very first chat" : `Chat ${n + 1}`,
+  preview: "",
+}));
+if (scenario === "many-chats")
+  state = {
+    ...state,
+    sessions: manyChats.slice(0, 200),
+    chats: {},
+    drafts: {},
+    outbox: [],
+    sessionCursor: "200",
+    historyTruncated: true,
+  };
+if (scenario === "refused")
+  state = {
+    ...state,
+    outbox: [
+      {
+        session_id: "design",
+        submission_id: "refused-message",
+        text: "Send this to the team",
+        enqueue_order: 1,
+        error: "Hermes refused this message.",
+      },
+    ],
+    queuedEdits: [
+      {
+        session_id: "design",
+        submission_id: "refused-edit",
+        admission_id: "admission",
+        text: "Use the second draft",
+        enqueue_order: 2,
+        error: "Hermes refused this edit.",
+      },
+    ],
+  };
 if (scenario === "streaming") {
   (globalThis as any).hermesFixtureRenders = () => {
     if (!conversationDiagnostics.isEnabled()) conversationDiagnostics.setEnabled(true);
@@ -892,9 +930,41 @@ export const appManager = {
     _kind: "pdf" | "file",
   ): Promise<unknown> => unavailable(),
   cancelQueued: unavailable,
-  discardOutbox: unavailable,
-  discardQueuedEdit: unavailable,
+  discardOutbox: async (id: string) => {
+    const { outbox } = state;
+    update({ outbox: outbox.filter((item) => item.submission_id !== id) });
+    return async () => update({ outbox });
+  },
+  discardQueuedEdit: async (id: string) => {
+    const { queuedEdits } = state;
+    update({ queuedEdits: queuedEdits.filter((item) => item.submission_id !== id) });
+    return async () => update({ queuedEdits });
+  },
+  archiveSession: async (id: string) => {
+    const { sessions } = state;
+    update({ sessions: sessions.filter((row) => row.id !== id) });
+    let refuse = scenario === "refused";
+    return async () => {
+      if (refuse) {
+        refuse = false; // the next attempt works
+        throw new Error("Synthetic failure");
+      }
+      update({ sessions });
+    };
+  },
   findByTitle: unavailable,
+  reloadSessions: async () => {},
+  loadMoreSessions: async () => {
+    const start = Number(state.sessionCursor);
+    const next = start + 200 < manyChats.length ? String(start + 200) : null;
+    update({
+      sessions: [...state.sessions, ...manyChats.slice(start, start + 200)],
+      sessionCursor: next,
+      historyTruncated: !!next,
+    });
+  },
+  searchSessions: async (query: string) =>
+    manyChats.filter((row) => row.title.toLowerCase().includes(query.toLowerCase())).slice(0, 50),
   loadEarlier: async (id: string) => {
     if (scenario !== "transcript-history") return unavailable();
     const chat = state.chats[id];

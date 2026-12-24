@@ -89,7 +89,10 @@ export interface QueuedDraft {
   text: string;
 }
 export interface AppState {
+  /** The gateway has more stored chats than the list shows. */
   historyTruncated: boolean;
+  /** Where the next stored chats start. Only a gateway that sends the list in pages sets it. */
+  sessionCursor?: string | null;
   credentialsConfigured: boolean;
   connection: ConnectionState;
   gatewayUsesTailscale?: boolean;

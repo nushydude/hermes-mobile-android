@@ -546,6 +546,120 @@ it("marks definitive replacement rejection for recovery without blocking later e
   online.dispose();
 });
 
+describe("undo", () => {
+  beforeEach(() => {
+    mocks.rows = new Map();
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+  });
+  const start = async () => {
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    return manager;
+  };
+
+  it("brings a refused message back as refused and does not send it", async () => {
+    mocks.rejectSubmissionSession = "s";
+    const manager = await start();
+    await manager.send("s", "refused text");
+    await flush();
+    const before = manager.getState();
+    const item = before.outbox[0];
+    expect(item.error).toBeTruthy();
+    mocks.rejectSubmissionSession = "";
+    mocks.wire = [];
+    const undo = (await manager.discardOutbox(item.submission_id))!;
+    expect(manager.getState().outbox).toEqual([]);
+    await undo();
+    await undo(); // a second tap changes nothing
+    await flush();
+    expect(manager.getState().outbox).toEqual([item]);
+    expect(manager.getState().chats.s.localMessages).toEqual(before.chats.s.localMessages);
+    expect(mocks.wire).toEqual([]);
+    manager.dispose();
+    const again = await start();
+    expect(again.getState().outbox).toEqual([item]);
+    again.dispose();
+  });
+
+  it("brings a refused edit back, but not into a deleted chat or another gateway", async () => {
+    mocks.storedRows = [{ id: "s", title: "Chat" }];
+    mocks.rejectReplace = true;
+    const manager = await start();
+    await manager.replaceQueued("s", "a", "first");
+    await flush();
+    const edit = manager.getState().queuedEdits[0];
+    expect(edit.error).toBeTruthy();
+    await (await manager.discardQueuedEdit(edit.submission_id))!();
+    expect(manager.getState().queuedEdits).toEqual([edit]);
+    const undo = (await manager.discardQueuedEdit(edit.submission_id))!;
+    await manager.forgetSession("s");
+    await expect(undo()).rejects.toThrow("no longer available");
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    await manager.configure({ baseUrl: "https://b.test", token: "fixture-b" });
+    await expect(undo()).rejects.toThrow();
+    expect(manager.getState().queuedEdits).toEqual([]);
+    manager.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  it("archives a chat of a later page at once and puts it back", async () => {
+    const page = Array.from({ length: 200 }, (_, n) => ({ id: `p${n}`, last_active_at: 900 - n }));
+    const old = { id: "old", title: "Old", last_active_at: 5 };
+    let archived = false;
+    mocks.listHook = async (params) =>
+      params.scope === "live"
+        ? { sessions: [] }
+        : params.cursor
+          ? { sessions: archived ? [] : [old], next_cursor: null }
+          : { sessions: page, next_cursor: "more" };
+    const manager = await start();
+    await manager.loadMoreSessions();
+    const has = () => manager.getState().sessions.some((row) => row.id === "old");
+    expect(has()).toBe(true);
+    const client = mocks.clients.at(-1)!;
+    client.mutate = async (_id: string, operation: string, payload: any) => {
+      expect(operation).toBe("archive");
+      archived = payload.archived;
+    };
+    const undo = await manager.archiveSession("old");
+    await flush();
+    expect(archived).toBe(true);
+    expect(has()).toBe(false);
+    await undo();
+    expect(archived).toBe(false);
+    expect(has()).toBe(true);
+    // The chat is back even if the list cannot be read then.
+    const again = await manager.archiveSession("old");
+    await flush();
+    const list = mocks.listHook!;
+    mocks.listHook = async () => Promise.reject(new Error("busy"));
+    await again();
+    await flush();
+    expect(has()).toBe(true);
+    mocks.listHook = list;
+    await manager.refreshSessions();
+    expect(has()).toBe(true);
+
+    client.mutate = async () => Promise.reject(new Error("busy"));
+    await expect(manager.archiveSession("old")).rejects.toThrow("busy");
+    expect(has()).toBe(true);
+
+    // Undo belongs to the gateway of the chat.
+    client.mutate = async () => {};
+    const late = await manager.archiveSession("old");
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    await manager.configure({ baseUrl: "https://b.test", token: "fixture-b" });
+    const other = vi.fn();
+    mocks.clients.at(-1)!.mutate = other;
+    await expect(late()).rejects.toThrow();
+    expect(other).not.toHaveBeenCalled();
+    manager.dispose();
+    vi.unstubAllGlobals();
+  });
+});
+
 it("older transcript preserves concurrent live delta and settled approval, retaining identical distinct rows", async () => {
   mocks.secure.set("hermes.baseUrl", "https://example.test");
   mocks.secure.set("hermes.token", "secret");
@@ -720,6 +834,170 @@ it("requests maximum inventory and exposes possible truncation", async () => {
   await manager.findByTitle("Exact");
   expect(mocks.listCalls.at(-1)).toEqual({ title: "Exact" });
   manager.dispose();
+});
+
+describe("stored chats beyond the first page", () => {
+  const all = Array.from({ length: 450 }, (_, n) => ({
+    id: `c${n}`,
+    title: `Chat ${n}`,
+    last_active_at: 10_000 - n,
+  }));
+  let rows = all;
+  /** A gateway that sends pages after a row, as the contract describes, and can search. */
+  const gateway = async (params: any) => {
+    if (params.scope === "live") return { sessions: [] };
+    const from = params.cursor ? rows.findIndex((row) => row.id === params.cursor) + 1 : 0;
+    const match = rows.filter((row) => !params.query || row.title.includes(params.query));
+    const sessions = match.slice(from, from + params.limit);
+    const more = from + params.limit < match.length;
+    return { sessions, next_cursor: more ? sessions.at(-1)!.id : null };
+  };
+  async function connect() {
+    mocks.rows = new Map();
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    return manager;
+  }
+  const ids = (manager: AppManager) => manager.getState().sessions.map((row) => row.id);
+
+  it("loads every page and keeps the later ones over a refresh", async () => {
+    rows = all;
+    mocks.listHook = gateway;
+    const manager = await connect();
+    expect(ids(manager)).toHaveLength(200);
+    expect(manager.getState().historyTruncated).toBe(true);
+    await Promise.all([manager.loadMoreSessions(), manager.loadMoreSessions()]);
+    expect(ids(manager)).toHaveLength(400);
+    // A new chat pushes one off the first page, one there was deleted, and one here became active.
+    rows = [
+      { id: "new", title: "New", last_active_at: 20_000 },
+      { ...all[300], last_active_at: 15_000 },
+      ...all.filter((_, n) => n !== 5 && n !== 300),
+    ];
+    await manager.refreshSessions();
+    expect(ids(manager)).toHaveLength(400);
+    expect(new Set(ids(manager)).size).toBe(400);
+    expect(ids(manager).slice(0, 3)).toEqual(["new", "c300", "c0"]);
+    expect(ids(manager)).not.toContain("c5");
+    expect(ids(manager)).toContain("c199");
+    await manager.loadMoreSessions();
+    expect(ids(manager)).toEqual(rows.map((row) => row.id));
+    expect(manager.getState()).toMatchObject({ sessionCursor: null, historyTruncated: false });
+    await manager.refreshSessions();
+    expect(ids(manager)).toHaveLength(450);
+    expect(manager.getState().historyTruncated).toBe(false);
+    // Pulling down reads the list again from its start.
+    await manager.reloadSessions();
+    expect(ids(manager)).toHaveLength(200);
+    expect(manager.getState().sessionCursor).toBe(ids(manager).at(-1));
+    manager.dispose();
+  });
+
+  it("asks again when a chat was deleted while a page was loading", async () => {
+    rows = all;
+    mocks.listHook = gateway;
+    const manager = await connect();
+    let first = true;
+    mocks.listHook = async (params) => {
+      const answer = await gateway(params);
+      if (first && params.cursor) {
+        first = false;
+        rows = all.filter((row) => row.id !== "c250");
+        await manager.forgetSession("c250");
+      }
+      return answer;
+    };
+    await manager.loadMoreSessions();
+    expect(ids(manager)).toHaveLength(400);
+    expect(ids(manager)).not.toContain("c250");
+    manager.dispose();
+  });
+
+  it("finds a partial title among all stored chats", async () => {
+    rows = all;
+    mocks.listHook = gateway;
+    const manager = await connect();
+    expect((await manager.searchSessions("t 44")).map((row) => row.id)).toEqual([
+      "c44",
+      ...Array.from({ length: 10 }, (_, n) => `c${440 + n}`),
+    ]);
+    manager.dispose();
+  });
+
+  it("keeps later chats whatever order the gateway uses", async () => {
+    // The order here says nothing about the last activity.
+    rows = all.map((row, n) => ({ ...row, last_active_at: 10_000 + ((n * 7_919) % 450) }));
+    mocks.listHook = gateway;
+    const manager = await connect();
+    await manager.loadMoreSessions();
+    await manager.loadMoreSessions();
+    expect(ids(manager)).toHaveLength(450);
+    await manager.refreshSessions();
+    await manager.refreshSessions();
+    expect(ids(manager)).toHaveLength(450);
+    manager.dispose();
+  });
+
+  it("copes with a page that repeats chats and with a cursor that does not move", async () => {
+    rows = all;
+    mocks.listHook = async (params) =>
+      params.cursor
+        ? { sessions: rows.slice(190, 390), next_cursor: params.cursor }
+        : gateway(params);
+    const manager = await connect();
+    await manager.loadMoreSessions();
+    expect(ids(manager)).toEqual(rows.slice(0, 390).map((row) => row.id));
+    expect(manager.getState().sessionCursor).toBeNull();
+    manager.dispose();
+  });
+
+  it("does not use one gateway's place in the list on another", async () => {
+    rows = all;
+    mocks.listHook = gateway;
+    const manager = await connect();
+    await manager.loadMoreSessions();
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    let answer = () => {};
+    const other = Array.from({ length: 200 }, (_, n) => ({ id: `b${n}`, last_active_at: 900 - n }));
+    mocks.listHook = (params) =>
+      new Promise((resolve) => {
+        const page = { sessions: params.scope === "stored" ? other : [], next_cursor: "b-more" };
+        const before = answer;
+        answer = () => (before(), resolve(page));
+      });
+    await manager.configure({ baseUrl: "https://b.test", token: "fixture-b" });
+    mocks.listCalls = [];
+    await manager.loadMoreSessions(); // the new gateway has not said that it has pages
+    expect(mocks.listCalls.filter((call: any) => call.cursor)).toEqual([]);
+    answer();
+    await flush();
+    expect(ids(manager)).toEqual(other.map((row) => row.id));
+    expect(manager.getState().sessionCursor).toBe("b-more");
+    manager.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  it("offers no pages on an older gateway", async () => {
+    rows = all;
+    mocks.listHook = gateway;
+    const manager = await connect();
+    await manager.loadMoreSessions();
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    const old = Array.from({ length: 200 }, (_, n) => ({ id: `old${n}` }));
+    mocks.listHook = async (params) => ({ sessions: params.scope === "stored" ? old : [] });
+    await manager.configure({ baseUrl: "https://b.test", token: "fixture-b" });
+    await flush();
+    expect(ids(manager)).toHaveLength(200);
+    expect(manager.getState()).toMatchObject({ sessionCursor: null, historyTruncated: true });
+    mocks.listCalls = [];
+    await manager.loadMoreSessions();
+    expect(mocks.listCalls).toEqual([]);
+    manager.dispose();
+    vi.unstubAllGlobals();
+  });
 });
 
 it("does not clear newly typed draft after delayed action or sending different text", async () => {

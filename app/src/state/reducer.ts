@@ -298,7 +298,7 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
     next.blocks = appendActivity(next.blocks, event);
   return next;
 }
-const time = (v: unknown) =>
+export const time = (v: unknown) =>
   typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) || Number(v) || 0 : 0;
 export function mergeSessions(live: SessionRow[], stored: SessionRow[]): SessionRow[] {
   const rows = new Map<string, SessionRow>();

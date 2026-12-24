@@ -1084,6 +1084,78 @@ test("a chat that cannot be drawn offers a way back, and one bad message stays a
   await expect(page.getByText(/^This message could not be shown/)).toHaveCount(1);
 });
 
+test("scrolls to the last of 450 chats and finds one that is not loaded", async ({ page }) => {
+  await page.goto("/?scenario=many-chats");
+  const last = page.getByRole("button", { name: "Open The very first chat" });
+  const search = page.getByRole("textbox", { name: "Search sessions" });
+  await expect(page.getByRole("button", { name: "Open Chat 1", exact: true })).toBeVisible();
+  await search.fill("very fir");
+  await expect(page.getByText("Also found in Hermes")).toBeVisible();
+  await expect(last).toBeVisible();
+  await search.fill("nothing like this");
+  await expect(page.getByText("No older chats match.")).toBeVisible();
+  await search.fill("");
+  await expect(last).toHaveCount(0);
+  await page.getByRole("button", { name: "Open Chat 1", exact: true }).hover();
+  await expect(async () => {
+    await page.mouse.wheel(0, 20_000);
+    await expect(last).toBeVisible({ timeout: 50 });
+  }).toPass({ timeout: 20_000, intervals: [50] });
+  await expect(page.getByRole("radio", { name: "All, 450 sessions" })).toBeVisible();
+});
+
+test("offers to undo an archive for ten seconds", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/");
+  const chat = page.getByRole("button", { name: /Open Travel planning/ });
+  await chat.hover();
+  await page.mouse.down();
+  await page.clock.runFor(700);
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Archive" }).click();
+  const undo = page.getByRole("button", { name: "Undo" });
+  await expect(undo).toBeVisible();
+  await page.clock.runFor(9_000);
+  await expect(undo).toBeVisible();
+  await page.clock.runFor(1_500);
+  await expect(undo).toHaveCount(0);
+});
+
+test("undoes an archive and the discard of a refused message or edit", async ({ page }) => {
+  await page.goto("/?scenario=refused");
+  const undo = page.getByRole("button", { name: "Undo" });
+  const chat = page.getByRole("button", { name: /Open Travel planning/ });
+  await chat.click({ button: "left", delay: 700 });
+  await page.getByRole("button", { name: "Archive" }).click();
+  await expect(page.getByText("Archived “Travel planning”")).toBeVisible();
+  await expect(chat).toHaveCount(0);
+  await undo.click(); // fails, so the offer stays
+  await expect(undo).toBeEnabled();
+  await expect(chat).toHaveCount(0);
+  await undo.click();
+  await expect(chat).toBeVisible();
+  await expect(undo).toHaveCount(0);
+
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  for (const [error, done] of [
+    ["Hermes refused this message.", "Message discarded"],
+    ["Hermes refused this edit.", "Edit discarded"],
+  ]) {
+    const card = page.getByText(error);
+    await expect(card).toBeVisible();
+    await page.getByRole("button", { name: "Discard", exact: true }).first().click();
+    await expect(card).toHaveCount(0);
+    await expect(page.getByText(done)).toBeVisible();
+    await page.waitForTimeout(650); // a second tap this soon does nothing
+    await undo.click();
+    await expect(card).toBeVisible();
+    // Leave only the other card for the next round.
+    await page.waitForTimeout(650);
+    await page.getByRole("button", { name: "Discard", exact: true }).first().click();
+    await page.waitForTimeout(650);
+  }
+});
+
 test("shows a label for images that are not saved on the phone", async ({ page }) => {
   await page.goto("/?scenario=saved-images");
   await page.getByRole("button", { name: /Open Design review/ }).click();

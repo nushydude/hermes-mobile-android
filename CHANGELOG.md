@@ -5,6 +5,8 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Undo an archive or a discard (BL-035):** After you archive a chat, or discard a refused message or edit, **Undo** is offered for ten seconds. A refused message comes back as refused, and is not sent again by itself. **Discard unknown** now asks first, because it cannot be undone. Hermes offers no list of archived chats, so older ones can only be found on the PC. Undoing an archive is not yet checked with a live gateway.
+- **Reach and search all your chats (BL-032):** Home loads older chats as you scroll, and a search also looks through the ones that are not loaded. This needs a Hermes gateway that sends its list in pages. With an older one, Home still shows the latest 200 chats and offers the exact title lookup. Not yet checked with a live gateway.
 - **A storage or display error no longer means starting over (BL-031):** If the phone's storage cannot be opened, the start screen offers **Try again**, and settings use their defaults until they can be read. If a screen or a single message cannot be shown, only that part is replaced by a notice with a way back. Before, one such error closed the whole app.
 - **Home says when it is still loading (BL-051):** An empty list said "No sessions yet" before Hermes had answered. It now says that it is loading, waiting for the connection, or could not load.
 - **Home no longer redraws while you type in a chat (BL-030):** Home stays loaded under an open chat and followed every keystroke there. It now reads your drafts when it shows again.
