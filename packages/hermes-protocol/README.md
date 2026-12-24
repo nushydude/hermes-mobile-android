@@ -34,8 +34,12 @@ The caller should merge a `resume` snapshot with still-running streamed content;
 snapshot replaces stale local state. Streamed delta offsets are UTF-16 units.
 If reconnect replay or resume receives the gateway's structured `4001` or `4004` / `not_found` refusal,
 the client removes that session and calls `onSessionUnavailable` once with its ID and sanitized
-reason and code. The caller should remove its associated recent-session state. Other failures still
-fail the connection attempt and follow the normal reconnect policy.
+reason and code. The caller should remove its associated recent-session state.
+Any other JSON-RPC refusal concerns that session alone: the connection and the other sessions stay
+up, the client keeps the refused session's cursor without a subscription, and `onSessionRefused`
+reports it. `openSession` or the next reconnect asks again. Until then, `submit` and `mutate`
+reject for that session and its events are dropped. A lost, timed-out or malformed reply still fails
+the connection attempt and follows the normal reconnect policy.
 If a rebuild snapshot says the turn is still running but the replay prefix is unavailable, the
 gateway may next emit a delta with a nonzero offset. `onPartialUnavailable` identifies the turn,
 segment and offset before that delta is delivered. Present the text as incomplete rather than

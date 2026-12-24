@@ -72,7 +72,7 @@ it("preserves the real reducer stream across refresh, duplicate replay, completi
   }
 });
 
-it.each(["error", "timeout", "malformed"])(
+it.each(["timeout", "malformed"])(
   "retires a subscription after post-resume replay %s",
   async (mode) => {
     const server = new FakeServer();
@@ -80,14 +80,6 @@ it.each(["error", "timeout", "malformed"])(
     const events: Frame[] = [];
     server.custom = (socket, frame) => {
       if (frame.method !== "session.events.since") return false;
-      if (mode === "error")
-        queueMicrotask(() =>
-          socket.frame({
-            jsonrpc: "2.0",
-            id: frame.id,
-            error: { code: -32603, message: "fixture replay failure" },
-          }),
-        );
       if (mode === "malformed")
         queueMicrotask(() =>
           socket.frame({ jsonrpc: "2.0", id: frame.id, result: { events: [] } }),
@@ -209,7 +201,7 @@ it("reconnects from the delivered cursor when refresh replay fails", async () =>
           socket.frame({
             jsonrpc: "2.0",
             id: frame.id,
-            error: { code: -32603, message: "replay failed" },
+            result: { events: "malformed" },
           }),
         );
         return true;
@@ -226,7 +218,7 @@ it("reconnects from the delivered cursor when refresh replay fails", async () =>
         payload: { turn_id: "turn", segment: 0, offset: 0, text: "recovered" },
       },
     ];
-    await expect(client.refreshSession("s")).rejects.toThrow("replay failed");
+    await expect(client.refreshSession("s")).rejects.toThrow("Invalid replay response");
     await until(() => client.connectionState === "ready" && server.sockets.length === 2);
     expect(
       server.calls.filter((f) => f.method === "session.events.since").at(-1)?.params.last_sequence,
@@ -274,7 +266,7 @@ it("fences socket frames immediately while transport close is pending", async ()
       socket.frame({
         jsonrpc: "2.0",
         id: frame.id,
-        error: { code: -32603, message: "replay failed" },
+        result: { events: "malformed" },
       }),
     );
     return true;
@@ -372,7 +364,7 @@ it("retires an alias-resolved acquisition when initial replay fails", async () =
         socket.frame({
           jsonrpc: "2.0",
           id: frame.id,
-          error: { code: -32603, message: "replay failed" },
+          result: { events: "malformed" },
         }),
       );
       return true;
@@ -382,7 +374,7 @@ it("retires an alias-resolved acquisition when initial replay fails", async () =
   const client = make(server, { onEvent: (e) => events.push(e), backoff: () => 10000 });
   try {
     await client.connect();
-    await expect(client.openSession("alias")).rejects.toThrow("replay failed");
+    await expect(client.openSession("alias")).rejects.toThrow("Invalid replay response");
     expect(server.calls.find((f) => f.method === "session.events.since")?.params.session_id).toBe(
       "owner",
     );

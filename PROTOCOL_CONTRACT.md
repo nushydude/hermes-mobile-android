@@ -284,14 +284,30 @@ when that limit is reached, and offers exact-title lookup for older sessions. Lo
 therefore covers the loaded inventory, not unlimited gateway history. This refines PLAN.md's
 unqualified search requirement without changing the gateway or inventing RPC parameters.
 
+## Refused sessions (24 December 2026, client behaviour)
+
+A JSON-RPC error in reply to `session.resume` is an answer about that session, so the client keeps
+the socket and every other session. This was tested with synthetic fixtures only. Which errors a live
+gateway returns here is not yet observed.
+
+- A refused resume acquires nothing. The client keeps the session's cursor, ignores events for it and
+  asks again on the next open or reconnect. The app shows **Retry loading history** and leaves the
+  chat's queued messages waiting.
+- A refused refresh keeps the earlier subscription. A refused rebuild after a replay gap releases it
+  with `session.detach`, because continuing would leave rows missing.
+- A refused `session.events.since` costs only the live prefix: the client falls back to the resume
+  snapshot. During reconnect, `not_found` still removes the session without a second request.
+- A lost, timed-out or malformed reply still recycles the socket, because a subscription may exist
+  that the client cannot name.
+
 ## Adversarial recovery verification — 16 November 2026
 
 The live `recovery-live.test.ts` test used only its own disposable GUI sessions. After deleting
 one session while retaining its client subscription, `session.events.since` returned **4001**
 with structured `data.reason: "not_found"`. An initial repair that expected only 4004 failed
 this check. Recovery now isolates this specific refusal for 4001 or 4004, removes that retained
-subscription, and continues recovering other sessions. Unrelated 4001 refusals still fail the
-connection attempt. The repaired client reconnected to `ready` and submitted successfully to
+subscription, and continues recovering other sessions. (At the time, unrelated 4001 refusals still
+failed the connection attempt; the client changed on 24 December 2026, see below.) The repaired client reconnected to `ready` and submitted successfully to
 the healthy session. Its remaining own test sessions were archived.
 
 `prompt.receipt {session_id, admission_id, include_result:true}` was also exercised against the

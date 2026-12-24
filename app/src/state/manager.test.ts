@@ -1752,6 +1752,67 @@ it("continues reopening healthy sessions after an initial missing session", asyn
   manager.dispose();
 });
 
+it("keeps other chats and queued messages moving when the gateway refuses one chat", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  client.opts.onState("offline");
+  await manager.openSession("good");
+  await manager.openSession("bad");
+  await manager.send("bad", "wait for this chat");
+  await manager.send("good", "send this now");
+  const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+  const opened: string[] = [];
+  let refuse = true;
+  client.openSession = async (id: string) => {
+    opened.push(id);
+    if (id === "bad" && refuse) throw new JsonRpcGatewayError("denied", { code: 4001 });
+    return { session_id: id, execution_generation: 1 };
+  };
+  client.opts.onState("ready");
+  await flush();
+  await flush();
+  expect(opened.slice(0, 2)).toEqual(["bad", "good"]);
+  expect(client.submissions.map((item: any) => item.text)).toEqual(["send this now"]);
+  expect(manager.getState().connection).toBe("ready");
+  expect(manager.getState().historyOpenError).toBe(true);
+  expect(manager.getState().outbox).toEqual([
+    expect.objectContaining({ session_id: "bad", text: "wait for this chat" }),
+  ]);
+  expect(manager.getState().outbox[0].error).toBeUndefined();
+  expect(manager.getState().chats.bad.localMessages[0].status).not.toBe("failed");
+  // Each pass asks for the refused chat once: on reopening it, then for its message.
+  expect(opened.filter((id) => id === "bad").length).toBeLessThanOrEqual(3);
+
+  refuse = false;
+  await manager.openSession("bad");
+  await flush();
+  expect(client.submissions.map((item: any) => item.text)).toEqual([
+    "send this now",
+    "wait for this chat",
+  ]);
+  expect(manager.getState().outbox).toEqual([]);
+  manager.dispose();
+});
+
+it("offers a retry when the gateway refuses the open chat while connected", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  await manager.openSession("open");
+  client.opts.onSessionRefused("background");
+  expect(manager.getState().historyOpenError).toBe(false);
+  client.opts.onSessionRefused("open");
+  expect(manager.getState().historyOpenError).toBe(true);
+  manager.dispose();
+});
+
 it("does not reopen a proven alias removed from the in-flight recent list", async () => {
   mocks.secure.set("hermes.baseUrl", "https://a.test");
   mocks.secure.set("hermes.token", "fixture");

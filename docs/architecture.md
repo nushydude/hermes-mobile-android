@@ -57,6 +57,7 @@ secure UI and cancellation. These rules are unrelated to new external account si
 3. Retry ambiguous delivery with the same ID. Do not infer identity from matching message text.
 4. Reconcile authoritative rows/receipts; retain unmatched saved text conservatively.
 5. Reconnect with per-session sequence/epoch replay, then resume. Rebuild after a gap or changed epoch.
+   A chat the gateway refuses is set aside with a retry; the others still connect and send.
 6. Fence stale async work by endpoint, session, revision/generation and resource ownership.
 
 Queued and unknown admissions have different controls. A started admission is not shown as queued.

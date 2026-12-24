@@ -57,6 +57,9 @@ export interface ClientOptions {
   onSnapshot?: (sessionId: string, snapshot: Snapshot, reason: "resume" | "rebuild") => void;
   /** A session was definitively unavailable during acquisition or reconnect. */
   onSessionUnavailable?: (sessionId: string, detail: { reason: "not_found"; code: number }) => void;
+  /** The gateway refused to resume a session that was open, so its events have
+   * stopped. Other sessions are unaffected. Call openSession to ask again. */
+  onSessionRefused?: (sessionId: string) => void;
   /** An active turn's earlier streamed text is unavailable after a gap. The
    * following delta retains its original non-zero offset; do not claim the
    * visible stream is complete until the authoritative completion arrives. */
@@ -91,12 +94,13 @@ interface SessionState {
   replayEpoch: string | null;
   revision: number;
   generation: number;
+  /** Absent until the first resume succeeds, and again after the gateway refuses one. */
   snapshot?: Snapshot;
   hold: GatewayEvent[] | null;
   rebuilding?: Promise<void>;
   cancelled: boolean;
   opening?: Promise<Snapshot>;
-  pendingResume?: { promise: Promise<Snapshot>; generation: number; initial: boolean };
+  pendingResume?: { promise: Promise<Snapshot>; generation: number };
   subscriptionGeneration?: number;
   release?: { key: string; promise: Promise<void> };
   allowMissingPrefix: boolean;
@@ -107,11 +111,6 @@ interface SessionState {
 class SessionDetachedError extends Error {
   constructor() {
     super("Session was detached");
-  }
-}
-class InitialResumeMissingError extends Error {
-  constructor(readonly code: number) {
-    super("Session is unavailable");
   }
 }
 /** An initial acquisition was refused because the requested session is unavailable. */
@@ -602,7 +601,7 @@ export class CanonicalClient {
     };
     this.sessions.set(id, session);
     session.hold = [];
-    const opening = this.finishOpen(session, !!existing);
+    const opening = this.finishOpen(session);
     session.opening = opening;
     try {
       return await opening;
@@ -630,7 +629,7 @@ export class CanonicalClient {
       throw new Error("Session is unavailable");
     if (session.opening) return session.opening;
     session.hold = [];
-    const work = this.finishOpen(session, true);
+    const work = this.finishOpen(session);
     session.opening = work;
     try {
       return await work;
@@ -639,67 +638,100 @@ export class CanonicalClient {
     }
   }
 
-  private async finishOpen(session: SessionState, existing: boolean): Promise<Snapshot> {
+  /** Whether the current socket already holds a subscription for this session. */
+  private isSubscribed(session: SessionState): boolean {
+    return !!session.snapshot && session.subscriptionGeneration === this.generation;
+  }
+
+  /** Forget a session the gateway no longer has. Returns its ID followed by its aliases. */
+  private dropMissing(session: SessionState): string[] {
+    this.sessions.delete(session.id);
+    session.cancelled = true;
+    session.hold = null;
+    const ids = [session.id];
+    for (const [alias, target] of this.aliases)
+      if (target === session.id) {
+        ids.push(alias);
+        this.aliases.delete(alias);
+      }
+    this.unboundEvents = this.unboundEvents.filter(
+      (event) => !event.session_id || !ids.includes(event.session_id),
+    );
+    this.routeUnboundEvents();
+    return ids;
+  }
+
+  /** The gateway answered, and refused this session. Nothing was acquired, so the
+   * socket and every other session stay usable. Keep the cursor: a later open or
+   * reconnect asks again and continues from the last delivered event. */
+  private markRefused(session: SessionState): void {
+    session.snapshot = undefined;
+    session.subscriptionGeneration = undefined;
+    session.hold = null;
+    this.unboundEvents = this.unboundEvents.filter((event) => event.session_id !== session.id);
+    this.routeUnboundEvents();
+  }
+
+  private async finishOpen(session: SessionState): Promise<Snapshot> {
     const previousCursor = session.cursor;
     const previousEpoch = session.replayEpoch;
     const socketGeneration = this.generation;
     const socket = this.socket;
+    const subscribed = this.isSubscribed(session);
+    let resumeRefused = false;
     try {
       let snapshot: Snapshot;
       try {
-        snapshot = await this.resumeSnapshot(session, !existing);
+        snapshot = await this.resumeSnapshot(session);
       } catch (error) {
         if (
-          !existing &&
-          error instanceof InitialResumeMissingError &&
+          error instanceof JsonRpcGatewayError &&
           socketGeneration === this.generation &&
           this.socket === socket &&
           this.channel.connected
         ) {
+          // finishDetach owns the cleanup of a view that was closed meanwhile.
           if (session.cancelled) throw new SessionDetachedError();
-          if (this.sessions.get(session.id) === session) {
-            this.sessions.delete(session.id);
-            session.cancelled = true;
-            const ids = [session.id];
-            for (const [alias, target] of this.aliases) {
-              if (target === session.id) {
-                ids.push(alias);
-                this.aliases.delete(alias);
-              }
-            }
-            this.unboundEvents = this.unboundEvents.filter(
-              (event) => !event.session_id || !ids.includes(event.session_id),
-            );
-            this.routeUnboundEvents();
-            for (const id of ids)
+          if (!isMissingSession(error)) resumeRefused = true;
+          else if (!subscribed) {
+            for (const id of this.dropMissing(session))
               this.opts.onSessionUnavailable?.(id, { reason: "not_found", code: error.code });
             throw new SessionUnavailableError();
           }
         }
         throw error;
       }
-      const reconstruct = !existing || previousEpoch !== snapshot.replay_epoch;
-      this.applySnapshot(session, snapshot, reconstruct && existing ? "rebuild" : "resume");
+      const reconstruct = previousEpoch !== snapshot.replay_epoch;
+      this.applySnapshot(session, snapshot, reconstruct && previousEpoch ? "rebuild" : "resume");
       this.routeUnboundEvents();
       // Refresh keeps the consumer's current baseline and only replays newer
       // events. Initial joins (and changed epochs) reconstruct from the ring.
       if (snapshot.running === true || (!reconstruct && previousCursor < snapshot.last_sequence)) {
         const cursor = reconstruct ? 0 : previousCursor;
-        const replay = await this.channel.request<Replay>("session.events.since", {
-          session_id: session.id,
-          last_sequence: cursor,
-          replay_epoch: snapshot.replay_epoch,
-        } satisfies CanonicalRpcMethods["session.events.since"]["params"]);
+        let replay: Replay | null;
+        try {
+          replay = await this.channel.request<Replay>("session.events.since", {
+            session_id: session.id,
+            last_sequence: cursor,
+            replay_epoch: snapshot.replay_epoch,
+          } satisfies CanonicalRpcMethods["session.events.since"]["params"]);
+          if (
+            !Array.isArray(replay?.events) ||
+            typeof replay.snapshot_required !== "boolean" ||
+            typeof replay.truncated !== "boolean" ||
+            typeof replay.replay_epoch !== "string" ||
+            !numeric(replay.last_sequence)
+          )
+            throw new Error("Invalid replay response");
+        } catch (error) {
+          // The resume succeeded, so this session is subscribed and its durable
+          // transcript is current. A refused replay costs only the live prefix.
+          if (!(error instanceof JsonRpcGatewayError)) throw error;
+          replay = null;
+        }
         if (session.cancelled) throw new SessionDetachedError();
         if (
-          !Array.isArray(replay?.events) ||
-          typeof replay.snapshot_required !== "boolean" ||
-          typeof replay.truncated !== "boolean" ||
-          typeof replay.replay_epoch !== "string" ||
-          !numeric(replay.last_sequence)
-        )
-          throw new Error("Invalid replay response");
-        if (
+          replay &&
           !replay.snapshot_required &&
           !replay.truncated &&
           replay.replay_epoch === snapshot.replay_epoch
@@ -708,12 +740,13 @@ export class CanonicalClient {
           for (const event of replay.events)
             if (!reconstruct || event.execution_generation === snapshot.execution_generation)
               this.applyEvent(event);
-        } else {
+        } else if (snapshot.running === true) {
+          // An idle session has no live text to miss: its transcript is complete.
           session.allowMissingPrefix = true;
           this.opts.onEvent?.({
             type: "session.replay_gap",
             session_id: session.id,
-            payload: { replay_epoch: replay.replay_epoch },
+            payload: { replay_epoch: replay?.replay_epoch ?? snapshot.replay_epoch },
           });
         }
       } else if (!reconstruct) session.cursor = previousCursor;
@@ -722,6 +755,14 @@ export class CanonicalClient {
       session.cursor = Math.max(session.cursor, snapshot.last_sequence);
       return snapshot;
     } catch (error) {
+      if (resumeRefused) {
+        // A refused refresh leaves the earlier subscription live, so deliver
+        // what it sent meanwhile. Otherwise there is no subscription to keep.
+        if (subscribed) this.flushHold(session);
+        else this.markRefused(session);
+        this.routeUnboundEvents();
+        throw error;
+      }
       // Resume may have acquired a subscription even when its reply was lost,
       // malformed, or later replay failed. Retire that socket before dropping
       // ownership; closing also prevents unfenced events from that acquisition.
@@ -732,7 +773,7 @@ export class CanonicalClient {
         this.channel.connected
       )
         this.retireSocket();
-      if (!existing && this.sessions.get(session.id) === session) {
+      if (!previousEpoch && this.sessions.get(session.id) === session) {
         this.sessions.delete(session.id);
         this.unboundEvents = this.unboundEvents.filter((event) => event.session_id !== session.id);
       } else {
@@ -773,25 +814,27 @@ export class CanonicalClient {
     pending: SessionState["pendingResume"],
   ): Promise<void> {
     if (pending) {
-      let receivedSnapshot = false;
       try {
-        const snapshot = await pending.promise;
-        receivedSnapshot = true;
-        if (!this.sessions.has(snapshot.session_id))
-          this.unboundEvents = this.unboundEvents.filter(
-            (event) => event.session_id !== snapshot.session_id,
-          );
-        await this.releaseSnapshot(session, snapshot, pending.generation);
+        let snapshot: Snapshot | undefined;
+        try {
+          snapshot = await pending.promise;
+        } catch (error) {
+          // A refused resume acquired nothing. Only an earlier subscription on
+          // this socket, if there is one, still has to be released.
+          if (!(error instanceof JsonRpcGatewayError)) throw error;
+          snapshot = this.isSubscribed(session) ? session.snapshot : undefined;
+        }
+        if (snapshot) {
+          const owner = snapshot.session_id;
+          if (!this.sessions.has(owner))
+            this.unboundEvents = this.unboundEvents.filter((event) => event.session_id !== owner);
+          await this.releaseSnapshot(session, snapshot, pending.generation);
+        }
       } catch (error) {
         // If a resume times out on a still-live socket, its server-side
         // subscription may have committed without a reply. Closing that socket
         // is the only way to ensure the abandoned subscription is released.
-        if (
-          !(pending.initial && !receivedSnapshot && isMissingSession(error)) &&
-          pending.generation === this.generation &&
-          this.channel.connected
-        )
-          this.socket?.close();
+        if (pending.generation === this.generation && this.channel.connected) this.socket?.close();
         throw error;
       } finally {
         this.unresolvedDetached.delete(session);
@@ -828,21 +871,15 @@ export class CanonicalClient {
     return release;
   }
 
-  private async resumeSnapshot(session: SessionState, initial = false): Promise<Snapshot> {
+  private async resumeSnapshot(session: SessionState): Promise<Snapshot> {
     const generation = this.generation;
     const promise = this.channel.request<Snapshot>("session.resume", {
       session_id: session.id,
       display_projection: true,
     } satisfies CanonicalRpcMethods["session.resume"]["params"]);
-    session.pendingResume = { promise, generation, initial };
+    session.pendingResume = { promise, generation };
     try {
-      let snapshot: Snapshot;
-      try {
-        snapshot = await promise;
-      } catch (error) {
-        if (initial && isMissingSession(error)) throw new InitialResumeMissingError(error.code);
-        throw error;
-      }
+      const snapshot = await promise;
       if (session.cancelled) {
         await this.releaseSnapshot(session, snapshot, generation);
         throw new SessionDetachedError();
@@ -905,19 +942,28 @@ export class CanonicalClient {
     let rebuild = !session.replayEpoch;
     try {
       if (session.replayEpoch) {
-        const replay = await this.channel.request<Replay>("session.events.since", {
-          session_id: session.id,
-          last_sequence: session.cursor,
-          replay_epoch: session.replayEpoch,
-        } satisfies CanonicalRpcMethods["session.events.since"]["params"]);
+        let replay: Replay | null;
+        try {
+          replay = await this.channel.request<Replay>("session.events.since", {
+            session_id: session.id,
+            last_sequence: session.cursor,
+            replay_epoch: session.replayEpoch,
+          } satisfies CanonicalRpcMethods["session.events.since"]["params"]);
+          if (!Array.isArray(replay?.events)) throw new Error("Invalid replay response");
+        } catch (error) {
+          // Without a replay the resume below can still rebuild this session. A
+          // missing session needs no second request to prove that it is gone.
+          if (!(error instanceof JsonRpcGatewayError) || isMissingSession(error)) throw error;
+          replay = null;
+        }
         if (generation !== this.generation) throw new Error("Connection changed during replay");
         if (session.cancelled) return;
-        if (!Array.isArray(replay?.events)) throw new Error("Invalid replay response");
         rebuild =
+          !replay ||
           replay.snapshot_required === true ||
           replay.truncated === true ||
           replay.replay_epoch !== session.replayEpoch;
-        if (!rebuild) for (const event of replay.events) this.applyEvent(event);
+        if (replay && !rebuild) for (const event of replay.events) this.applyEvent(event);
       }
       if (generation !== this.generation) throw new Error("Connection changed during replay");
       const snapshot = await this.resumeSnapshot(session);
@@ -928,33 +974,35 @@ export class CanonicalClient {
       const replayedCursor = session.cursor;
       this.applySnapshot(session, snapshot, rebuild ? "rebuild" : "resume");
       if (!rebuild) session.cursor = replayedCursor;
+      // A session that was refused before can resolve to another ID only now.
+      this.routeUnboundEvents();
       this.flushHold(session);
       if (session.rebuilding) await session.rebuilding;
     } catch (error) {
       if (generation !== this.generation) throw error;
       session.hold = null;
       if (error instanceof SessionDetachedError) return;
-      // Only the gateway's structured, specific not-found refusal proves this
-      // session is gone. Other RPC, protocol and transport failures must still
-      // fail the dial and follow the normal reconnect policy.
-      if (
-        error instanceof JsonRpcGatewayError &&
-        (error.code === 4001 || error.code === 4004) &&
-        object(error.data).reason === "not_found"
-      ) {
-        if (session.cancelled) return;
-        if (generation !== this.generation || this.sessions.get(session.id) !== session)
-          throw error;
-        this.sessions.delete(session.id);
-        session.cancelled = true;
-        for (const [alias, target] of this.aliases)
-          if (target === session.id) this.aliases.delete(alias);
-        this.unboundEvents = this.unboundEvents.filter((event) => event.session_id !== session.id);
-        this.routeUnboundEvents();
-        this.opts.onSessionUnavailable?.(session.id, { reason: "not_found", code: error.code });
-        return;
+      // A refusal is the gateway's answer about this session alone, so it must
+      // not keep the others disconnected. Lost, malformed and timed-out replies
+      // still fail the dial and follow the normal reconnect policy.
+      if (!(error instanceof JsonRpcGatewayError)) {
+        // A session that never opened has no state worth another failed dial.
+        if (!session.replayEpoch && this.sessions.get(session.id) === session)
+          this.sessions.delete(session.id);
+        throw error;
       }
-      throw error;
+      if (session.cancelled) return;
+      if (this.sessions.get(session.id) !== session) throw error;
+      // Only the structured, specific not-found refusal proves the session is
+      // gone. Any other refusal may be temporary: the next open or reconnect
+      // asks again.
+      if (isMissingSession(error)) {
+        this.dropMissing(session);
+        this.opts.onSessionUnavailable?.(session.id, { reason: "not_found", code: error.code });
+      } else {
+        this.markRefused(session);
+        this.opts.onSessionRefused?.(session.id);
+      }
     }
   }
 
@@ -978,6 +1026,9 @@ export class CanonicalClient {
       session.hold.push(event);
       return;
     }
+    // The gateway refused this session, so nothing it still sends can be trusted
+    // to continue what the consumer already shows.
+    if (session && !session.snapshot) return;
     // A resolved owner can emit events before the resume response reveals its
     // ID. Hold these until a pending initial mount can match them to its owner.
     if (
@@ -1124,7 +1175,16 @@ export class CanonicalClient {
       this.applySnapshot(session, snapshot, "rebuild");
       this.flushHold(session);
     } catch (error) {
-      if (!(error instanceof SessionDetachedError)) throw error;
+      if (error instanceof SessionDetachedError) return;
+      if (!(error instanceof JsonRpcGatewayError) || isMissingSession(error)) throw error;
+      if (session.cancelled) return;
+      // The gap cannot be filled. Staying subscribed would continue a transcript
+      // with rows missing, so release this session and let the consumer retry.
+      const { snapshot, subscriptionGeneration } = session;
+      this.markRefused(session);
+      if (snapshot && subscriptionGeneration !== undefined)
+        await this.releaseSnapshot(session, snapshot, subscriptionGeneration);
+      if (!session.cancelled) this.opts.onSessionRefused?.(session.id);
     }
   }
 
@@ -1132,7 +1192,7 @@ export class CanonicalClient {
     submission: Omit<PendingSubmission, "submission_id"> & { submission_id?: string },
   ): Promise<unknown> {
     const id = this.aliases.get(submission.session_id) ?? submission.session_id;
-    if (!this.sessions.has(id)) throw new Error("Resume the session before submitting");
+    if (!this.sessions.get(id)?.snapshot) throw new Error("Resume the session before submitting");
     const pending: PendingSubmission = {
       ...submission,
       session_id: id,
@@ -1182,7 +1242,7 @@ export class CanonicalClient {
   ): Promise<RecordValue> {
     id = this.aliases.get(id) ?? id;
     const session = this.sessions.get(id);
-    if (!session) throw new Error("Resume the session before mutating");
+    if (!session?.snapshot) throw new Error("Resume the session before mutating");
     const params: CanonicalRpcMethods["session.mutate"]["params"] = {
       session_id: id,
       request_id: this.id(),

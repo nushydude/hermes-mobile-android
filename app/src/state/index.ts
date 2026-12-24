@@ -1133,6 +1133,9 @@ export class AppManager {
           if (this.inventoryFlight?.client === client) this.inventoryFlight.again = true;
         }
       },
+      onSessionRefused: (sessionId) => {
+        if (active) this.reportHistoryOpenFailure(client, sessionId, this.navigationRevision);
+      },
       onPartialUnavailable: (sessionId) => {
         if (this.client !== client || !active) return;
         const chat = this.state.chats[sessionId] ?? emptyChat();
@@ -1437,6 +1440,8 @@ export class AppManager {
       } catch (error) {
         if (error instanceof SessionUnavailableError && this.client === client) continue;
         this.reportHistoryOpenFailure(client, sessionId, revision);
+        // The gateway refused this chat alone; the connection still serves the rest.
+        if (error instanceof JsonRpcGatewayError) continue;
         break;
       }
     }
@@ -1453,6 +1458,9 @@ export class AppManager {
     this.draining = true;
     this.drainEpoch = epoch;
     this.drainRequested = false;
+    // Chats the gateway would not open. Nothing of theirs was sent, so their items
+    // stay queued for the next pass and must not hold up other chats in this one.
+    const refused = new Set<string>();
     try {
       while (
         this.client === client &&
@@ -1467,18 +1475,29 @@ export class AppManager {
         const pick = () =>
           [
             ...this.state.outbox
-              .filter((x) => !x.error)
+              .filter((x) => !x.error && !refused.has(x.session_id))
               .map((item) => ({ kind: "submit" as const, item })),
             ...this.state.queuedEdits
-              .filter((x) => !x.error)
+              .filter((x) => !x.error && !refused.has(x.session_id))
               .map((item) => ({ kind: "edit" as const, item })),
           ].sort((a, b) => a.item.enqueue_order - b.item.enqueue_order)[0];
         if (this.client !== client || this.endpointEpoch !== epoch) return;
         const selected = pick();
         if (!selected) break;
         try {
-          const snapshot = await client.openSession(selected.item.session_id);
+          const revision = this.navigationRevision;
+          const snapshot = await client
+            .openSession(selected.item.session_id)
+            .catch((error: unknown) => {
+              if (error instanceof JsonRpcGatewayError) return null;
+              throw error;
+            });
           if (this.client !== client || this.endpointEpoch !== epoch) return;
+          if (!snapshot) {
+            refused.add(selected.item.session_id);
+            this.reportHistoryOpenFailure(client, selected.item.session_id, revision);
+            continue;
+          }
           if (snapshot.session_id !== selected.item.session_id) {
             await this.resolveSessionAlias(selected.item.session_id, snapshot.session_id, client);
             continue;
@@ -2026,6 +2045,13 @@ export class AppManager {
       conversationDiagnostics.sample("session_open_ms", openTimer);
       if (sessionId === snapshot.session_id) await this.persistOpenedHistory();
       if (this.client !== client) return;
+      // Messages wait here when an earlier attempt to open this chat was refused.
+      if (
+        [...this.state.outbox, ...this.state.queuedEdits].some(
+          (item) => item.session_id === snapshot.session_id && !item.error,
+        )
+      )
+        void this.drain();
       return snapshot.session_id;
     } catch (error) {
       this.reportHistoryOpenFailure(client, sessionId, revision);
