@@ -22,7 +22,9 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Application from "expo-application";
 import * as Clipboard from "expo-clipboard";
 import { actionHaptic } from "../components/haptics";
+import { alertCoverage } from "../components/alertCoverage";
 import { monitorStatusText } from "../components/monitorStatus";
+import { useFleetStore } from "../state/fleetStore";
 import {
   notificationPermissionState,
   type PermissionState,
@@ -298,6 +300,7 @@ const monitorModes = [
 ] as const;
 
 function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
+  const { approvalDiscoverySupported } = useFleetStore();
   const monitorMode = useMonitorMode();
   const monitorState = useSyncExternalStore(
     subscribeMonitorStatus,
@@ -368,6 +371,7 @@ function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
         <Text accessibilityLiveRegion="polite" style={styles.description}>
           {monitorStatusText[monitorState]}
         </Text>
+        <Text style={styles.description}>{alertCoverage(approvalDiscoverySupported)}</Text>
         <View
           accessibilityRole="radiogroup"
           accessibilityLabel="Background monitor mode"

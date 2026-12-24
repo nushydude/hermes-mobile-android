@@ -80,6 +80,14 @@ first. An open app shows the request itself, and the alert follows if the owner 
 turns off before answering. That also alerts an owner who switches to a password manager, which was
 preferred to an agent waiting unseen.
 
+The app also looks for approvals in running chats that it is not subscribed to, every two minutes
+while it is open or the monitor runs. Before, an approval in a chat outside the eight most recent
+ones raised no alert in the app. Subscribing to every running chat was not selected, because each
+subscription streams that chat's full output to the phone. A push from the gateway would be faster
+but needs a gateway change. The check assumes that a chat counts as running while an approval waits,
+and that `approval.pending` and live events name a request by the same ID. If the IDs differ, the
+request can alert twice. Settings states what is covered.
+
 ## Evidence
 
 [NOTIFICATIONS.md](../../NOTIFICATIONS.md) and the [hook contract](../../tools/notifications/HOOK_CONTRACT.md)

@@ -2031,6 +2031,29 @@ export class AppManager {
     });
     return flight.promise;
   };
+  /** Whether the gateway sends this connection the chat's live events. */
+  isWatching = (sessionId: string) => !!this.client?.getSession(sessionId);
+  /**
+   * Running chats that send this connection no live events, from one request. Their rows are brought
+   * up to date, because no event says that such a chat started or finished.
+   */
+  listUnwatchedRunning = async (): Promise<SessionRow[]> => {
+    const client = this.requireClient(),
+      epoch = this.endpointEpoch;
+    const { sessions } = await client.request<{ sessions: SessionRow[] }>("session.list", {
+      scope: "live",
+      limit: 200,
+      picker: true,
+    });
+    this.assertEndpointEpoch(epoch);
+    const live = new Map(mergeSessions(sessions, []).map((row) => [row.id, row]));
+    const rows = this.state.sessions.map((row) => {
+      const running = !!live.get(row.id)?.running;
+      return this.isWatching(row.id) || !!row.running === running ? row : { ...row, running };
+    });
+    if (rows.some((row, i) => row !== this.state.sessions[i])) this.update({ sessions: rows });
+    return [...live.values()].filter((row) => row.running && !this.isWatching(row.id));
+  };
   findByTitle = async (title: string) => {
     const revision = this.inventoryRevision;
     const result = await this.request<{ sessions: SessionRow[] }>("session.list", { title });

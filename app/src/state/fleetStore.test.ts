@@ -5,6 +5,7 @@ const m = vi.hoisted(() => ({
   origin: "https://gateway-a.example",
   request: vi.fn(),
   sessions: [] as Array<{ id: string; is_live?: boolean; running?: boolean }>,
+  unwatched: vi.fn(async (): Promise<Array<{ id: string; title?: string }>> => []),
 }));
 
 vi.mock("./index", () => ({
@@ -13,6 +14,7 @@ vi.mock("./index", () => ({
     getConfiguredOrigin: () => m.origin,
     getState: () => ({ sessions: m.sessions }),
     request: m.request,
+    listUnwatchedRunning: m.unwatched,
   },
 }));
 
@@ -507,5 +509,69 @@ describe("fleetStore", () => {
     fleetStore.reset();
     fleetStore.markApprovalReceived("s1", "req-1", m.epoch);
     expect(m.request).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("approvals in chats without live events", () => {
+  const ids = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ id: `s${String(i).padStart(2, "0")}`, title: "Chat" }));
+  const asked = () => m.request.mock.calls.map(([, params]) => params.session_id);
+  beforeEach(() => m.unwatched.mockReset());
+
+  it("asks at most twelve chats at a time and reaches every chat in turn", async () => {
+    m.unwatched.mockImplementation(async () => ids(30));
+    m.request.mockResolvedValue({ approvals: [] });
+    const seen = new Set<string>();
+    for (let check = 0; check < 3; check++) {
+      m.request.mockClear();
+      const found = await fleetStore.findUnwatchedApprovals(m.epoch);
+      expect(found?.running).toHaveLength(30);
+      expect(m.request).toHaveBeenCalledTimes(12);
+      for (const id of asked()) seen.add(id);
+    }
+    expect(seen.size).toBe(30);
+  });
+
+  it("returns what each chat waits for, and leaves out a chat that did not answer", async () => {
+    m.unwatched.mockResolvedValue([
+      { id: "b", title: "Backup" },
+      { id: "a", title: "Audit" },
+      { id: "c", title: "Cleanup" },
+    ]);
+    m.request.mockImplementation(async (_method: string, { session_id }: any) => {
+      if (session_id === "a") throw new Error("Timed out");
+      if (session_id === "c") return {};
+      return { approvals: [{ request_id: "p", command: "rm -r build" }] };
+    });
+    const found = await fleetStore.findUnwatchedApprovals(m.epoch);
+    expect(found?.running).toEqual(["a", "b", "c"]);
+    expect(found?.answers).toMatchObject([
+      { sessionId: "b", title: "Backup", approvals: [{ prompt_id: "p" }] },
+    ]);
+    expect(fleetStore.getSnapshot().approvalDiscoverySupported).not.toBe(false);
+  });
+
+  it("stops asking a gateway that cannot list approvals, until another one is used", async () => {
+    m.unwatched.mockResolvedValue(ids(1));
+    m.request.mockRejectedValue(Object.assign(new Error("Method not found"), { code: -32601 }));
+    expect(await fleetStore.findUnwatchedApprovals(m.epoch)).toBeNull();
+    expect(fleetStore.getSnapshot().approvalDiscoverySupported).toBe(false);
+    expect(await fleetStore.findUnwatchedApprovals(m.epoch)).toBeNull();
+    expect(m.unwatched).toHaveBeenCalledOnce();
+    expect(m.request).toHaveBeenCalledOnce();
+    fleetStore.reset();
+    m.request.mockResolvedValue({ approvals: [] });
+    expect(await fleetStore.findUnwatchedApprovals(m.epoch)).not.toBeNull();
+  });
+
+  it("drops answers that arrive after the gateway changed", async () => {
+    const answer = deferred();
+    m.unwatched.mockResolvedValue(ids(1));
+    m.request.mockReturnValue(answer.promise);
+    const check = fleetStore.findUnwatchedApprovals(m.epoch);
+    await vi.waitFor(() => expect(m.request).toHaveBeenCalledOnce());
+    m.epoch++;
+    answer.resolve({ approvals: [{ request_id: "p" }] });
+    expect(await check).toBeNull();
   });
 });

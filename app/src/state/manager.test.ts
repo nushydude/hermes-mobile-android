@@ -5561,3 +5561,45 @@ describe("editing a queued message", () => {
     manager.dispose();
   });
 });
+
+it("lists running chats without live events and corrects their rows", async () => {
+  mocks.rows = new Map();
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients.at(-1);
+  client.getSession = (id: string) => (id.startsWith("watched") ? {} : undefined);
+  const row = (id: string, running: boolean) => ({ id, title: id, running });
+  (manager as any).update({
+    sessions: [
+      row("watched", true),
+      row("watched-idle", false),
+      row("started", false),
+      row("finished", true),
+    ],
+  });
+  mocks.listCalls = [];
+  mocks.listHook = async () => ({
+    sessions: [
+      row("watched", false),
+      row("watched-idle", true),
+      row("started", true),
+      row("new", true),
+      row("idle", false),
+    ],
+  });
+  const rows = await manager.listUnwatchedRunning();
+  expect(rows.map(({ id }) => id).sort()).toEqual(["new", "started"]);
+  expect(mocks.listCalls).toEqual([{ scope: "live", limit: 200, picker: true }]);
+  // Live events keep watched chats right, so the list does not change them.
+  expect(manager.getState().sessions.map(({ id, running }) => [id, running])).toEqual([
+    ["watched", true],
+    ["watched-idle", false],
+    ["started", true],
+    ["finished", false],
+  ]);
+  mocks.listHook = null;
+  manager.dispose();
+});

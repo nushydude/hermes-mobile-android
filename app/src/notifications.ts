@@ -22,6 +22,8 @@ import { monitorStatus } from "./components/monitorStatus";
 import { formatMonitorPulse } from "./components/monitorPulse";
 import { missionControlNative } from "./components/missionControlNative";
 import { secureRequestChat } from "./components/secureRequest";
+import { APPROVAL_CHECK_MINUTES } from "./components/alertCoverage";
+import { fleetStore } from "./state/fleetStore";
 import type { SecureRequest } from "./types";
 import {
   checkNtfyConnection,
@@ -74,6 +76,12 @@ let monitorWatchInstalled = false,
   monitorFailed = false;
 let clearedMissionSnapshot = false;
 const monitorListeners = new Set<() => void>();
+const CHECK_MS = APPROVAL_CHECK_MINUTES * 60 * 1000;
+/** After a connection, let the recent chats subscribe again first. */
+const CHECK_SETTLE_MS = 10 * 1000;
+let checkTimer: ReturnType<typeof setTimeout> | null = null,
+  checking = false,
+  lastCheck = 0;
 export type DeepLinkAction = "inbox" | "ops";
 const deepLinkListeners = new Set<(action: DeepLinkAction) => void>();
 let pendingDeepLinkAction: DeepLinkAction | null = null;
@@ -569,8 +577,71 @@ function stopService() {
     })
     .catch(() => {});
 }
+function canCheckApprovals() {
+  const { credentialsConfigured, connection } = appManager.getState();
+  return (
+    credentialsConfigured &&
+    connection === "ready" &&
+    (started || AppState.currentState === "active")
+  );
+}
+/** Check the chats without live events while the monitor runs or the app is open. */
+function scheduleApprovalCheck() {
+  if (!canCheckApprovals()) {
+    if (checkTimer) clearTimeout(checkTimer);
+    checkTimer = null;
+    return;
+  }
+  if (checkTimer || checking) return;
+  // A clock that was set back must not postpone the next check beyond the interval.
+  const wait = Math.min(Math.max(CHECK_SETTLE_MS, lastCheck + CHECK_MS - Date.now()), CHECK_MS);
+  checkTimer = setTimeout(() => {
+    checkTimer = null;
+    if (!canCheckApprovals()) return; // the monitor can stop without another event
+    checking = true;
+    lastCheck = Date.now();
+    void checkUnwatchedChats()
+      .catch(() => {})
+      .finally(() => {
+        checking = false;
+        scheduleApprovalCheck();
+      });
+  }, wait);
+}
+async function checkUnwatchedChats() {
+  const origin = appManager.getConfiguredOrigin() ?? "";
+  const found = await fleetStore.findUnwatchedApprovals(appManager.getEndpointEpoch());
+  if (!found) return;
+  await enqueue(async () => {
+    for (const { sessionId, title, approvals } of found.answers) {
+      // A chat opened during the check gets its alerts from live events.
+      if (appManager.isWatching(sessionId)) continue;
+      for (const { kind, prompt_id, question } of approvals)
+        await notifyEventNow(origin, {
+          type: kind === "clarify" ? "clarify.request" : "approval.request",
+          session_id: sessionId,
+          title,
+          unwatched: true,
+          payload: { prompt_id, question },
+        });
+    }
+    if (appManager.getConfiguredOrigin() !== origin) return;
+    // No event reports that such a request was settled, so a later check clears its alert.
+    for (const { notification } of await notifee.getDisplayedNotifications()) {
+      const data = notification?.data;
+      if (!notification?.id || !data?.unwatched || data.origin !== origin) continue;
+      const session = String(data.session);
+      const answer = found.answers.find(({ sessionId }) => sessionId === session);
+      const waiting = answer
+        ? answer.approvals.some(({ prompt_id }) => prompt_id === data.prompt)
+        : found.running.includes(session) || appManager.isWatching(session);
+      if (!waiting) await notifee.cancelNotification(notification.id);
+    }
+  });
+}
 function reconcileService() {
   syncNtfyActive();
+  scheduleApprovalCheck();
   const state = appManager.getState();
   if (!state.credentialsConfigured) {
     pendingDeepLinkAction = null;
@@ -832,35 +903,34 @@ async function notifyEventNow(origin: string, event: any) {
     ].includes(event.type)
   )
     return;
+  const request =
+    (event.type === "approval.request" || event.type === "clarify.request") &&
+    typeof p.prompt_id === "string" &&
+    !!p.prompt_id;
   const key =
     event.type === "subagent.complete"
       ? taskTerminalKey(origin, event)
-      : (event.type === "approval.request" || event.type === "clarify.request") &&
-          typeof p.prompt_id === "string" &&
-          Number.isSafeInteger(event.execution_generation)
+      : request && Number.isSafeInteger(event.execution_generation)
         ? JSON.stringify([origin, session, p.prompt_id, event.execution_generation, event.type])
         : eventKey(origin, event);
-  if (!key) return;
-  if (hasSeen(key)) return;
+  // The check of other chats knows no generation, so it and live events match on the ID alone.
+  const idKey = (by: "live" | "check") =>
+    request ? JSON.stringify([origin, session, p.prompt_id, event.type, by]) : null;
+  const own = event.unwatched ? idKey("check") : key;
+  const other = idKey(event.unwatched ? "live" : "check");
+  if (!own || hasSeen(own) || (other && hasSeen(other))) return;
+  const settle = () => {
+    remember(own);
+    const live = event.unwatched ? null : idKey("live");
+    if (live) remember(live);
+  };
   const corrKeys = gatewayCorrelationKeys(origin, event);
-  if (hasRecentCrossPathKey(recentNtfyCrossKeys, corrKeys)) {
-    remember(key);
-    return;
-  }
-  if (visibleSession(session)) {
-    remember(key);
-    return;
-  }
+  if (hasRecentCrossPathKey(recentNtfyCrossKeys, corrKeys)) return settle();
+  if (visibleSession(session)) return settle();
   await channels();
   if (appManager.getConfiguredOrigin() !== origin) return;
-  if (hasRecentCrossPathKey(recentNtfyCrossKeys, corrKeys)) {
-    remember(key);
-    return;
-  }
-  if (visibleSession(session)) {
-    remember(key);
-    return;
-  }
+  if (hasRecentCrossPathKey(recentNtfyCrossKeys, corrKeys)) return settle();
+  if (visibleSession(session)) return settle();
   const prompt = typeof p.prompt_id === "string" ? p.prompt_id : "";
   const approval = event.type === "approval.request";
   const actions: { title: string; pressAction: { id: string; launchActivity?: string } }[] = [];
@@ -877,15 +947,16 @@ async function notifyEventNow(origin: string, event: any) {
   const info = state.chats[session]?.snapshot?.info;
   const title =
     state.sessions.find((row) => row.id === session)?.title ||
-    (info && typeof info === "object" && "title" in info ? info.title : undefined);
+    (info && typeof info === "object" && "title" in info ? info.title : undefined) ||
+    event.title;
   const copy = notificationText(event.type, p, title);
   await notifee.displayNotification({
     id: prompt
       ? idFor(origin, session, prompt)
       : event.type === "subagent.complete"
-        ? `task:${encodeURIComponent(key)}`
+        ? `task:${encodeURIComponent(own)}`
         : event.type === "tool.output_risk"
-          ? `risk:${encodeURIComponent(key)}`
+          ? `risk:${encodeURIComponent(own)}`
           : `turn:${encodeURIComponent(JSON.stringify([origin, session]))}`,
     title: notificationLiteral(copy.title),
     body: notificationLiteral(copy.body),
@@ -895,6 +966,7 @@ async function notifyEventNow(origin: string, event: any) {
       session,
       prompt,
       generation: String(event.execution_generation ?? ""),
+      ...(event.unwatched ? { unwatched: "1" } : {}),
     },
     android: {
       channelId: channelForEvent(event.type, p),
@@ -905,7 +977,7 @@ async function notifyEventNow(origin: string, event: any) {
     },
   });
   recordCrossPathKeys(recentGatewayCrossKeys, corrKeys);
-  remember(key);
+  settle();
 }
 /**
  * Alert once when an agent waits for a password, secret or code and the app is in the background, or

@@ -140,7 +140,11 @@ wire contract and staged Dashboard work.
 
 ## Notification delivery
 
-The local tier needs a live process/socket and subscribed sessions. Visible-chat alerts are
+The local tier needs a live process and socket. Subscribed sessions (the eight most recent) alert from
+live events. For other running sessions, `notifications.ts` asks for pending approvals every two
+minutes while the app is open or the monitor runs: one `session.list` and at most 12
+`approval.pending` requests, continuing with the next sessions each time. Both sources are
+assumed to use the same request ID, so that one request alerts once. Visible-chat alerts are
 suppressed. An approval alert can open the chat or deny the request, never approve it. A denial
 first revalidates the origin, request, generation and offered choices. A password, secret or code
 request alerts once while the app is in the background; the alert names only the chat and clears when

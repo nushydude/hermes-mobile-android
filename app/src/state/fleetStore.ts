@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { appManager } from "./index";
 import { readAgentRequest } from "../components/agentRequest";
+import { MAX_APPROVAL_SESSIONS } from "../components/alertCoverage";
 
 export interface FleetRosterCounts {
   subagents: number;
@@ -32,6 +33,13 @@ export interface FleetApprovalItem {
   lastCheckedAt?: number | null;
 }
 
+export interface UnwatchedApprovals {
+  /** Running chats that send the app no live events. */
+  running: string[];
+  /** The approvals of each of those chats that this check asked about and that answered. */
+  answers: Array<{ sessionId: string; title: string; approvals: FleetApprovalItem[] }>;
+}
+
 export interface FleetState {
   roster: Record<string, FleetRosterCounts>;
   delegationPaused: boolean;
@@ -52,7 +60,6 @@ export interface FleetState {
 }
 
 const MAX_RECEIVED_ACK_KEYS = 500;
-const MAX_APPROVAL_SESSIONS = 12;
 const MAX_APPROVAL_CONCURRENCY = 4;
 
 function initialState(): FleetState {
@@ -266,6 +273,7 @@ async function mapWithConcurrency<T, R>(
 let state: FleetState = initialState();
 let activeRefresh: object | null = null;
 let rotationCursor = 0;
+let unwatchedCursor = 0;
 const receivedApprovals = new Set<string>();
 const listeners = new Set<() => void>();
 
@@ -645,6 +653,38 @@ export const fleetStore = {
     });
   },
 
+  /**
+   * Look for approvals in running chats that send the app no live events. One call makes one list
+   * request and at most MAX_APPROVAL_SESSIONS approval requests. With more chats, the next call
+   * continues where this one stopped.
+   */
+  async findUnwatchedApprovals(epoch: number): Promise<UnwatchedApprovals | null> {
+    if (appManager.getEndpointEpoch() !== epoch || state.approvalDiscoverySupported === false)
+      return null;
+    const rows = (await appManager.listUnwatchedRunning()).sort((a, b) => (a.id < b.id ? -1 : 1));
+    if (appManager.getEndpointEpoch() !== epoch) return null;
+    const running = rows.map((row) => row.id);
+    const { batch, nextOffset } = selectRotatingBatch(running, unwatchedCursor);
+    const results = await queryApprovalBatch(batch);
+    if (appManager.getEndpointEpoch() !== epoch) return null;
+    unwatchedCursor = nextOffset;
+    if (results.some((r) => r.status === "rejected" && isUnsupportedRpcError(r.reason))) {
+      setState({ ...state, approvalDiscoverySupported: false });
+      return null;
+    }
+    return {
+      running,
+      answers: batch.flatMap((sessionId, i) => {
+        const result = results[i];
+        // A reply without a list is no answer. Reading it as "none" would clear a valid alert.
+        if (result.status === "rejected") return [];
+        if (!Array.isArray((result.value as { approvals?: unknown } | null)?.approvals)) return [];
+        const title = rows.find((row) => row.id === sessionId)?.title ?? "";
+        return [{ sessionId, title, approvals: parseApprovals(result.value, sessionId) }];
+      }),
+    };
+  },
+
   async toggleDelegationPause(paused: boolean, epoch: number): Promise<void> {
     if (appManager.getEndpointEpoch() !== epoch) return;
     const result = await appManager.request<{ paused?: boolean }>("delegation.pause", { paused });
@@ -678,6 +718,7 @@ export const fleetStore = {
   reset(): void {
     activeRefresh = null;
     rotationCursor = 0;
+    unwatchedCursor = 0;
     receivedApprovals.clear();
     setState(initialState());
   },

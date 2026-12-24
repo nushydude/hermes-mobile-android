@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   seen: new Set<string>(),
   shown: new Map<string, any>(),
@@ -52,6 +52,8 @@ const m = vi.hoisted(() => ({
     if (m.openFail) throw Error("open");
   }),
   deny: vi.fn(async (_data: any) => {}),
+  watching: new Set<string>(),
+  findUnwatched: vi.fn(async (_epoch: number): Promise<any> => null),
 }));
 vi.mock("@notifee/react-native", () => ({
   default: {
@@ -129,7 +131,12 @@ vi.mock("./state", () => ({
     initialize: async () => {},
     openSession: m.openSession,
     denyNotificationApproval: m.deny,
+    getEndpointEpoch: () => 1,
+    isWatching: (id: string) => m.watching.has(id),
   },
+}));
+vi.mock("./state/fleetStore", () => ({
+  fleetStore: { findUnwatchedApprovals: m.findUnwatched },
 }));
 vi.mock("./preferences", () => ({
   getMonitorMode: () => m.mode,
@@ -503,7 +510,7 @@ describe("native notification adapter", () => {
     m.state.activeSessionId = "s";
     await notifyEvent("https://example.test", event);
     expect(m.display).not.toHaveBeenCalled();
-    expect(m.seen.size).toBe(1);
+    expect(m.seen.size).toBe(2); // with and without the generation
   });
   it("filters stream events before a blocked native operation", async () => {
     let release!: () => void;
@@ -535,7 +542,7 @@ describe("native notification adapter", () => {
     release();
     await waiting;
     expect(m.display).not.toHaveBeenCalled();
-    expect(m.seen.size).toBe(1);
+    expect(m.seen.size).toBe(2);
     m.seen.clear();
     m.state.activeSessionId = null;
     m.gate = new Promise<void>((r) => {
@@ -557,7 +564,7 @@ describe("native notification adapter", () => {
     m.failDisplay = false;
     await notifyEvent("https://example.test", event);
     expect(m.display).toHaveBeenCalledTimes(2);
-    expect(m.seen.size).toBe(1);
+    expect(m.seen.size).toBe(2);
     expect(m.queries.some((sql) => sql.includes("OFFSET 4096"))).toBe(true);
   });
   it("handles initial link and foreground routing failures", async () => {
@@ -1020,5 +1027,176 @@ describe("native notification adapter", () => {
     expect(m.openSession).toHaveBeenCalledWith("cur-sess", expect.any(Object));
 
     cleanup();
+  });
+});
+
+describe("approvals in chats without live events", () => {
+  const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60 * 1000);
+  const request = { kind: "approval", prompt_id: "p" };
+  const found = (approvals: object[], running = ["s"]) => ({
+    running,
+    answers: [{ sessionId: "s", title: "Backup", approvals }],
+  });
+  let cleanup = () => {};
+  let clock = Date.now();
+  const go = (state: string) => {
+    (AppState as any).currentState = state;
+    for (const listener of [...m.appListeners]) listener(state);
+  };
+  beforeEach(async () => {
+    // Drop a check that an earlier test left on the real clock.
+    m.state.connection = "offline";
+    m.change?.();
+    m.state.connection = "ready";
+    vi.useFakeTimers({ now: (clock += 24 * 60 * 60 * 1000) });
+    m.mode = "off";
+    m.watching.clear();
+    m.findUnwatched.mockReset();
+    m.findUnwatched.mockResolvedValue(found([request]));
+    go("active");
+    cleanup = setupNotifications();
+    await vi.advanceTimersByTimeAsync(0);
+    m.display.mockClear();
+  });
+  afterEach(async () => {
+    m.state.connection = "offline";
+    m.change?.();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+    cleanup();
+  });
+
+  it("alerts within the interval, once, and offers only Review", async () => {
+    await minutes(2);
+    expect(m.display).toHaveBeenCalledOnce();
+    const shown = m.display.mock.calls[0][0];
+    expect(shown.title).toBe("Backup · Approval needed");
+    expect(shown.android.actions.map((action: any) => action.title)).toEqual(["Review"]);
+    expect(shown.data).toMatchObject({ url: "hermesmobile://session/s", prompt: "p" });
+    await minutes(10);
+    // The chat is opened, so live events and snapshots report the same request.
+    await notifyEvent(m.origin, event);
+    await reconcileSnapshot(m.origin, "s", {
+      execution_generation: 2,
+      prompts: [event.payload],
+    });
+    expect(m.display).toHaveBeenCalledOnce();
+    expect(m.shown.size).toBe(1);
+  });
+
+  it("still alerts when a gateway uses a request ID again in a later turn", async () => {
+    await notifyEvent(m.origin, event);
+    await notifyEvent(m.origin, { ...event, seq: 2, execution_generation: 3 });
+    expect(m.display).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not repeat an alert that a live event or ntfy already gave", async () => {
+    m.findUnwatched.mockResolvedValue(found([]));
+    await notifyEvent(m.origin, event);
+    expect(m.display).toHaveBeenCalledOnce();
+    m.findUnwatched.mockResolvedValue(found([request, { ...request, prompt_id: "q" }]));
+    const digest = createHash("sha256").update("s\0q").digest("hex").slice(0, 32);
+    await m.ntfyHandlers.onMessage?.({
+      id: "n1",
+      event: "message",
+      sequence_id: digest,
+      title: "Hermes",
+      message: "Hermes needs your input",
+      click: "hermesmobile://session/s",
+      priority: 4,
+      tags: [`hermes-event:req:${digest}`],
+    });
+    expect(m.display).toHaveBeenCalledTimes(2);
+    await minutes(5);
+    expect(m.findUnwatched.mock.calls.length).toBeGreaterThan(1);
+    expect(m.display).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks once per interval however often the state changes, and never twice at a time", async () => {
+    let answer!: () => void;
+    m.findUnwatched.mockImplementation(
+      () => new Promise((resolve) => (answer = () => resolve(found([])))),
+    );
+    for (let i = 0; i < 60; i++) {
+      m.change?.();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    await minutes(10);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    answer();
+    await minutes(2);
+    expect(m.findUnwatched).toHaveBeenCalledTimes(2);
+    answer();
+  });
+
+  it("checks in the background only while the monitor runs", async () => {
+    go("background");
+    await minutes(10);
+    expect(m.findUnwatched).not.toHaveBeenCalled();
+    m.mode = "always";
+    go("active");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getMonitorStatus()).toBe("running");
+    go("background");
+    await minutes(2);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    m.mode = "off";
+    m.change?.();
+    await minutes(10);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    m.state.connection = "reconnecting";
+    go("active");
+    await minutes(10);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+  });
+
+  it("clears an alert when its request is settled, not when the question was not answered", async () => {
+    await minutes(2);
+    expect(m.shown.size).toBe(1);
+    const [id] = m.shown.keys();
+    // The request for this chat failed, or its turn comes in a later check.
+    m.findUnwatched.mockResolvedValue({ running: ["s"], answers: [] });
+    await minutes(2);
+    // The chat now sends live events, so its snapshot decides.
+    m.findUnwatched.mockResolvedValue({ running: [], answers: [] });
+    m.watching.add("s");
+    await minutes(2);
+    m.findUnwatched.mockResolvedValue(null);
+    await minutes(2);
+    expect(m.shown.has(id)).toBe(true);
+    m.watching.clear();
+    m.findUnwatched.mockResolvedValue(found([]));
+    await minutes(2);
+    expect(m.shown.size).toBe(0);
+  });
+
+  it("clears the alert of a chat that has finished, and leaves other alerts alone", async () => {
+    await notifyEvent(m.origin, { ...event, session_id: "live" });
+    await minutes(2);
+    expect(m.shown.size).toBe(2);
+    m.findUnwatched.mockResolvedValue({ running: [], answers: [] });
+    await minutes(2);
+    expect([...m.shown.values()].map((shown) => shown.data.session)).toEqual(["live"]);
+  });
+
+  it("leaves a chat that was opened during the check to its live events", async () => {
+    m.findUnwatched.mockImplementation(async () => {
+      m.watching.add("s");
+      return found([request]);
+    });
+    await minutes(2);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    expect(m.display).not.toHaveBeenCalled();
+  });
+
+  it("drops an answer from the previous gateway", async () => {
+    m.findUnwatched.mockImplementation(async () => {
+      m.origin = "https://other.test";
+      return found([request]);
+    });
+    await minutes(2);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    expect(m.display).not.toHaveBeenCalled();
   });
 });
