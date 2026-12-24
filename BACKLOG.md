@@ -5,7 +5,7 @@ Canonical, git-tracked backlog for deferred enhancements, performance work, bug 
 ## Conventions
 
 - **Priority:** `P0` (critical), `P1` (high), `P2` (medium), `P3` (low / structural)
-- **Category:** `perf`, `ux`, `cleanup`, `bug`, `feature`, `arch`
+- **Category:** `security`, `perf`, `ux`, `cleanup`, `bug`, `feature`, `arch`
 - **Area:**
   - `android-native`: Android builds, Gradle/prebuild, Expo plugins, Mission Control widget/tile, connectivity module
   - `app-state`: `AppManager`, SQLite cache/outbox/drafts, stores (`fleetStore`, `opsStore`, `projectsStore`, `taskStore`), recovery
@@ -28,6 +28,8 @@ node tools/backlog.mjs add --title "..." --priority P2 --category perf --area ap
 node tools/backlog.mjs status BL-001 done --note "Shipped in commit ..."
 npm run backlog:check
 ```
+
+`--note` adds a dated note and keeps the existing reference.
 
 ## Agent Execution Contract
 
@@ -55,14 +57,90 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 
 | ID | Priority | Category | Area | Effort | Status | Title | Ref / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-008 | P1 | bug | protocol | M | open | Keep the gateway connected when it refuses to open one chat, without leaving that chat's subscription open | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-701). Changes a recorded decision in `PROTOCOL_CONTRACT.md`. `packages/hermes-protocol/src/client.ts`, `app/src/state/index.ts` |
+| BL-009 | P1 | security | app-ui | M | open | Show the chat, command and variable in password and secret prompts, queue overlapping requests, and add **Decline** | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-702). `app/App.tsx`, `app/src/state/index.ts` |
+| BL-010 | P1 | security | notifications | S | in-progress | Replace **Allow once** on approval notifications with **Review** | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-703). Amends ADR 0005 and `NOTIFICATIONS.md`. `app/src/notifications.ts` |
+| BL-011 | P1 | bug | app-state | M | open | Keep the draft of a new chat when creation fails, the user leaves, or Android stops the app | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-704). `app/src/state/index.ts` |
+| BL-012 | P1 | bug | notifications | M | open | Detect a dead ntfy connection from missed keepalives and reconnect from the saved cursor | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-705). `app/src/ntfyClient.ts` |
 | BL-001 | P2 | feature | app-ui | M | open | Build **Review with context** approvals tying each request to agent, project, intended change, diff, and verification status | `docs/audits/2026-12-14-hermes-mobile-audit.md` (Roadmap #2) |
 | BL-002 | P2 | feature | app-state | M | open | Add **Delivery history** timeline for Queued, Sent, Confirmed, and Unknown messages with Steer fallback and last receipt | `docs/audits/2026-12-14-hermes-mobile-audit.md` (Roadmap #3) |
-| BL-003 | P2 | perf | app-state | M | open | Measure send-to-submit persistence latency on larger histories and evaluate isolating durable per-submission records from full cache writes | `docs/audits/2026-12-14-hermes-mobile-audit.md` (Performance investigation), `app/src/state/index.ts` |
+| BL-003 | P2 | perf | app-state | M | open | Measure send-to-submit persistence latency on larger histories and evaluate isolating durable per-submission records from full cache writes | `docs/audits/2026-12-14-hermes-mobile-audit.md` (Performance investigation), `app/src/state/index.ts`. Also covers one row per chat from `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-708) |
 | BL-004 | P2 | feature | sharing | M | open | Wire document and PDF sharing/attachment end to end (`attachDocument` / `validateFileAttachment`, currently `Helper-only`) with preview and content-verified limits | `docs/audits/2026-12-14-hermes-mobile-audit.md` (Roadmap #4, AUD-625), `docs/STATUS.md`, `app/src/components/fileAttachments.ts` |
+| BL-013 | P2 | bug | protocol | S | open | Recover from a temporary 401 or 403 without an app restart, and always offer Retry | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-706). Do with AUD-701. `packages/hermes-protocol/src/client.ts` |
+| BL-014 | P2 | bug | notifications | M | open | Alert when a password, secret or code request arrives while the app is in the background | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-756). Do with AUD-702. `app/src/notifications.ts` |
+| BL-015 | P2 | security | app-ui | M | open | Give approval choices plain labels, confirm **Always allow**, show a busy state and block empty answers | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-713). `app/src/screens/ChatScreen.tsx`, `app/src/components/AttentionInboxSheet.tsx` |
+| BL-016 | P2 | security | app-ui | S | open | Never leave an unrecognised command without a risk line, and cover common destructive commands | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-712). `app/src/components/approvalRisk.ts` |
+| BL-017 | P2 | bug | app-ui | M | open | Make editing a queued message replace it, so the normal Send cannot duplicate it | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-715). `app/src/screens/ChatScreen.tsx`, `app/src/state/index.ts` |
+| BL-018 | P2 | bug | notifications | M | open | Alert on approvals in chats that are not subscribed, and state the coverage in settings | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-711). `app/src/screens/HomeScreen.tsx`, `app/src/state/fleetStore.ts` |
+| BL-019 | P2 | bug | notifications | M | open | Check that the PC ntfy server is ready, retry urgent alerts, and add `doctor` and disable commands | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-737). Reopens AUD-514. `tools/notifications/` |
+| BL-020 | P2 | bug | android-native | M | open | Make plugin and permission changes reach an existing Android project, and fail the build when it is out of date | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-728). Before AUD-740 and FEAT-19. `tools/android/prebuild.mjs`, `app/plugins/` |
+| BL-021 | P2 | arch | android-native | M | open | Build the minified release in CI, check its permissions, and run the location store tests | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-738). `tools/android/check.ps1`, `.github/workflows/ci.yml` |
+| BL-022 | P2 | bug | place-visits | S | open | Retry location sync after a dropped TLS handshake, and stop only for certificate or hostname errors | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-729). `AutomaticSyncPolicy.kt` |
+| BL-023 | P2 | bug | place-visits | M | open | Keep the current visit open when the app restarts during it | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-730). Needs an owner phone check. `PlaceVisitCapture.kt`, `PlaceVisitStore.kt` |
+| BL-024 | P2 | bug | place-visits | M | open | Tell the owner when location capture or sync stops, and repair capture in the background | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-731). `AutomaticReadingCapture.kt`, `PlaceVisitsSettings.tsx` |
+| BL-025 | P2 | bug | place-visits | S | open | Make Retry start a location upload at once instead of waiting out the backoff | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-732). `PlaceVisitSync.kt`, `AutomaticReadingSync.kt` |
+| BL-026 | P2 | perf | app-state | M | open | Keep inline image bytes out of the saved chat cache | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-708). Part a. `app/src/state/index.ts` |
+| BL-027 | P2 | perf | app-state | M | open | Debounce chat list refreshes and save the list without rewriting the chat cache | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-708). Part b. `app/src/state/index.ts` |
+| BL-028 | P2 | perf | app-ui | M | open | Move the composer and streaming row out of the main chat component | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-724). Part a, best done before other `ChatScreen.tsx` items. Measure on a phone first |
+| BL-029 | P2 | perf | app-ui | M | open | Render streaming code as plain text and highlight it once complete | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-722). `app/src/screens/ChatScreen.tsx` |
+| BL-030 | P2 | perf | app-ui | M | open | Stop Home re-rendering while a chat is open above it | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-724). Part b. `app/src/screens/HomeScreen.tsx` |
+| BL-031 | P2 | bug | app-state | M | open | Add Retry for a failed storage open and error boundaries around the app and each screen | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-707). Finishes AUD-504. `app/App.tsx`, `app/src/preferenceDatabase.ts` |
+| BL-032 | P2 | feature | app-state | M | open | Search chats on the gateway and load past the first 200 | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-709). Confirm gateway support first. `app/src/state/index.ts` |
+| BL-033 | P2 | security | app-state | M | open | Add **Disconnect and erase this gateway** | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-710). `app/src/screens/SetupScreen.tsx`, `app/src/state/index.ts` |
+| BL-034 | P2 | security | app-ui | S | open | Show the destination before opening links in messages, and block unexpected schemes | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-714). `app/src/screens/ChatScreen.tsx` |
+| BL-035 | P2 | ux | app-ui | M | open | Add Undo for archive and discard, and a list of archived chats | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-716). Confirm gateway support for listing. `app/src/screens/HomeScreen.tsx` |
+| BL-036 | P2 | ux | app-ui | S | open | Make Android Back close the innermost open item first | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-717). `ChatScreen.tsx`, `OpsScreen.tsx`, `SettingsScreen.tsx` |
+| BL-037 | P2 | ux | app-ui | M | open | Limit the height of the area around the composer so messages stay visible | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-718). `app/src/screens/ChatScreen.tsx` |
+| BL-038 | P2 | ux | voice | S | open | Keep the screen on during a hands-free conversation | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-720). `app/src/components/VoiceSheet.tsx` |
+| BL-039 | P2 | ux | app-ui | M | open | Fix TalkBack labels, touch targets and contrast on the listed controls | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-721). Needs an owner TalkBack pass. `app/src/screens/HomeScreen.tsx` |
+| BL-040 | P2 | bug | app-ui | M | open | List every file and correct totals for diffs over 2,000 lines | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-723). `app/src/components/diffParser.ts`, `DiffView.tsx` |
+| BL-041 | P2 | cleanup | web-fixture | M | open | Add browser tests for approvals, secure prompts and queue actions | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-727). `tools/web/`, `app/App.web.tsx` |
+| BL-042 | P2 | bug | sharing | M | open | Keep saved shares visible when one share fails to import or clean up | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-734). Reopens AUD-507. `HermesSharingModule.kt`, `IncomingShareSheet.tsx` |
+| BL-043 | P2 | security | tools | S | open | Patch three flagged build dependencies, and add Dependabot and a weekly audit | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-739). Do not run `npm audit fix --force`, it downgrades Expo |
+| BL-044 | P2 | arch | notifications | S | open | Choose a replacement for the archived Notifee library and record the decision | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-749). Then add the split migration items |
+| BL-045 | P2 | feature | app-ui | M | open | Show time left on approvals and move to the next one after each decision | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-01). After BL-001. `app/src/components/AttentionInboxSheet.tsx` |
+| BL-046 | P2 | security | app-ui | M | open | Add an optional app lock and hide content in the app switcher | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-20). Was AUD-750 in the draft |
+| BL-047 | P2 | feature | app-state | M | open | Undo or retry the last turn from the phone | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-02). Confirm gateway support for `session.undo` |
+| BL-048 | P2 | feature | release | S | open | Script the APK checks for permissions, signer, version and exports | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-15). `docs/verification.md` |
 | BL-005 | P3 | feature | place-visits | M | open | Wire opt-in **Commute brief** arrival/departure briefing triggers (`placeTriggers.ts`, currently `Helper-only`, switch hidden under AUD-624) with local counts and renewed opt-in | `docs/audits/2026-12-14-hermes-mobile-audit.md` (Roadmap #5, AUD-624), `docs/STATUS.md`, `app/src/components/placeTriggers.ts` |
 | BL-006 | P3 | feature | voice | M | open | Evaluate or pilot streaming sentence-boundary TTS chunking (`streamingTts.ts`, currently `Helper-only`) with cancellation, edit, code-block, and final-reply reconciliation guards | `docs/audits/2026-12-14-hermes-mobile-audit.md` (AUD-625), `docs/STATUS.md`, `app/src/components/streamingTts.ts` |
+| BL-049 | P3 | cleanup | docs | S | open | Correct README and STATUS, which describe voice as review-first | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-719). Matches ADR 0006. `README.md`, `docs/STATUS.md` |
+| BL-050 | P3 | ux | app-ui | M | open | Let tables scroll sideways, add a code wrap toggle and shorten long tool output | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-725). `app/src/screens/ChatScreen.tsx` |
+| BL-051 | P3 | ux | app-ui | S | open | Show loading or offline on Home instead of "No sessions yet" | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-726). `app/src/screens/HomeScreen.tsx` |
+| BL-052 | P3 | bug | android-native | M | open | Make widget freshness accurate after the app stops and during long tasks | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-733). Finishes AUD-605. `MissionControlSnapshot.kt`, `HomeScreen.tsx` |
+| BL-053 | P3 | bug | sharing | S | open | Stop counting new share bytes twice against free space | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-735). Regression from AUD-513. `ShareQuota.kt` |
+| BL-054 | P3 | cleanup | sharing | M | open | Delete preview copies of shared images after sending or discarding | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-736). STOR-006. `app/src/sharing/IncomingShareSheet.tsx` |
+| BL-055 | P3 | security | android-native | S | open | Remove unused permissions from the release app | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-740). After AUD-728. `app/app.json` |
+| BL-056 | P3 | bug | tools | S | open | Archive the smoke test chat when an `--exercise` run fails | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-741). STOR-005. `tools/smoke/probe.ts` |
+| BL-057 | P3 | bug | tools | S | open | Make the Android toolchain setup recover from a partial download, and pin the JDK | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-742). STOR-004. `tools/android/bootstrap.ps1` |
+| BL-058 | P3 | cleanup | protocol | S | open | Make contract sync all-or-nothing and record the upstream commit | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-743). Finishes AUD-510. `tools/sync-contract.mjs` |
+| BL-059 | P3 | bug | place-visits | S | open | Prune expired location readings while the phone is offline | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-744). `AutomaticReadingSync.kt` |
+| BL-060 | P3 | bug | notifications | S | open | Alert on each scheduled job failure when no run ID is sent, and document both extra hooks | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-745). `tools/notifications/plugin/phone-notify/` |
+| BL-061 | P3 | bug | place-visits | S | open | Contain unexpected errors in the location receivers | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-747). `AutomaticReadingCapture.kt`, `PlaceVisitCapture.kt` |
+| BL-062 | P3 | bug | app-state | S | open | Retry or flag a queued message after a non-gateway submit failure | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-748). `app/src/state/index.ts` |
+| BL-063 | P3 | perf | notifications | S | open | Create alert channels once, batch database pruning and save one draft at a time | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-751). `app/src/notifications.ts`, `app/src/state/index.ts` |
+| BL-064 | P3 | ux | app-ui | S | open | Separate Stop from Tasks in the chat header and give it a distinct style | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-752). `app/src/screens/ChatScreen.tsx` |
+| BL-065 | P3 | ux | app-ui | M | open | Show slash command results in the chat and use one readable error format | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-753). `app/src/screens/ChatScreen.tsx` |
+| BL-066 | P3 | security | app-ui | S | open | Show the host and ask before connecting from a setup QR | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-754). `app/src/screens/SetupScreen.tsx` |
+| BL-067 | P3 | cleanup | tools | S | open | Include the remaining native build folders in `cleanup-generated.ps1` | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-755). STOR-003 |
+| BL-068 | P3 | bug | app-state | S | open | Limit the size of chat image responses | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-757). `app/src/state/index.ts` |
+| BL-069 | P3 | feature | app-ui | M | open | Add a command browser with descriptions | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-04). Confirm gateway support for `commands.catalog` |
+| BL-070 | P3 | feature | app-ui | M | open | Mention project files with `@` in the composer | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-05). Confirm gateway support for `complete.path` |
+| BL-071 | P3 | feature | app-ui | M | open | Add saved prompts | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-06) |
+| BL-072 | P3 | feature | app-ui | S | open | Add a Branch button beside Compress | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-07). `app/src/components/ContextXRaySheet.tsx` |
+| BL-073 | P3 | feature | app-ui | S | open | Export a whole conversation with redaction | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-08). Confirm gateway support for `session.export` |
+| BL-074 | P3 | feature | app-ui | M | open | Show usage by chat or agent in Ops | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-09). Confirm gateway support for `insights.get` |
+| BL-075 | P3 | feature | android-native | M | open | Offer recent chats as launcher shortcuts and direct share targets | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-12). After AUD-728 |
+| BL-076 | P3 | feature | tools | S | open | Add a command to rotate the gateway token | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-14). `tools/pc-setup.mjs` |
+| BL-077 | P3 | cleanup | tools | S | open | Lint the app with React hooks rules | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-16) |
+| BL-078 | P3 | cleanup | notifications | S | open | Install the ntfy server with a pinned version and checksum | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-17). `tools/notifications/` |
+| BL-079 | P3 | perf | tools | S | open | Add an optional benchmark baseline check to CI | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-18). `tools/bench/` |
+| BL-080 | P3 | arch | release | M | open | Set up a production signing key and process | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-19). After AUD-728. Needs an owner decision. ADR 0010 |
+| BL-081 | P3 | arch | docs | S | open | Decide whether to support multiple gateways and record it | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-13). ADR |
+| BL-082 | P3 | ux | app-ui | S | open | Declare the dark theme in `app.json` and decide whether to add a light one | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-10). ADR 0007 |
 
 ## Completed
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-007 | P1 | bug | tools | S | done | Make `backlog.mjs status --note` append to Ref / Notes instead of replacing it, and add a `security` category | 2026-12-24: status --note keeps the reference, and security is a category. Covered in tools/backlog.test.mjs; `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-746). Do first, it protects the references below. `tools/backlog.mjs` |

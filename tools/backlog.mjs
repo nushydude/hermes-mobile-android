@@ -11,7 +11,7 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const DEFAULT_BACKLOG_PATH = path.join(REPO_ROOT, "BACKLOG.md");
 
 export const VALID_PRIORITIES = ["P0", "P1", "P2", "P3"];
-export const VALID_CATEGORIES = ["perf", "ux", "cleanup", "bug", "feature", "arch"];
+export const VALID_CATEGORIES = ["security", "perf", "ux", "cleanup", "bug", "feature", "arch"];
 export const VALID_AREAS = [
   "android-native",
   "app-state",
@@ -89,6 +89,13 @@ function normalizeText(value) {
   return String(value ?? "")
     .replace(/\r?\n+/g, " ")
     .trim();
+}
+
+function joinNotes(...parts) {
+  const kept = parts.filter(Boolean);
+  return kept
+    .map((part, i) => (i < kept.length - 1 ? part.replace(/[.;]$/, "") : part))
+    .join("; ");
 }
 
 function sanitizeCell(value) {
@@ -453,11 +460,12 @@ export function updateBacklogStatus(
   }
   if (!found) throw new Error(`Backlog item "${id}" not found.`);
 
+  // Existing notes hold the item's evidence link, so a new note is always added to them.
   const cleanNote = normalizeText(note);
-  let nextNotes = found.notes;
+  const datedNote = cleanNote && `${today}: ${cleanNote}`;
   if (CLOSED_STATUSES.includes(nextStatus)) {
-    nextNotes = cleanNote
-      ? `${today}: ${cleanNote}`
+    const nextNotes = datedNote
+      ? joinNotes(datedNote, found.notes)
       : found.notes
         ? `${today}: ${found.notes}`
         : today;
@@ -467,8 +475,11 @@ export function updateBacklogStatus(
     return updatedItem;
   }
 
-  if (cleanNote) nextNotes = cleanNote;
-  const updatedItem = { ...found, status: nextStatus, notes: nextNotes };
+  const updatedItem = {
+    ...found,
+    status: nextStatus,
+    notes: joinNotes(found.notes, datedNote),
+  };
   activeRows = sortActiveRows([...activeRows, updatedItem]);
   writeAtomic(filePath, serializeWithTables(parsed, activeRows, completedRows));
   return updatedItem;
@@ -504,7 +515,7 @@ function printUsage() {
       "Usage:",
       "  node tools/backlog.mjs [--file <path>] list [--status <s>|all] [--priority <P0-P3>] [--category <cat>] [--area <area>] [--effort <S|M|L>] [--search <q>] [--json]",
       "  node tools/backlog.mjs [--file <path>] add --title <text> --priority <P0-P3> --category <cat> --area <area> --effort <S|M|L> [--status open|in-progress|blocked] [--ref <text>]",
-      "  node tools/backlog.mjs [--file <path>] status <BL-NNN> <open|in-progress|blocked|done|wontfix> [--note <text>]",
+      "  node tools/backlog.mjs [--file <path>] status <BL-NNN> <open|in-progress|blocked|done|wontfix> [--note <text to add>]",
       "  node tools/backlog.mjs [--file <path>] check",
     ].join("\n"),
   );

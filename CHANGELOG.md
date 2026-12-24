@@ -5,6 +5,8 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Backlog references survive status changes (BL-007):** `backlog.mjs status --note` now adds a dated note instead of replacing the item's reference, and items can use a `security` category.
+- Add the [24 December audit](docs/audits/2026-12-24-hermes-mobile-audit.md) and track its findings and proposals as `BL-007` to `BL-082`.
 - Optimise CI: cancel superseded pull request runs, and skip the browser and Android jobs for documentation-only pull requests (Markdown, `docs/`, `LICENSE`). Host checks still run so documentation links stay validated.
 - Refresh the [README](README.md) with a centred hero, badges, a feature summary, a connection diagram and a hands-free voice gallery using existing screenshots and design renders.
 - Add a canonical git-tracked project backlog system ([`BACKLOG.md`](BACKLOG.md), `tools/backlog.mjs`, `tools/backlog.test.mjs`), seed initial deferred roadmap/helper-only items (`BL-001`..`BL-006`), expose `npm run backlog` / `npm run backlog:check` and include `tools/backlog.test.mjs` in `npm run test:host`, and link the **Agent Execution Contract** from [`AGENTS.md`](AGENTS.md), [`docs/README.md`](docs/README.md), and [`docs/verification.md`](docs/verification.md).

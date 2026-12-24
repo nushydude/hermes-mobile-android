@@ -29,6 +29,7 @@
 
 ## Dated evidence
 
+- [24 December performance, security, scalability and UX audit](audits/2026-12-24-hermes-mobile-audit.md) of 0.4.3 (29), with its findings tracked in the [backlog](../BACKLOG.md).
 - Source audits from [17 November](audits/2026-11-17-source-audit.md), [29 November](audits/2026-11-29-source-audit.md) and [30 November](audits/2026-11-30-source-audit.md), plus [November 17 remediation](audits/2026-11-17-remediation.md) and the [storage and release hygiene audit](audits/2026-11-30-storage-release-hygiene.md).
 - [Setup and installation journal](history/PC_SETUP_HISTORY.md), [adversarial review](../ADVERSARIAL_REVIEW.md), [stability audit](../CODEBASE_AUDIT.md) and [performance audit](../PERFORMANCE_AUDIT.md).
 
