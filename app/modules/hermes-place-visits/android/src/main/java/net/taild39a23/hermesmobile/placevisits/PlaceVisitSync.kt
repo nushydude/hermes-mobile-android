@@ -212,6 +212,8 @@ internal object PlaceVisitSync {
   }
 
   internal data class Response(val status: Int, val body: String)
+  /** The workers send through this, so that a test can answer without a server. */
+  @Volatile internal var send: (origin: String, path: String, body: String, token: String?) -> Response = ::post
   internal fun post(origin: String, path: String, body: String, token: String?): Response {
     val connection = URL(origin + path).openConnection() as HttpsURLConnection
     try {
@@ -284,7 +286,7 @@ class PlaceVisitSyncWorker(context: Context, params: WorkerParameters) : Worker(
         return Result.failure()
       }
       val response = try {
-        PlaceVisitSync.post(credential.origin, "/api/place-visits/v1/sync", body, credential.token)
+        PlaceVisitSync.send(credential.origin, "/api/place-visits/v1/sync", body, credential.token)
       } catch (error: java.io.IOException) {
         if (AutomaticSyncPolicy.transportFailure(error) == AutomaticSyncPolicy.Failure.TLS) {
           synchronized(PlaceVisitLock.lock) {

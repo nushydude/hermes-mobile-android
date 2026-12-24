@@ -1,7 +1,10 @@
 package net.taild39a23.hermesmobile.placevisits
 
 import java.io.IOException
+import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
@@ -9,12 +12,30 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AutomaticSyncPolicyTest {
-  @Test fun certificateAndPeerFailuresAreTerminalButNetworkFailuresRetry() {
-    assertEquals(AutomaticSyncPolicy.Failure.TLS, AutomaticSyncPolicy.transportFailure(SSLHandshakeException("synthetic")))
-    assertEquals(AutomaticSyncPolicy.Failure.TLS, AutomaticSyncPolicy.transportFailure(SSLPeerUnverifiedException("synthetic")))
-    assertEquals(AutomaticSyncPolicy.Failure.RETRY, AutomaticSyncPolicy.transportFailure(SocketTimeoutException()))
-    assertEquals(AutomaticSyncPolicy.Failure.RETRY, AutomaticSyncPolicy.transportFailure(IOException()))
-    assertEquals(AutomaticSyncPolicy.Failure.RETRY, AutomaticSyncPolicy.transportFailure(SSLException("other")))
+  private fun handshake(cause: Throwable?) = SSLHandshakeException("synthetic").apply { cause?.let { initCause(it) } }
+
+  @Test fun certificateAndHostNameFailuresAreTerminal() {
+    for (error in listOf(
+      handshake(CertificateException()),
+      handshake(CertPathValidatorException()),
+      handshake(CertificateException(CertPathValidatorException())),
+      SSLException(CertificateException()),
+      SSLPeerUnverifiedException("synthetic"),
+    )) assertEquals(AutomaticSyncPolicy.Failure.TLS, AutomaticSyncPolicy.transportFailure(error))
+  }
+  @Test fun interruptedConnectionsRetryAlsoDuringTheHandshake() {
+    for (error in listOf(
+      handshake(null),
+      handshake(SocketException("Connection reset")),
+      SSLException("other"),
+      SocketTimeoutException(),
+      IOException(),
+    )) assertEquals(AutomaticSyncPolicy.Failure.RETRY, AutomaticSyncPolicy.transportFailure(error))
+  }
+  @Test fun aCauseThatRefersBackToItselfEnds() {
+    val first = IOException()
+    first.initCause(IOException(first))
+    assertEquals(AutomaticSyncPolicy.Failure.RETRY, AutomaticSyncPolicy.transportFailure(first))
   }
   @Test fun staleEnrollmentsAndCaptureResultsAreRejected() {
     assertEquals(true, AutomaticSyncPolicy.current("old", "old", 3, 3))

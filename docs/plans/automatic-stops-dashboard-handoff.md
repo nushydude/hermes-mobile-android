@@ -44,8 +44,8 @@ These values are synthetic. `capturedAt` is UTC Unix milliseconds. Validate UUID
   2,160 readings. WorkManager requests periodic work every 15 minutes without a network
   constraint so it can prune offline. A manual upload retry requires connectivity. A batch
   holds up to 32 rows. An exact success acknowledgement clears those rows.
-- Transient transport failures, 429 and 5xx retry. A TLS handshake or peer verification error
-  stops upload and surfaces recovery. A 401 invalidates the matching enrollment. A 403 or 404
+- Transient transport failures, 429 and 5xx retry. A certificate or host name
+  error stops upload and surfaces recovery. A 401 invalidates the matching enrollment. A 403 or 404
   from upload disables Automatic Stops and drops its unsent readings. Manual pause also drops
   unsent readings and fences new uploads. A request already in flight can still reach Dashboard.
   Capture registration and upload have separate recovery controls.

@@ -134,8 +134,9 @@ See [ADR 0013](adr/0013-private-place-visits.md) and the [wire contract](plans/p
 Automatic Stops has separate opt-in, capture registration and upload status. With precise and
 background location granted, Android supplies periodic readings. The app queues timestamped
 coordinates for the paired Dashboard. A failed registration keeps consent and offers a capture
-retry. Terminal TLS failure holds uploads for explicit retry and a current-enrollment 401 requires
-re-pairing. See the [integration handoff](plans/automatic-stops-dashboard-handoff.md) for the mobile
+retry. A certificate or host name failure holds uploads until an explicit retry. A connection lost
+during the TLS handshake is tried again like any other network failure. A current-enrollment 401
+requires re-pairing. See the [integration handoff](plans/automatic-stops-dashboard-handoff.md) for the mobile
 wire contract and staged Dashboard work.
 
 ## Notification delivery

@@ -73,7 +73,7 @@ class AutomaticReadingWorker(context: Context, params: WorkerParameters) : Worke
             }
             is CredentialReadResult.Present -> if (store.generation() != generation) return Result.success()
           }
-          PlaceVisitSync.post(batch.credential.origin, "/api/place-visits/v2/readings", body, batch.credential.token)
+          PlaceVisitSync.send(batch.credential.origin, "/api/place-visits/v2/readings", body, batch.credential.token)
         } catch (error: java.io.IOException) {
           return when (AutomaticSyncPolicy.transportFailure(error)) {
             AutomaticSyncPolicy.Failure.TLS -> { store.fail(batch, "automatic_tls_error"); Result.failure() }
