@@ -172,6 +172,8 @@ if (scenario === "markdown") {
               "| Field | Value |",
               "| --- | --- |",
               "| Project | `lightframe` |",
+              "",
+              "Open [example.invalid/board](https://example.invalid/board), [your **bank**](https://user@other.invalid/login) or [the notes](docs/my%20notes.md).",
             ].join("\n"),
             row_id: 2,
           },

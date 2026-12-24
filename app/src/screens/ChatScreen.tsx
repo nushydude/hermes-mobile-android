@@ -93,6 +93,7 @@ import { useChatReset } from "../components/useChatReset";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { formatUsage, localMessageStatusLabel } from "../components/status";
+import { MessageLinks } from "../components/MessageLinks";
 import { MessageMarkdown } from "../components/MessageMarkdown";
 import { splitStreamingMarkdown } from "../components/streamingMarkdown";
 import { DiffView } from "../components/DiffView";
@@ -1910,42 +1911,44 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         />
       </View>
       <View style={{ flex: 1 }}>
-        <FlatList
-          key={`${endpointEpoch}:${id}`}
-          ref={list}
-          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-          onScrollBeginDrag={() => {
-            cancelFindJump();
-            follow.dragStart();
-            setBottom(false);
-          }}
-          onScrollEndDrag={(event) => {
-            const near = isNearBottom(event.nativeEvent);
-            setBottom(near);
-            follow.dragEnd(findOpenRef.current ? false : near);
-          }}
-          onMomentumScrollBegin={() => follow.momentumStart()}
-          onMomentumScrollEnd={(event) => {
-            const near = isNearBottom(event.nativeEvent);
-            setBottom(near);
-            follow.momentumEnd(findOpenRef.current ? false : near);
-          }}
-          onScrollToIndexFailed={onSearchJumpFailed}
-          data={items}
-          keyExtractor={timelineKey}
-          contentContainerStyle={timelineStyle}
-          ItemSeparatorComponent={TimelineSeparator}
-          keyboardShouldPersistTaps="handled"
-          onLayout={onListSize}
-          onContentSizeChange={onListSize}
-          onScroll={onListScroll}
-          scrollEventThrottle={100}
-          ListHeaderComponent={historyHeader}
-          ListHeaderComponentStyle={items.length ? timelineHeaderStyle : undefined}
-          ListFooterComponent={timelineFooter}
-          ListFooterComponentStyle={timelineFooter ? timelineFooterStyle : undefined}
-          renderItem={renderTimelineItem}
-        />
+        <MessageLinks chatId={id}>
+          <FlatList
+            key={`${endpointEpoch}:${id}`}
+            ref={list}
+            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+            onScrollBeginDrag={() => {
+              cancelFindJump();
+              follow.dragStart();
+              setBottom(false);
+            }}
+            onScrollEndDrag={(event) => {
+              const near = isNearBottom(event.nativeEvent);
+              setBottom(near);
+              follow.dragEnd(findOpenRef.current ? false : near);
+            }}
+            onMomentumScrollBegin={() => follow.momentumStart()}
+            onMomentumScrollEnd={(event) => {
+              const near = isNearBottom(event.nativeEvent);
+              setBottom(near);
+              follow.momentumEnd(findOpenRef.current ? false : near);
+            }}
+            onScrollToIndexFailed={onSearchJumpFailed}
+            data={items}
+            keyExtractor={timelineKey}
+            contentContainerStyle={timelineStyle}
+            ItemSeparatorComponent={TimelineSeparator}
+            keyboardShouldPersistTaps="handled"
+            onLayout={onListSize}
+            onContentSizeChange={onListSize}
+            onScroll={onListScroll}
+            scrollEventThrottle={100}
+            ListHeaderComponent={historyHeader}
+            ListHeaderComponentStyle={items.length ? timelineHeaderStyle : undefined}
+            ListFooterComponent={timelineFooter}
+            ListFooterComponentStyle={timelineFooter ? timelineFooterStyle : undefined}
+            renderItem={renderTimelineItem}
+          />
+        </MessageLinks>
         {!items.length &&
           (!!chat?.snapshot || !!chat?.creating) &&
           !state.historyOpenError &&

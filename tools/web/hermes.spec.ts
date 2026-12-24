@@ -712,6 +712,38 @@ test("renders dark-theme markdown blockquotes, inline code, links, and tables wi
   expect(userColors.textColor).toBe("rgb(26, 55, 41)");
 });
 
+test("opens a link only when its text says where it leads, or after asking", async ({ page }) => {
+  await page.addInitScript(() => {
+    const opened: string[] = [];
+    (globalThis as any).opened = opened;
+    globalThis.open = ((url: string) => (opened.push(url), null)) as typeof globalThis.open;
+  });
+  const opened = () => page.evaluate(() => (globalThis as any).opened as string[]);
+  await page.goto("/?scenario=markdown");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+
+  await page.getByRole("link", { name: "example.invalid/board" }).click();
+  expect(await opened()).toEqual(["https://example.invalid/board"]);
+  await page.waitForTimeout(650); // a second tap this soon does nothing
+
+  const bank = page.getByRole("link", { name: "your bank" });
+  await bank.dblclick();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByText("other.invalid", { exact: true })).toBeVisible();
+  await expect(sheet.getByText("https://user@other.invalid/login")).toBeVisible();
+  expect(await opened()).toHaveLength(1);
+  await page.waitForTimeout(650);
+  await sheet.getByRole("button", { name: "Open link" }).click();
+  await expect(sheet).toHaveCount(0);
+  expect((await opened())[1]).toBe("https://user@other.invalid/login");
+
+  await page.getByRole("link", { name: "the notes" }).click();
+  await expect(sheet.getByText("docs/my notes.md")).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Copy address" })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: /^Open/ })).toHaveCount(0);
+  expect(await opened()).toHaveLength(2);
+});
+
 test("supports hybrid action-first and type-first Steer UX without empty-params errors", async ({
   page,
 }) => {

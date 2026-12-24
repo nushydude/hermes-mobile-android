@@ -12,6 +12,7 @@ import {
   type MarkdownImagePlaceholderDescription,
   type MarkdownImagePolicyDecision,
 } from "./markdownImagePolicy";
+import { MessageLink, MessageLinkBlock } from "./MessageLinks";
 import { markdownStylesAssistant, markdownStylesUser } from "./markdownStyles";
 import { ui } from "./UI";
 
@@ -181,6 +182,10 @@ function MarkdownImagePlaceholderCard({
   );
 }
 
+/** The text as it is shown. A line break counts, because it can hide the end of an address. */
+const nodeText = (node: ASTNode): string =>
+  /break$/.test(node.type) ? "\n" : (node.content ?? "") + node.children.map(nodeText).join("");
+
 function buildMarkdownRules(
   light: boolean,
   live: boolean,
@@ -236,6 +241,25 @@ function buildMarkdownRules(
         />
       ),
     }),
+    link: (node: ASTNode, children: ReactNode, _parent: unknown, styles: any) => (
+      <MessageLink
+        key={node.key}
+        href={String(node.attributes.href ?? "")}
+        text={nodeText(node)}
+        style={styles.link}
+      >
+        {children}
+      </MessageLink>
+    ),
+    blocklink: (node: ASTNode, children: ReactNode, _parent: unknown, styles: any) => (
+      <MessageLinkBlock
+        key={node.key}
+        href={String(node.attributes.href ?? "")}
+        style={styles.image}
+      >
+        {children as any}
+      </MessageLinkBlock>
+    ),
     fence: code,
     code_block: code,
   };

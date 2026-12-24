@@ -75,6 +75,10 @@ Chat loads the newest transcript page first, with a page size of 50. The connect
 
 Sent user images render when transcript content contains supported inline image data. The bytes stay in memory only: the saved chat keeps a label in their place until the chat is loaded from the gateway again. Legacy attachment markers produce an unavailable placeholder while preserving the caption. Assistant tool images use the authenticated, session-scoped gateway file API.
 
+Message text is untrusted, since an agent may repeat what it read. Images from other hosts load only
+after a tap. A link opens at once only if its text names the same web host or mail address; otherwise
+the app shows the full address first. Links of any other kind can be copied but not opened.
+
 ## Storage
 
 - SecureStore: versioned gateway origin/token credential pair.
