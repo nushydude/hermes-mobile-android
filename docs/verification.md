@@ -68,6 +68,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | `/?scenario=approvals` | Approvals with each risk level and a question, answered from Chat or the Inbox. |
 | `/?scenario=queued-edit` | Two queued messages to edit, cancel or replace. The page event `hermes-fixture-queue-start` starts the first one. |
 | `/?scenario=recovery` | Local work outside the loaded session inventory. |
+| `/?scenario=saved-images` | A chat restored from the phone, whose images are not saved, and one loaded from Hermes. |
 | `/?scenario=transcript-history` | Sample chats with earlier transcript pages. |
 | `/?scenario=typed-audio` | Typed-reply audio controls backed by synthetic playback. |
 | `/?scenario=places` | Place Visits. Add `&recovery=sync` or set the recovery value to `connection`, `permission`, `pairing`, `capture` or `tls`. |

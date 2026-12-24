@@ -988,6 +988,20 @@ test("blocks passive off-origin markdown images in messages and blockquotes with
   await expect(page.locator("img")).toHaveCount(0);
 });
 
+test("shows a label for images that are not saved on the phone", async ({ page }) => {
+  await page.goto("/?scenario=saved-images");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  await expect(page.getByText("What is in this photo?")).toBeVisible();
+  const label = page.getByText(/^Image not kept on this phone\./);
+  await expect(label).toHaveCount(2);
+  await expect(label.first()).toHaveCSS("color", "rgb(26, 55, 41)"); // on the light user bubble
+  await expect(label.last()).toHaveCSS("color", "rgb(172, 188, 193)");
+  await expect(page.getByLabel("Attached image")).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: /Open Travel/ }).click();
+  await expect(page.getByLabel("Attached image")).toHaveCount(1);
+});
+
 test("omits inactive arrival and departure briefing switch in Place visits settings", async ({
   page,
 }) => {

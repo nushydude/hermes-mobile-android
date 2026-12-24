@@ -60,7 +60,7 @@ import { historyRowKey } from "../state/reducer";
 import { colors } from "../theme";
 import { Button, Card, ui } from "../components/UI";
 import { parseSlash, modelPayload } from "../components/slash";
-import { extractImages, extractUserImages } from "../components/images";
+import { extractImages, extractUserImages, isUnsavedImage } from "../components/images";
 import {
   setShowActivity,
   useShowActivity,
@@ -183,10 +183,18 @@ function historyImages(message: Obj, showActivity: boolean) {
   return message.role === "user" ? extractUserImages(content) : extractImages(content);
 }
 
-function SentImage({ uri }: { uri: string | null }) {
+/** An image that the gateway sent as bytes. */
+function InlineImage({ uri, light }: { uri: string | null; light: boolean }) {
   const [failedUri, setFailedUri] = useState<string | null>(null);
-  if (!uri || uri === failedUri)
-    return <Text style={{ color: colors.ink, fontSize: 13 }}>Image unavailable</Text>;
+  const unsaved = !!uri && isUnsavedImage(uri);
+  if (!uri || unsaved || uri === failedUri)
+    return (
+      <Text style={light ? { color: colors.ink, fontSize: 13 } : ui.muted}>
+        {unsaved
+          ? "Image not kept on this phone. Open this chat while connected to see it."
+          : "Image unavailable"}
+      </Text>
+    );
   return (
     <Image
       source={{ uri }}
@@ -578,16 +586,8 @@ const Message = memo(function Message({
           </View>
         )}
         {extracted.images.map((image, i) =>
-          user ? (
-            <SentImage key={i} uri={image} />
-          ) : image?.startsWith("data:image/") ? (
-            <Image
-              key={i}
-              source={{ uri: image }}
-              accessibilityLabel="Attached image"
-              resizeMode="contain"
-              style={{ width: 220, height: 220 }}
-            />
+          user || image?.startsWith("data:image/") ? (
+            <InlineImage key={i} uri={image} light={user} />
           ) : image ? (
             <ToolImage key={i} sessionId={sessionId} path={image} />
           ) : null,

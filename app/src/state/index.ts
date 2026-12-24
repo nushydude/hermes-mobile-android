@@ -31,6 +31,7 @@ import {
   userSubmissionId,
 } from "./reducer";
 import { ImageReads } from "./imageReads";
+import { savedChats } from "./savedChats";
 import { queuedEditRefusal, savedQueuedDrafts, withAcceptedEdit } from "./queuedEdits";
 import { alertSecureRequest, notifyEvent, reconcileSnapshot } from "../notifications";
 import { limitedText } from "./voiceHttp";
@@ -327,7 +328,7 @@ export class AppManager {
             }),
           )
         : this.state.sessions,
-      chats: work.chats,
+      chats: savedChats(work.chats),
       drafts: work.drafts,
       draftRevision: ++this.draftRevision,
       outbox: this.state.outbox,
@@ -947,6 +948,7 @@ export class AppManager {
             target = parsed.payload;
           }
           target = await this.withDraftCheckpoint(target, origin);
+          target = { ...target, chats: savedChats(target.chats ?? {}) };
         }
         if (binding) {
           this.commitSource = "";
@@ -954,7 +956,7 @@ export class AppManager {
           this.commitTargetPayload = target;
           const unbound = {
             sessions: this.state.sessions,
-            chats: this.state.chats,
+            chats: savedChats(this.state.chats),
             drafts: this.state.drafts,
             outbox: this.state.outbox,
             queuedEdits: this.state.queuedEdits,

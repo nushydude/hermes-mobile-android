@@ -1,3 +1,13 @@
+const UNSAVED = ";base64,bytesNotSavedOnThisPhone";
+
+/** Leaves out the bytes of inline images, but keeps each image's place in the text. */
+export function withoutImageBytes(text: string): string {
+  return text.includes("data:image/")
+    ? text.replace(/(data:image\/[a-z0-9.+-]+);base64,[a-z0-9+/=_-]+/gi, `$1${UNSAVED}`)
+    : text;
+}
+export const isUnsavedImage = (uri: string) => uri.endsWith(UNSAVED);
+
 export function extractImages(value: unknown): {
   text: string;
   images: string[];

@@ -2,6 +2,7 @@ import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { AppState, ChatState, SecureRequest } from "../types";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { emptyChat } from "./reducer";
+import { savedChats } from "./savedChats";
 
 type DraftImages = NonNullable<ChatState["draftAttachments"]>;
 export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
@@ -278,6 +279,33 @@ if (scenario === "markdown-images") {
           },
         ],
       },
+    },
+  };
+}
+if (scenario === "saved-images") {
+  const bytes =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=";
+  const picture = { type: "image_url", image_url: { url: `data:image/png;base64,${bytes}` } };
+  const row = (row_id: number, role: string, text: string) => ({
+    row_id,
+    role,
+    content: [{ type: "text", text }, picture],
+  });
+  const restored = {
+    design: {
+      ...emptyChat(),
+      messages: [
+        row(1, "user", "What is in this photo?"),
+        row(2, "assistant", "This is the crop."),
+      ],
+    },
+  };
+  state = {
+    ...state,
+    chats: {
+      ...state.chats,
+      ...savedChats(restored),
+      travel: { ...emptyChat(), messages: [row(1, "user", "This photo came from Hermes.")] },
     },
   };
 }

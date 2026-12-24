@@ -73,7 +73,7 @@ Home merges live and stored session lists and overlays local work. Filters query
 
 Chat loads the newest transcript page first, with a page size of 50. The connected client uses the server cursor to load earlier messages. Find searches loaded visible messages. Desktop pinning is shared session metadata.
 
-Sent user images render when transcript content contains supported inline image data. Legacy attachment markers produce an unavailable placeholder while preserving the caption. Assistant tool images use the authenticated, session-scoped gateway file API.
+Sent user images render when transcript content contains supported inline image data. The bytes stay in memory only: the saved chat keeps a label in their place until the chat is loaded from the gateway again. Legacy attachment markers produce an unavailable placeholder while preserving the caption. Assistant tool images use the authenticated, session-scoped gateway file API.
 
 ## Storage
 

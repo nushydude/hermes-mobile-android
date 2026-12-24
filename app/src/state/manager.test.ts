@@ -5603,3 +5603,61 @@ it("lists running chats without live events and corrects their rows", async () =
   mocks.listHook = null;
   manager.dispose();
 });
+
+it("keeps image bytes out of the saved chats and shows them again after a reload", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  mocks.rows = new Map();
+  const image = "data:image/jpeg;base64," + "A".repeat(700_000);
+  const snapshot = {
+    session_id: "photos",
+    subscription_id: "x",
+    replay_epoch: "e",
+    last_sequence: 0,
+    execution_generation: 1,
+    running: false,
+    pending: [],
+    prompts: [],
+    display_messages: [1, 2, 3, 4].map((row_id) => ({
+      role: "user",
+      row_id,
+      content: [{ type: "image_url", image_url: { url: image } }],
+    })),
+  };
+  const shown = (manager: AppManager) =>
+    (manager.getState().chats.photos.messages as any[]).map((row) => row.content[0].image_url.url);
+  const first = new AppManager();
+  await first.initialize();
+  await flush();
+  mocks.clients[0].opts.onSnapshot("photos", snapshot, "resume");
+  const sizes: number[] = [];
+  mocks.writeHook = async (value) => void sizes.push(value.length);
+  await first.send("other", "ok");
+  await flush();
+  expect(Math.max(...sizes)).toBeLessThan(10_000);
+  expect(shown(first)).toEqual([image, image, image, image]);
+  first.dispose();
+
+  const second = new AppManager();
+  await second.initialize();
+  await flush();
+  const restored = shown(second);
+  expect(restored).toHaveLength(4);
+  expect(restored.every((uri) => uri.length < 100)).toBe(true);
+  // Opening the chat resumes it. The transcript page that follows leaves the images out.
+  const client = mocks.clients.at(-1)!;
+  vi.spyOn(client, "openSession").mockImplementation(async (id: any) => {
+    client.opts.onSnapshot("photos", snapshot, "resume");
+    return { session_id: id, execution_generation: 1 };
+  });
+  let pages = 0;
+  mocks.transcript = async () => {
+    pages++;
+    return { rows: [1, 2, 3, 4].map((row_id) => ({ row_id, role: "user", text: "" })) };
+  };
+  await second.openSession("photos");
+  await flush();
+  expect(pages).toBe(1);
+  expect(shown(second)).toEqual([image, image, image, image]);
+  second.dispose();
+});
