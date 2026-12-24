@@ -25,7 +25,7 @@ vi.mock("expo-sqlite", () => ({
       return value ? { value } : null;
     },
     runAsync: async (_sql: string, key: string, value: string) => {
-      h.writes.push(value.length);
+      if (!key.startsWith("sessions:")) h.writes.push(value.length); // the full saves
       h.rows.set(key, value);
     },
   }),

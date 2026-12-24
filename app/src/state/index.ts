@@ -209,6 +209,8 @@ export class AppManager {
   private mutations: Promise<void> = Promise.resolve();
   private nextOrdinal = 1;
   private draftRevision = 0;
+  /** Counts saved chat lists, as draftRevision counts saved drafts. */
+  private listRevision = 0;
   private imageReads = new ImageReads();
   private queueMutation<T>(work: () => Promise<T>): Promise<T> {
     const result = this.mutations.catch(() => {}).then(work);
@@ -265,6 +267,8 @@ export class AppManager {
   >();
   private eventTimer: ReturnType<typeof setTimeout> | null = null;
   private cacheTimer: ReturnType<typeof setTimeout> | null = null;
+  private listTimer: ReturnType<typeof setTimeout> | null = null;
+  private listRefreshedAt = -Infinity;
   private cleanup: Array<() => void> = [];
   /** Password, secret and code requests in arrival order. The first one is shown. */
   private secrets: Array<{ request: SecureRequest; settle: (answer: string | Error) => void }> = [];
@@ -315,24 +319,28 @@ export class AppManager {
     this.state = { ...this.state, ...patch };
     this.listeners.forEach((fn) => fn());
   }
+  private savedList = () => ({
+    sessions: this.pinStates.size
+      ? sortSessionRows(
+          this.state.sessions.map((row) => {
+            const pin = this.pinStates.get(row.id);
+            return pin ? { ...row, pinned: pin.confirmed } : row;
+          }),
+        )
+      : this.state.sessions,
+    historyTruncated: this.state.historyTruncated,
+  });
   private persist(): Promise<void> {
     const timer = conversationDiagnostics.startTimer();
     const key = this.baseUrl ? cacheKey(this.baseUrl) : "state";
     const work = withoutEmptyUnstarted(this.state);
     const payload = {
-      sessions: this.pinStates.size
-        ? sortSessionRows(
-            this.state.sessions.map((row) => {
-              const pin = this.pinStates.get(row.id);
-              return pin ? { ...row, pinned: pin.confirmed } : row;
-            }),
-          )
-        : this.state.sessions,
+      ...this.savedList(),
+      listRevision: this.listRevision,
       chats: savedChats(work.chats),
       drafts: work.drafts,
       draftRevision: ++this.draftRevision,
       outbox: this.state.outbox,
-      historyTruncated: this.state.historyTruncated,
       nextOrdinal: this.nextOrdinal,
       queuedEdits: this.state.queuedEdits,
       queuedDrafts: this.savedQueuedDrafts(),
@@ -411,7 +419,55 @@ export class AppManager {
     this.writes = write;
     return write;
   }
-  private async withDraftCheckpoint(payload: any, origin: string) {
+  // The chat list changes far more often than the chats, so it is saved without them.
+  private persistList(): Promise<void> {
+    if (this.commitSource !== null) return this.persist();
+    const origin = this.baseUrl;
+    const data = JSON.stringify({
+      version: 1,
+      origin,
+      revision: ++this.listRevision,
+      ...this.savedList(),
+    });
+    const write = this.writes
+      .catch(() => {})
+      .then(async () => {
+        if (!this.db) throw new Error("Local storage is unavailable");
+        await this.db.runAsync(
+          "INSERT OR REPLACE INTO app_cache (key, value) VALUES (?, ?)",
+          `sessions:${origin}`,
+          data,
+        );
+      });
+    this.writes = write;
+    return write;
+  }
+  /** Adds the list and the drafts that were saved after the last full save. */
+  private async withCheckpoints(payload: any, origin: string) {
+    const list = await this.db!.getFirstAsync<{ value: string }>(
+      "SELECT value FROM app_cache WHERE key = ?",
+      `sessions:${origin}`,
+    );
+    if (list) {
+      try {
+        const saved = JSON.parse(list.value);
+        if (
+          saved.version === 1 &&
+          saved.origin === origin &&
+          Number.isSafeInteger(saved.revision) &&
+          saved.revision > (payload.listRevision ?? 0) &&
+          Array.isArray(saved.sessions)
+        )
+          payload = {
+            ...payload,
+            sessions: saved.sessions,
+            historyTruncated: saved.historyTruncated,
+            listRevision: saved.revision,
+          };
+      } catch {
+        // The full save has an earlier list, and the gateway sends the current one.
+      }
+    }
     const row = await this.db!.getFirstAsync<{ value: string }>(
       "SELECT value FROM app_cache WHERE key = ?",
       `drafts:${origin}`,
@@ -440,6 +496,7 @@ export class AppManager {
       }
     }
     this.draftRevision = Math.max(this.draftRevision, Number(payload.draftRevision) || 0);
+    this.listRevision = Math.max(this.listRevision, Number(payload.listRevision) || 0);
     return payload;
   }
   private scheduleCache() {
@@ -529,7 +586,7 @@ export class AppManager {
                 ? parsed
                 : {};
         }
-        this.restoreCache(await this.withDraftCheckpoint(c, credentials?.origin ?? ""));
+        this.restoreCache(await this.withCheckpoints(c, credentials?.origin ?? ""));
         conversationDiagnostics.sample("cache_restore_ms", restoreTimer);
       } catch {
         this.update({ error: "Local cache could not be read." });
@@ -947,7 +1004,7 @@ export class AppManager {
               throw new Error("Gateway cache is invalid.");
             target = parsed.payload;
           }
-          target = await this.withDraftCheckpoint(target, origin);
+          target = await this.withCheckpoints(target, origin);
           target = { ...target, chats: savedChats(target.chats ?? {}) };
         }
         if (binding) {
@@ -1001,6 +1058,9 @@ export class AppManager {
         candidate = null;
         if (this.eventTimer) clearTimeout(this.eventTimer);
         this.eventTimer = null;
+        if (this.listTimer) clearTimeout(this.listTimer);
+        this.listTimer = null;
+        this.listRefreshedAt = -Infinity;
         this.events = [];
         this.snapshotCutoffs.clear();
         this.transcriptVersions.clear();
@@ -1166,7 +1226,7 @@ export class AppManager {
         }
         void notifyEvent(credentials.origin, event).catch(() => {});
         if (event.type === "sessions.changed") {
-          void this.refreshSessions().catch(() => {});
+          this.refreshSessionsSoon(client);
           return;
         }
         this.events.push(event);
@@ -1990,10 +2050,9 @@ export class AppManager {
       const old = this.state.sessions.find((item) => item.id === row.id);
       return row.pinned == null && old?.pinned != null ? { ...row, pinned: old.pinned } : row;
     });
+    const recovered = listed.filter((row) => this.state.chats[row.id]?.localRecovery);
     const chats = { ...this.state.chats };
-    for (const row of listed) {
-      if (chats[row.id]?.localRecovery) chats[row.id] = { ...chats[row.id], localRecovery: false };
-    }
+    for (const { id } of recovered) chats[id] = { ...chats[id], localRecovery: false };
     this.update({
       chats,
       historyTruncated: stored.sessions.length >= 200,
@@ -2011,8 +2070,22 @@ export class AppManager {
         ),
       ]),
     });
-    await this.persist();
+    await (recovered.length ? this.persist() : this.persistList());
   };
+  /** The gateway announces every change of a chat, so read the list at most once in two seconds. */
+  private refreshSessionsSoon(client: CanonicalClient) {
+    if (this.listTimer) return;
+    // The phone's clock can be set back.
+    const wait = Math.min(2_000, this.listRefreshedAt + 2_000 - Date.now());
+    const refresh = () => {
+      this.listTimer = null;
+      if (this.client !== client) return;
+      this.listRefreshedAt = Date.now();
+      void this.refreshSessions().catch(() => {});
+    };
+    if (wait > 0) this.listTimer = setTimeout(refresh, wait);
+    else refresh();
+  }
   refreshSessions = (): Promise<void> => {
     const client = this.requireClient(),
       epoch = this.endpointEpoch;
@@ -2734,7 +2807,8 @@ export class AppManager {
         ? { activeSessionId: null }
         : {}),
     });
-    await this.persist();
+    // The separately saved list must not keep the title of a deleted chat.
+    await Promise.all([this.persist(), this.persistList()]);
   };
   mutate = async (
     sessionId: string,
@@ -3972,6 +4046,8 @@ export class AppManager {
     this.imageReads.clear();
     if (this.eventTimer) clearTimeout(this.eventTimer);
     if (this.cacheTimer) clearTimeout(this.cacheTimer);
+    if (this.listTimer) clearTimeout(this.listTimer);
+    this.listTimer = null;
     this.eventTimer = null;
     this.cacheTimer = null;
     this.events = [];

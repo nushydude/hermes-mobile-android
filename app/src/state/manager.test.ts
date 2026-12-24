@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   saved: "",
   fail: false,
@@ -71,7 +71,7 @@ vi.mock("expo-sqlite", () => ({
         await block();
       }
       if (mocks.fail) throw Error("disk full");
-      mocks.saved = value;
+      if (!_key.startsWith("sessions:")) mocks.saved = value;
       mocks.rows?.set(_key, value);
     },
   }),
@@ -5660,4 +5660,154 @@ it("keeps image bytes out of the saved chats and shows them again after a reload
   expect(pages).toBe(1);
   expect(shown(second)).toEqual([image, image, image, image]);
   second.dispose();
+});
+
+describe("chat list changes", () => {
+  const changed = { type: "sessions.changed", payload: {} };
+  async function connected() {
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    return { manager, client: mocks.clients.at(-1)! };
+  }
+  afterEach(() => vi.useRealTimers());
+
+  it("reads the list at most twice for ten quick changes and does not save the chats", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    mocks.rows = new Map();
+    const { manager, client } = await connected();
+    mocks.listCalls = [];
+    const keys: string[] = [];
+    const set = mocks.rows.set.bind(mocks.rows);
+    mocks.rows.set = (key, value) => (keys.push(key), set(key, value));
+    for (let n = 0; n < 10; n++) {
+      mocks.storedRows = [{ id: "s", title: `Title ${n}` }];
+      client.opts.onEvent(changed);
+      await flush();
+    }
+    vi.advanceTimersByTime(2_000);
+    await flush();
+    expect(mocks.listCalls).toHaveLength(4); // live and stored rows, twice
+    expect(manager.getState().sessions[0].title).toBe("Title 9");
+    expect(new Set(keys)).toEqual(new Set(["sessions:https://example.test"]));
+
+    vi.advanceTimersByTime(10_000);
+    client.opts.onEvent(changed);
+    expect(mocks.listCalls).toHaveLength(6); // a single change shows at once
+    client.opts.onEvent(changed);
+    manager.dispose();
+    vi.advanceTimersByTime(10_000);
+    expect(mocks.listCalls).toHaveLength(6);
+  });
+
+  it("reads the new gateway's list after a switch and after the clock is set back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    mocks.rows = new Map();
+    const { manager, client } = await connected();
+    client.opts.onEvent(changed);
+    client.opts.onEvent(changed); // the second refresh waits
+    await flush();
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    mocks.storedRows = [{ id: "b", title: "On B" }];
+    await manager.configure({ baseUrl: "https://b.test", token: "fixture-b" });
+    await flush();
+    const b = mocks.clients.at(-1)!;
+    expect(b).not.toBe(client);
+    mocks.storedRows = [{ id: "b", title: "Renamed on B" }];
+    b.opts.onEvent(changed);
+    await flush();
+    expect(manager.getState().sessions[0].title).toBe("Renamed on B");
+
+    vi.setSystemTime(Date.now() - 3_600_000);
+    mocks.storedRows = [{ id: "b", title: "After the clock change" }];
+    b.opts.onEvent(changed);
+    vi.advanceTimersByTime(2_000);
+    await flush();
+    expect(manager.getState().sessions[0].title).toBe("After the clock change");
+    manager.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps each gateway's own list over switches and restarts", async () => {
+    mocks.rows = new Map();
+    mocks.storedRows = [{ id: "a", title: "On A" }];
+    const { manager } = await connected();
+    for (let n = 0; n < 5; n++) await manager.refreshSessions();
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    const go = async (baseUrl: string, title: string) => {
+      mocks.storedRows = [{ id: "x", title }];
+      await manager.configure({ baseUrl, token: "fixture" });
+      await flush();
+      await manager.refreshSessions();
+    };
+    await go("https://b.test", "On B");
+    await go("https://example.test", "On A, later");
+    await go("https://b.test", "On B, later");
+    manager.dispose();
+    mocks.listHook = () => new Promise(() => {});
+    mocks.secure.clear(); // the phone was last connected to B
+    const offline = await connected();
+    const titles = () => offline.manager.getState().sessions.map((row) => row.title);
+    expect(titles()).toEqual(["On A, later"]);
+    await offline.manager.configure({ baseUrl: "https://b.test", token: "fixture" });
+    expect(titles()).toEqual(["On B, later"]);
+    offline.manager.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  it("removes the title of a deleted chat from everything that was saved", async () => {
+    mocks.rows = new Map();
+    mocks.storedRows = [{ id: "s", title: "Private title" }];
+    const { manager } = await connected();
+    expect(JSON.stringify([...mocks.rows])).toContain("Private title");
+    await manager.forgetSession("s", false, true);
+    expect(JSON.stringify([...mocks.rows])).not.toContain("Private title");
+    manager.dispose();
+  });
+
+  it("saves the chats too when a chat with local work is on the gateway again", async () => {
+    mocks.rows = new Map();
+    mocks.storedRows = [{ id: "s", title: "Back" }];
+    const { emptyChat } = await import("./reducer");
+    const { manager } = await connected();
+    const chats = manager.getState().chats;
+    (manager as any).update({ chats: { ...chats, s: { ...emptyChat(), localRecovery: true } } });
+    await (manager as any).persist();
+    await manager.refreshSessions();
+    const saved = JSON.parse(mocks.rows.get("state:https://example.test")!).payload;
+    expect(saved.chats.s.localRecovery).toBe(false);
+    manager.dispose();
+  });
+
+  it("restores whichever list was saved last", async () => {
+    mocks.rows = new Map();
+    mocks.storedRows = [{ id: "s", title: "First" }];
+    const first = await connected();
+    mocks.storedRows = [{ id: "s", title: "From the list" }];
+    await first.manager.refreshSessions();
+    first.manager.dispose();
+    const offline = async () => {
+      mocks.listHook = () => new Promise(() => {});
+      const { manager } = await connected();
+      const title = manager.getState().sessions[0]?.title;
+      return { manager, title };
+    };
+    const second = await offline();
+    expect(second.title).toBe("From the list");
+    // A rename on this phone saves everything, with a list that is newer than the separate one.
+    (second.manager as any).update({ sessions: [{ id: "s", title: "From a full save" }] });
+    await (second.manager as any).persist();
+    second.manager.dispose();
+    const third = await offline();
+    expect(third.title).toBe("From a full save");
+    third.manager.dispose();
+
+    mocks.rows.set("sessions:https://example.test", "not JSON");
+    const fourth = await offline();
+    expect(fourth.title).toBe("From a full save");
+    expect(fourth.manager.getState().error).toBeNull();
+    fourth.manager.dispose();
+  });
 });
