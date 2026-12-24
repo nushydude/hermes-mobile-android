@@ -1,5 +1,5 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
-import type { AppState, ChatState } from "../types";
+import type { AppState, ChatState, SecureRequest } from "../types";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { emptyChat } from "./reducer";
 
@@ -23,6 +23,7 @@ let state: AppState = {
   error: null,
   activeSessionId: null,
   secureRequest: null,
+  secureWaiting: 0,
   sessions: [
     {
       id: "design",
@@ -347,6 +348,38 @@ if (scenario === "review-cue" && typeof globalThis.addEventListener === "functio
     });
   });
 }
+const secrets: SecureRequest[] =
+  scenario === "secure-requests"
+    ? [
+        {
+          id: 1,
+          method: "sudo",
+          params: { session_id: "design", command: "sudo apt-get install --yes graphviz" },
+        },
+        {
+          id: 2,
+          method: "secret",
+          params: {
+            session_id: "travel",
+            env_var: "MAPS_API_KEY",
+            prompt: "Needed to look up train times.",
+          },
+        },
+      ]
+    : [];
+if (secrets.length) state = { ...state, secureRequest: secrets[0], secureWaiting: 1 };
+if (secrets.length)
+  globalThis.addEventListener("hermes-fixture-withdraw-secret", () => {
+    secrets.shift();
+    update({ secureRequest: secrets[0] ?? null, secureWaiting: Math.max(0, secrets.length - 1) });
+  });
+const settleSecret = (request: SecureRequest, value: string) => {
+  secrets.splice(secrets.indexOf(request), 1);
+  globalThis.dispatchEvent(
+    new CustomEvent("hermes-fixture-secret", { detail: { id: request.id, value } }),
+  );
+  update({ secureRequest: secrets[0] ?? null, secureWaiting: Math.max(0, secrets.length - 1) });
+};
 const draftVersions = new Map<string, number>();
 const draftOperations = new Map<string, { token: symbol; kind: "send" | "steer" | "btw" }>();
 const draftOpKey = (epoch: number, sessionId: string, version: number) =>
@@ -392,6 +425,8 @@ export const appManager = {
   initialize: async () => {},
   refreshSessions: async () => {},
   retryConnection: unavailable,
+  answerSecret: settleSecret,
+  declineSecret: (request: SecureRequest) => settleSecret(request, ""),
   openSession: async (id: string) => {
     revision++;
     update({ activeSessionId: id });

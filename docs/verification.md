@@ -214,6 +214,9 @@ an update failure. The owner requested to perform device behaviour testing perso
 - Local notifications while backgrounded/locked, deep links and channel/watch settings. On an approval alert,
   **Review** opens the chat at the request and **Deny** denies it. Check both with the app open on another
   chat, in the background and closed. Android may ask for an unlock before either action.
+- Password, secret and 2FA requests: the prompt names the chat and command, the keyboard opens without hiding
+  **Submit**, Back declines, and TalkBack reads a second request when it replaces the first. Decline a
+  `sudo` request and record whether the waiting command on the PC stops, fails or asks again.
 - PC/ntfy with Hermes Mobile closed, request resolution/clear, path overlap and Windows logon startup.
 - Network loss/reconnect, offline outbox, replay gaps and uncertain-delivery recovery.
 - Gateway restart recovery only in an owner-approved restart window; never restart just to complete this checklist.

@@ -47,8 +47,10 @@ TLS validation remains enabled. The deployment token is never a log field, bundl
 committed artifact. The local setup QR contains the reusable deployment token. The launcher clears
 the display after two minutes. A copy remains usable until the token is rotated or revoked. Home
 Dashboard pairing uses a separate expiring enrollment code. Unsupported Desktop bridge
-requests receive 4404; unknown methods receive -32601. Required sudo/secret input has explicit
-secure UI and cancellation. These rules are unrelated to new external account sign-in.
+requests receive 4404; unknown methods receive -32601. Password, secret and code requests share one
+prompt that names the chat and the command, variable or site. Overlapping requests wait in arrival
+order, and a withdrawn one leaves the others in place. **Decline** sends the contract's empty value;
+a lost connection or changed gateway fails the request instead. These rules are unrelated to new external account sign-in.
 
 ## Durable text delivery and recovery
 

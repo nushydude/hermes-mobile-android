@@ -1,6 +1,7 @@
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { ChatScreen } from "./src/screens/ChatScreen";
+import { SecureRequestModal } from "./src/components/SecureRequestModal";
 import { useAppStore } from "./src/state";
 import { colors } from "./src/theme";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
@@ -38,6 +39,7 @@ export default function App() {
             {active ? <ChatScreen /> : null}
           </>
         )}
+        <SecureRequestModal />
       </SafeAreaView>
     </SafeAreaProvider>
   );

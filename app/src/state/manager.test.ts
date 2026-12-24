@@ -3815,19 +3815,54 @@ it("secure cancellation and late actions belong only to their request", async ()
   await flush();
   const client = mocks.clients[0];
   const first = client.opts.requestSecret("sudo", {}, new AbortController().signal);
-  const firstRejected = expect(first).rejects.toThrow("Superseded");
   const old = manager.getState().secureRequest!;
   const second = client.opts.requestSecret("secret", {}, new AbortController().signal);
-  await firstRejected;
+  manager.declineSecret(old);
+  // The contract's empty answer means declined.
+  await expect(first).resolves.toBe("");
   const current = manager.getState().secureRequest!;
+  expect(current.method).toBe("secret");
   manager.answerSecret(old, "stale");
-  manager.cancelSecret(old);
+  manager.declineSecret(old);
   expect(manager.getState().secureRequest).toBe(current);
-  const secondRejected = expect(second).rejects.toThrow("Request cancelled");
-  manager.cancelSecret(current);
-  await secondRejected;
+  manager.declineSecret(current);
+  await expect(second).resolves.toBe("");
   expect(manager.getState().secureRequest).toBeNull();
   manager.dispose();
+});
+
+it("answers overlapping secure requests in order and withdraws only the aborted one", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://old.example");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  const ask = (session_id: string) => {
+    const abort = new AbortController();
+    return { abort, answer: client.opts.requestSecret("sudo", { session_id }, abort.signal) };
+  };
+  const shown = () => [
+    manager.getState().secureRequest?.params.session_id,
+    manager.getState().secureWaiting,
+  ];
+  const [a, b, c, d] = ["a", "b", "c", "d"].map(ask);
+  expect(shown()).toEqual(["a", 3]);
+  // A withdrawn request that is still waiting must not disturb the one being typed into.
+  const typing = manager.getState().secureRequest;
+  b.abort.abort();
+  await expect(b.answer).rejects.toThrow("cancelled");
+  expect(manager.getState().secureRequest).toBe(typing);
+  expect(shown()).toEqual(["a", 2]);
+  manager.answerSecret(typing!, "for a");
+  await expect(a.answer).resolves.toBe("for a");
+  expect(shown()).toEqual(["c", 1]);
+  c.abort.abort();
+  await expect(c.answer).rejects.toThrow("cancelled");
+  expect(shown()).toEqual(["d", 0]);
+  const rejected = expect(d.answer).rejects.toThrow("disposed");
+  manager.dispose();
+  await rejected;
 });
 
 it("clears only its latest recovered draft warning", async () => {
@@ -3903,15 +3938,14 @@ it("keeps a replacement secret request alive after cancellation and an old abort
   const client = mocks.clients[0];
   const oldAbort = new AbortController();
   const oldPromise = client.opts.requestSecret("sudo", {}, oldAbort.signal);
-  const oldRejected = expect(oldPromise).rejects.toThrow("Request cancelled");
   const old = manager.getState().secureRequest!;
-  manager.cancelSecret(old);
-  await oldRejected;
+  manager.declineSecret(old);
+  await expect(oldPromise).resolves.toBe("");
   const nextPromise = client.opts.requestSecret("secret", {}, new AbortController().signal);
   const next = manager.getState().secureRequest!;
   oldAbort.abort();
   manager.answerSecret(old, "stale");
-  manager.cancelSecret(old);
+  manager.declineSecret(old);
   expect(manager.getState().secureRequest).toBe(next);
   manager.answerSecret(next, "new answer");
   await expect(nextPromise).resolves.toBe("new answer");
@@ -4984,7 +5018,7 @@ describe("AUD-610 manager secureRequest abort settlement", () => {
       controller.signal,
     );
     const displayed = manager.getState().secureRequest;
-    expect(displayed).toEqual({ method: "sudo", params: { session_id: "s1" } });
+    expect(displayed).toMatchObject({ method: "sudo", params: { session_id: "s1" } });
 
     controller.abort();
     await expect(pendingSecret).rejects.toThrow("Request cancelled");

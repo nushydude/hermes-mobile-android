@@ -93,8 +93,13 @@ export interface AppState {
   drafts: Record<string, string>;
   outbox: Array<PendingSubmission & { enqueue_order: number; error?: string }>;
   queuedEdits: QueuedEdit[];
-  secureRequest: {
-    method: "sudo" | "secret" | "vault.code";
-    params: Record<string, unknown>;
-  } | null;
+  /** The password, secret or code request being shown. */
+  secureRequest: SecureRequest | null;
+  /** Later requests, which are shown in arrival order after this one. */
+  secureWaiting: number;
+}
+export interface SecureRequest {
+  id: number;
+  method: "sudo" | "secret" | "vault.code";
+  params: Record<string, unknown>;
 }

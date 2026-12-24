@@ -681,6 +681,79 @@ test("supports hybrid action-first and type-first Steer UX without empty-params 
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
 });
 
+test("a withdrawn request does not pass its typing or taps to the next one", async ({ page }) => {
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-secret", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  await page.goto("/?scenario=secure-requests");
+  const password = page.getByLabel("PC password requested for Design review");
+  await expect(password).toBeFocused();
+  await page.keyboard.type("first half");
+  await page.evaluate(() => dispatchEvent(new Event("hermes-fixture-withdraw-secret")));
+  await page.keyboard.type("second half");
+  const secret = page.getByLabel("Secret requested for Travel planning");
+  await expect(secret).toBeVisible();
+  await expect(page.getByText(/^The earlier request was withdrawn/)).toBeVisible();
+  await expect(secret).not.toBeFocused();
+  await expect(secret).toHaveValue("");
+
+  // The second tap of a double tap must not decline a request that has only just appeared.
+  await page.goto("/?scenario=secure-requests");
+  const decline = page.getByRole("button", { name: "Decline" });
+  await expect(decline).toBeEnabled();
+  await decline.dblclick();
+  await expect(secret).toBeVisible();
+  await expect(page.getByText(/^The earlier request was withdrawn/)).toHaveCount(0);
+  await expect(decline).toBeEnabled();
+  expect(answers).toEqual([{ id: 1, value: "" }]);
+});
+
+test("answers overlapping password and secret requests in order and names their chats", async ({
+  page,
+}) => {
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-secret", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/?scenario=secure-requests");
+  await expect(page.getByRole("heading", { name: "PC password requested" })).toBeVisible();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Design review")).toBeVisible();
+  await expect(dialog.getByText("sudo apt-get install --yes graphviz")).toBeVisible();
+  await expect(dialog.getByText("1 more waiting")).toBeVisible();
+  const password = page.getByLabel("PC password requested for Design review");
+  await expect(password).toBeFocused();
+  await expect(password).toHaveAttribute("type", "password");
+  const submit = page.getByRole("button", { name: "Submit" });
+  await expect(submit).toBeDisabled();
+  await password.fill("not a real password");
+  await submit.click();
+
+  await expect(page.getByRole("heading", { name: "Secret requested" })).toBeVisible();
+  await expect(dialog.getByText("Travel planning")).toBeVisible();
+  await expect(dialog.getByText("MAPS_API_KEY")).toBeVisible();
+  await expect(dialog.getByText("Needed to look up train times.")).toBeVisible();
+  await expect(dialog.getByText(/more waiting/)).toHaveCount(0);
+  const secret = page.getByLabel("Secret requested for Travel planning");
+  await expect(secret).toHaveValue("");
+  await expect(secret).toBeFocused();
+  await expect(submit).toBeDisabled();
+  await page.getByRole("button", { name: "Decline" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(answers).toEqual([
+    { id: 1, value: "not a real password" },
+    { id: 2, value: "" },
+  ]);
+});
+
 test("condenses background skill updates into a subtle, dismissible cue", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/?scenario=review-cue");

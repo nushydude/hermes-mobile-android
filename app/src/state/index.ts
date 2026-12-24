@@ -12,7 +12,7 @@ import {
   type GatewayEvent,
   type PendingSubmission,
 } from "@hermes-mobile/protocol";
-import type { AppState, ChatState, QueuedEdit, SessionRow } from "../types";
+import type { AppState, ChatState, QueuedEdit, SecureRequest, SessionRow } from "../types";
 import {
   compactActivity,
   emptyChat,
@@ -63,6 +63,7 @@ const initial = (): AppState => ({
   outbox: [],
   queuedEdits: [],
   secureRequest: null,
+  secureWaiting: 0,
 });
 const mergeDraftImages = (
   a: ChatState["draftAttachments"] = [],
@@ -234,11 +235,9 @@ export class AppManager {
   private eventTimer: ReturnType<typeof setTimeout> | null = null;
   private cacheTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanup: Array<() => void> = [];
-  private secret: {
-    request: NonNullable<AppState["secureRequest"]>;
-    resolve: (v: string) => void;
-    reject: (e: Error) => void;
-  } | null = null;
+  /** Password, secret and code requests in arrival order. The first one is shown. */
+  private secrets: Array<{ request: SecureRequest; settle: (answer: string | Error) => void }> = [];
+  private secretId = 0;
   private warningVersions = new Map<string, number>();
   private storageWarning: {
     kind: string;
@@ -960,8 +959,7 @@ export class AppManager {
         this.transcriptVersions.clear();
         this.transcriptReads.clear();
         this.draftOperations.clear();
-        this.secret?.reject(new Error("Gateway changed"));
-        this.secret = null;
+        this.rejectSecrets("Gateway changed");
         if (changing || binding) {
           const pending = this.pendingCaches.get(cacheKey(origin));
           this.restoreCache(pending && binding ? JSON.parse(pending.data).payload : target);
@@ -974,6 +972,7 @@ export class AppManager {
           historyOpenError: false,
           error: null,
           secureRequest: null,
+          secureWaiting: 0,
         });
         previous?.close();
         staged.activate();
@@ -1206,26 +1205,18 @@ export class AppManager {
             reject(new Error("Request cancelled"));
             return;
           }
-          this.secret?.reject(new Error("Superseded"));
-          const request = { method, params };
-          const onAbort = () => {
-            if (this.secret?.resolve === settleResolve) {
-              this.secret = null;
-              this.update({ secureRequest: null });
-              reject(new Error("Request cancelled"));
-            }
-          };
-          const settleResolve = (value: string) => {
-            signal.removeEventListener("abort", onAbort);
-            resolve(value);
-          };
-          const settleReject = (error: Error) => {
-            signal.removeEventListener("abort", onAbort);
-            reject(error);
-          };
-          this.secret = { request, resolve: settleResolve, reject: settleReject };
-          this.update({ secureRequest: request });
+          const request = { id: ++this.secretId, method, params };
+          const onAbort = () => this.settleSecret(request, new Error("Request cancelled"));
           signal.addEventListener("abort", onAbort, { once: true });
+          this.secrets.push({
+            request,
+            settle: (answer) => {
+              signal.removeEventListener("abort", onAbort);
+              if (typeof answer === "string") resolve(answer);
+              else reject(answer);
+            },
+          });
+          this.publishSecrets();
         }),
     });
     return {
@@ -3063,20 +3054,25 @@ export class AppManager {
       this.requireClient().getSession(sessionId)?.execution_generation
     );
   }
-  answerSecret = (request: NonNullable<AppState["secureRequest"]>, value: string) => {
-    const pending = this.secret;
-    if (!pending || pending.request !== request) return;
-    this.secret = null;
-    this.update({ secureRequest: null });
-    pending.resolve(value);
-  };
-  cancelSecret = (request: NonNullable<AppState["secureRequest"]>) => {
-    const pending = this.secret;
-    if (!pending || pending.request !== request) return;
-    this.secret = null;
-    this.update({ secureRequest: null });
-    pending.reject(new Error("Request cancelled"));
-  };
+  answerSecret = (request: SecureRequest, value: string) => this.settleSecret(request, value);
+  /** The gateway contract defines an empty answer as declined. */
+  declineSecret = (request: SecureRequest) => this.settleSecret(request, "");
+  private settleSecret(request: SecureRequest, answer: string | Error) {
+    const index = this.secrets.findIndex((pending) => pending.request === request);
+    if (index < 0) return;
+    const [pending] = this.secrets.splice(index, 1);
+    this.publishSecrets();
+    pending.settle(answer);
+  }
+  private publishSecrets() {
+    this.update({
+      secureRequest: this.secrets[0]?.request ?? null,
+      secureWaiting: Math.max(0, this.secrets.length - 1),
+    });
+  }
+  private rejectSecrets(reason: string) {
+    for (const pending of this.secrets.splice(0)) pending.settle(new Error(reason));
+  }
   captureDraft = (sessionId: string): CapturedDraft => ({
     epoch: this.endpointEpoch,
     version: this.draftVersions.get(sessionId) ?? 0,
@@ -3740,8 +3736,7 @@ export class AppManager {
     this.transcriptVersions.clear();
     this.snapshotCutoffs.clear();
     this.cleanup.splice(0).forEach((fn) => fn());
-    this.secret?.reject(new Error("Manager disposed"));
-    this.secret = null;
+    this.rejectSecrets("Manager disposed");
     this.client?.close();
     this.client = null;
     this.listeners.clear();

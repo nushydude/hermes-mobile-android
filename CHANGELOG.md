@@ -6,6 +6,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 ## Unreleased
 
 - **One refused chat no longer disconnects the rest (BL-008):** When the gateway refuses to open or resume a chat, keep the connection and every other chat, show **Retry loading history** on the refused one, and leave its queued messages waiting instead of marking them rejected. Lost or malformed replies still reconnect.
+- **Password and secret prompts say who is asking (BL-009):** Show the chat and the command, variable or site. Overlapping requests now wait in order instead of the second rejecting the first. **Decline** replaces **Cancel** and sends the gateway's declined answer, and **Submit** needs a value.
 - **Approval alerts no longer approve (BL-010):** Replace **Allow once** with **Review**, which opens the chat at the request, because the alert hides the command. **Deny** stays. Remove the code path that approved from an alert, so a button left by an older version sends nothing. Amends [ADR 0005](docs/adr/0005-notifications.md). Phone check pending.
 - **Backlog references survive status changes (BL-007):** `backlog.mjs status --note` now adds a dated note instead of replacing the item's reference, and items can use a `security` category.
 - Add the [24 December audit](docs/audits/2026-12-24-hermes-mobile-audit.md) and track its findings and proposals as `BL-007` to `BL-082`.
