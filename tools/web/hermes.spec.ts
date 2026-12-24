@@ -1007,6 +1007,47 @@ test("blocks passive off-origin markdown images in messages and blockquotes with
   await expect(page.locator("img")).toHaveCount(0);
 });
 
+test("renders only the composer while typing, and only the live text while it streams", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=streaming");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  await expect(page.getByText("The design", { exact: true })).toBeVisible();
+  const input = page.getByRole("textbox", { name: "Message" });
+  await input.click();
+  const renders = () =>
+    page.evaluate(() => (globalThis as any).hermesFixtureRenders() as Record<string, number>);
+  const start = await renders();
+  await input.pressSequentially("hello");
+  const typed = await renders();
+  expect(typed).toEqual({
+    ...start,
+    composer: start.composer + 5,
+    message_input: typed.message_input,
+  });
+
+  const delta = (text: string) =>
+    page.evaluate(
+      (detail) => globalThis.dispatchEvent(new CustomEvent("hermes-fixture-delta", { detail })),
+      text,
+    );
+  for (const word of [" has", " three", " parts."]) await delta(word);
+  await expect(page.getByText("The design has three parts.", { exact: true })).toBeVisible();
+  // The text field measures itself again shortly after typing.
+  expect(await renders()).toEqual({
+    ...typed,
+    live_message: typed.live_message + 3,
+    message_input: expect.any(Number),
+  });
+
+  // Find also searches the text that is still streaming.
+  await page.getByRole("button", { name: "Find in chat" }).click();
+  await page.getByRole("textbox", { name: "Find in loaded messages" }).fill("appendix");
+  await expect(page.getByText("No matches in loaded messages.")).toBeVisible();
+  await delta(" See the appendix.");
+  await expect(page.getByText(/^1 matching message/)).toBeVisible();
+});
+
 test("shows a label for images that are not saved on the phone", async ({ page }) => {
   await page.goto("/?scenario=saved-images");
   await page.getByRole("button", { name: /Open Design review/ }).click();

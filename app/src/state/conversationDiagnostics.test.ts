@@ -109,6 +109,7 @@ describe("conversation diagnostics", () => {
       chat_screen: 10,
       timeline_item: 0,
       live_message: 0,
+      composer: 0,
       message_input: 0,
     });
     report.samples[0].ms = 999;
@@ -120,7 +121,7 @@ describe("conversation diagnostics", () => {
     const empty = {
       events: [],
       samples: [],
-      renders: { chat_screen: 0, timeline_item: 0, live_message: 0, message_input: 0 },
+      renders: { chat_screen: 0, timeline_item: 0, live_message: 0, composer: 0, message_input: 0 },
     };
     expect(d.startTimer()).toBeNull();
     d.sample("session_open_ms", { at: 0, generation: 0 });

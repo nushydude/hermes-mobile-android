@@ -3,6 +3,7 @@ import type { AppState, ChatState, SecureRequest } from "../types";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { emptyChat } from "./reducer";
 import { savedChats } from "./savedChats";
+import { conversationDiagnostics } from "./conversationDiagnostics";
 
 type DraftImages = NonNullable<ChatState["draftAttachments"]>;
 export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
@@ -282,6 +283,27 @@ if (scenario === "markdown-images") {
     },
   };
 }
+if (scenario === "streaming") {
+  (globalThis as any).hermesFixtureRenders = () => {
+    if (!conversationDiagnostics.isEnabled()) conversationDiagnostics.setEnabled(true);
+    return conversationDiagnostics.report().renders;
+  };
+  state = {
+    ...state,
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        running: true,
+        messages: [
+          { role: "user", text: "Summarise the design.", row_id: 1 },
+          { role: "assistant", text: "I will read it first.", row_id: 2 },
+        ],
+        liveText: "The design",
+      },
+    },
+  };
+}
 if (scenario === "saved-images") {
   const bytes =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=";
@@ -438,6 +460,13 @@ if (scenario === "steer" && typeof globalThis.addEventListener === "function") {
         },
       });
     }
+  });
+}
+if (scenario === "streaming" && typeof globalThis.addEventListener === "function") {
+  globalThis.addEventListener("hermes-fixture-delta", (event) => {
+    const chat = state.chats.design;
+    const liveText = chat.liveText + (event as CustomEvent<string>).detail;
+    update({ chats: { ...state.chats, design: { ...chat, liveText } } });
   });
 }
 const setQueue = (change: (pending: any[]) => any[]) => {

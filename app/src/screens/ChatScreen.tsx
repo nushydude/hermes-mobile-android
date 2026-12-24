@@ -7,10 +7,7 @@ import {
   type ConversationMode,
 } from "../components/conversationModes";
 import { Sheet } from "../components/Sheet";
-import { MessageInput } from "../components/MessageInput";
-import { composerActions } from "../components/composerActions";
-import { ConnectionActions } from "../components/ConnectionActions";
-import { formatSteerError, getSteerUiState } from "../components/steerControls";
+import { ChatComposer, type Attachment, type ShownChat } from "../components/ChatComposer";
 import { MessageActionSheet, type MessageActionTarget } from "../components/MessageActionSheet";
 import {
   appendQuote,
@@ -21,9 +18,6 @@ import {
 } from "../components/chatActions";
 import { actionHaptic } from "../components/haptics";
 import { FollowLatest, isNearBottom } from "../components/followLatest";
-import { waitingPrompts } from "../components/pendingQueue";
-import { QueuedDraftBar, QueuedMessages, queuedDraftStatus } from "../components/QueuedMessages";
-import { settledTap, singleTap } from "../components/tapGuard";
 import {
   memo,
   useCallback,
@@ -32,12 +26,10 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ComponentRef,
 } from "react";
 import {
   Alert,
   AppState,
-  ActivityIndicator,
   BackHandler,
   FlatList,
   Image,
@@ -55,11 +47,15 @@ import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
 import Markdown from "react-native-markdown-display";
-import { appManager, isProvisionalSessionId, useAppStore } from "../state";
+import {
+  appManager,
+  isProvisionalSessionId,
+  useAppStore,
+  type AppState as StoreState,
+} from "../state";
 import { historyRowKey } from "../state/reducer";
 import { colors } from "../theme";
 import { Button, Card, ui } from "../components/UI";
-import { parseSlash, modelPayload } from "../components/slash";
 import { extractImages, extractUserImages, isUnsavedImage } from "../components/images";
 import {
   setShowActivity,
@@ -81,7 +77,6 @@ import { VoicePlayback } from "../components/voicePlayback";
 import { nativeVoicePlayback } from "../components/voicePlaybackNative";
 import { speechParts, speechText } from "../components/voiceText";
 import { TypedSpeechWatcher } from "../components/typedSpeechWatcher";
-import { TypedReplyAudio } from "../components/TypedReplyAudio";
 import { conversationDiagnostics, useRenderCounter } from "../state/conversationDiagnostics";
 import { VoiceSheet } from "../components/VoiceSheet";
 import { consumeVoiceEntry, subscribeVoiceEntry } from "../components/newSessionIntent";
@@ -95,9 +90,10 @@ import { fleetStore } from "../state/fleetStore";
 import { readAgentRequest } from "../components/agentRequest";
 import { useCommandRisk } from "../components/CommandRisk";
 import { RequestAnswer } from "../components/RequestAnswer";
+import { useChatReset } from "../components/useChatReset";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { chatStatus, formatUsage, localMessageStatusLabel } from "../components/status";
+import { formatUsage, localMessageStatusLabel } from "../components/status";
 import { markdownStylesAssistant, markdownStylesUser } from "../components/markdownStyles";
 import {
   SAFE_MARKDOWN_IMAGE_HANDLERS,
@@ -111,7 +107,6 @@ import { ChangesSheet } from "../components/ChangesSheet";
 import { ContextXRaySheet } from "../components/ContextXRaySheet";
 import { DisplayPeekCard } from "../components/DisplayPeekCard";
 import {
-  BtwReplyDrawer,
   MoaProgressPill,
   ReviewSummaryCard,
   RiskAlertBanner,
@@ -120,6 +115,8 @@ import {
 const EMPTY_ALIAS_DRAFTS: Record<string, string> = {};
 type Obj = Record<string, any>;
 type TimelineItem = { key: string; kind: string; value: unknown };
+/** The place of the text that streams in. Its row reads the text itself. */
+const STREAMING_ITEM: TimelineItem = { key: "live", kind: "message", value: null };
 const timelineKey = (item: TimelineItem) => item.key;
 const timelineStyle = { padding: 18, paddingBottom: 24, flexGrow: 1 };
 const timelineHeaderStyle = { paddingBottom: 14 };
@@ -410,17 +407,17 @@ const MarkdownBlock = memo(function MarkdownBlock({
 
 const StreamingMessage = memo(function StreamingMessage({
   sessionId,
-  text: liveText,
   onActions,
   searchQuery,
   focused,
 }: {
   sessionId: string;
-  text: string;
   onActions: (target: MessageActionTarget) => void;
   searchQuery: string;
   focused: boolean;
 }) {
+  useRenderCounter("live_message");
+  const liveText = useAppStore((s) => s.chats[sessionId]?.liveText ?? "");
   const [revealedImageUrls, setRevealedImageUrls] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     setRevealedImageUrls(new Set());
@@ -844,7 +841,12 @@ function Prompt({
     </Card>
   );
 }
-type Attachment = { uri: string; path: string; mime: string };
+function shownChat(state: StoreState): ShownChat | undefined {
+  const chat = state.chats[state.activeSessionId ?? ""];
+  if (!chat) return undefined;
+  const { liveText, ...shown } = chat;
+  return { ...shown, streaming: !!liveText };
+}
 export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   useRenderCounter("chat_screen");
   useEffect(() => {
@@ -857,36 +859,29 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     return () => subscription.remove();
   }, []);
 
-  const endpointEpoch = appManager.getEndpointEpoch();
-  const navigationRevision = appManager.getNavigationRevision();
   const connectionGrace = useConnectionGrace();
   const showActivity = useShowActivity();
   const state = useAppStore((s) => ({
       activeSessionId: s.activeSessionId,
-      chat: s.chats[s.activeSessionId!],
       row: s.sessions.find((row) => row.id === s.activeSessionId),
       pendingTitle: s.pendingSessionTitles[s.activeSessionId ?? ""],
-      draft: s.drafts[s.activeSessionId ?? ""] ?? "",
+      // Only the card for a chat that did not start needs to know, so typing changes nothing here.
+      unsentText:
+        !!s.chats[s.activeSessionId ?? ""]?.createError &&
+        !!s.drafts[s.activeSessionId ?? ""]?.trim(),
       connection: s.connection,
-      gatewayUsesTailscale: s.gatewayUsesTailscale,
-      vpnActive: s.vpnActive,
       error: s.error,
       historyOpenError: s.historyOpenError,
+      endpointEpoch: appManager.getEndpointEpoch(),
+      navigationRevision: appManager.getNavigationRevision(),
     })),
     id = state.activeSessionId!,
-    chat = state.chat,
-    row = state.row,
-    displayedTitle = state.pendingTitle ?? row?.title,
-    draft = state.draft;
+    chat = useAppStore(shownChat),
+    { row, endpointEpoch, navigationRevision } = state,
+    displayedTitle = state.pendingTitle ?? row?.title;
   const sessionOutbox = useAppStore((s) =>
     s.outbox.filter((item) => item.session_id === s.activeSessionId),
   );
-  const sessionQueuedEdits = useAppStore((s) =>
-    s.queuedEdits.filter((edit) => edit.session_id === s.activeSessionId),
-  );
-  const queuedDraft = useAppStore((s) => s.queuedDrafts[s.activeSessionId ?? ""]);
-  const queuedStatus = queuedDraftStatus(queuedDraft, chat);
-  const focusQueuedDraft = useRef(false);
   const aliasDrafts = useAppStore((s) => {
     const aliases = s.chats[s.activeSessionId ?? ""]?.draftAlternatives;
     if (!aliases?.length) return EMPTY_ALIAS_DRAFTS;
@@ -903,10 +898,6 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   };
   const [voiceImages, setVoiceImages] = useState<RoomImages | null>(null);
   const [uploading, setUploading] = useState(false),
-    [submitting, setSubmitting] = useState(false),
-    [btwBusy, setBtwBusy] = useState(false),
-    [steerMode, setSteerMode] = useState(false),
-    [steerBusy, setSteerBusy] = useState(false),
     [bottom, setBottom] = useState(true),
     [settings, setSettings] = useState(false),
     [changesOpen, setChangesOpen] = useState(false),
@@ -928,8 +919,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     [modelRetry, setModelRetry] = useState(0),
     [currentModel, setCurrentModel] = useState(""),
     [modelBusy, setModelBusy] = useState(false),
-    [options, setOptions] = useState<ModelChoice[]>([]),
-    [suggestions, setSuggestions] = useState<string[]>([]);
+    [options, setOptions] = useState<ModelChoice[]>([]);
   const playbackTrace = useRef<number | null>(null);
   const origin = appManager.getConfiguredOrigin();
   useEffect(() => {
@@ -1050,7 +1040,6 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       ),
     [id, endpointEpoch, origin, navigationRevision],
   );
-  const addImageButton = useRef<ComponentRef<typeof Pressable>>(null);
   const typedLease = useRef<SpeechLease | null>(null),
     voiceLease = useRef<SpeechLease | null>(null);
   const speechWatches = useRef(new Set<() => void>());
@@ -1100,11 +1089,6 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         }
       }),
     [speechOwner],
-  );
-  const talkUnavailable = !!(
-    chat?.sessionUnavailable ||
-    chat?.localRecovery ||
-    isProvisionalSessionId(id)
   );
   const openVoice = (reply?: string) => {
     for (const close of speechWatches.current) close();
@@ -1198,37 +1182,12 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     return () => follow.dispose();
   }, [follow]);
   const newVoiceFlights = useRef(new VoiceCreateFlights());
-  const submitFlight = useRef<object | null>(null);
-  const btwFlight = useRef<object | null>(null);
-  const steerFlight = useRef<object | null>(null);
-  const messageInput = useRef<ComponentRef<typeof TextInput> | null>(null);
   const modeConfirmation = useRef(new ModeConfirmationOwner());
   const reasoningBusy = useRef(false);
   const settingsScope = useRef(0);
-  const previousScope = useRef<{ id: string; epoch: number; revision: number }>({
-    id,
-    epoch: endpointEpoch,
-    revision: navigationRevision,
-  });
-  useEffect(() => {
-    const previous = previousScope.current;
-    previousScope.current = { id, epoch: endpointEpoch, revision: navigationRevision };
-    if (
-      isProvisionalSessionId(previous.id) &&
-      !isProvisionalSessionId(id) &&
-      previous.epoch === endpointEpoch &&
-      previous.revision === navigationRevision
-    )
-      return;
+  useChatReset(id, endpointEpoch, navigationRevision, () => {
     setUploading(false);
     setVoiceImages(null);
-    submitFlight.current = null;
-    setSubmitting(false);
-    btwFlight.current = null;
-    setBtwBusy(false);
-    steerFlight.current = null;
-    setSteerBusy(false);
-    setSteerMode(false);
     modeConfirmation.current.reset();
     reasoningBusy.current = false;
     setModelBusy(false);
@@ -1238,13 +1197,12 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     closeSettings();
     setChangesOpen(false);
     setContextOpen(false);
-    setSuggestions([]);
     setActionTarget(null);
     setFindOpen(false);
     setFindQuery("");
     setFindKey(null);
     setFindError("");
-  }, [id, endpointEpoch, navigationRevision]);
+  });
   useEffect(() => {
     const check = () => {
       if (
@@ -1325,32 +1283,6 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     if (appManager.getNavigationRevision() !== navigationRevision || !isShown())
       throw new Error("Chat changed. Select the image again in the current chat.");
   }
-  useEffect(() => {
-    if (!draft.startsWith("/") || isProvisionalSessionId(id)) {
-      setSuggestions([]);
-      return;
-    }
-    let live = true;
-    const timer = setTimeout(() => {
-      void appManager
-        .request("complete.slash", { text: draft, session_id: id })
-        .then((r: any) => {
-          const entries = Array.isArray(r) ? r : (r?.items ?? r?.matches ?? r?.commands ?? []);
-          if (live && appManager.getEndpointEpoch() === endpointEpoch && Array.isArray(entries))
-            setSuggestions(
-              entries
-                .map((x: any) => (typeof x === "string" ? x : (x.name ?? x.text ?? "")))
-                .filter(Boolean)
-                .slice(0, 6),
-            );
-        })
-        .catch(() => {});
-    }, 200);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [draft, endpointEpoch, id]);
   async function attach(camera: boolean) {
     try {
       assertAttachmentScope();
@@ -1432,50 +1364,6 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       if (appManager.getEndpointEpoch() === endpointEpoch && isShown()) setUploading(false);
     }
   }
-  const status = chatStatus({
-    connection: state.connection,
-    gatewayUsesTailscale: state.gatewayUsesTailscale,
-    vpnActive: state.vpnActive,
-    connectionGrace,
-    submitting,
-    uploading,
-    unavailable: !!(chat?.sessionUnavailable || chat?.localRecovery),
-    running: !!chat?.running,
-    streaming: !!chat?.liveText,
-    promptCount: chat?.prompts.length ?? 0,
-    queuedCount: waitingPrompts(chat?.pending ?? []).length,
-    unknownCount: (chat?.pending ?? []).filter((item) => obj(item).status === "unknown").length,
-    unsentCount: sessionOutbox.filter((item) => !item.error).length,
-    failedCount:
-      sessionOutbox.filter((item) => !!item.error).length +
-      sessionQueuedEdits.filter((item) => !!item.error).length,
-    acceptedCount: (chat?.localMessages ?? []).filter((item) => item.status === "accepted").length,
-  });
-  function startSubmit() {
-    const captured = appManager.captureDraft(id);
-    if (
-      submitFlight.current ||
-      uploading ||
-      appManager.isDraftVersionInFlight(id, captured.version) ||
-      chat?.sessionUnavailable ||
-      chat?.localRecovery ||
-      (!captured.text.trim() && !attachments.length)
-    )
-      return;
-    const flight = {};
-    submitFlight.current = flight;
-    setSubmitting(true);
-    void submit(captured)
-      .catch((e) => {
-        if (isCurrentChat()) Alert.alert("Could not send", String(e));
-      })
-      .finally(() => {
-        if (submitFlight.current === flight) {
-          submitFlight.current = null;
-          setSubmitting(false);
-        }
-      });
-  }
   const objectIds = useRef(new WeakMap<object, number>());
   const nextObjectId = useRef(0);
   const stableObjectId = (value: unknown) => {
@@ -1537,15 +1425,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     () => [
       ...historyItems,
       ...localItems,
-      ...(chat?.liveText
-        ? [
-            {
-              key: "live",
-              kind: "message",
-              value: { role: "assistant", text: chat.liveText },
-            },
-          ]
-        : []),
+      ...(chat?.streaming ? [STREAMING_ITEM] : []),
       ...activityItems,
       ...(chat?.prompts ?? []).map((value, i) => ({
         key: `p:${obj(value).prompt_id ?? i}`,
@@ -1553,9 +1433,12 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         value,
       })),
     ],
-    [historyItems, localItems, activityItems, chat?.liveText, chat?.prompts],
+    [historyItems, localItems, activityItems, chat?.streaming, chat?.prompts],
   );
   const shouldIndexMessages = findOpen && !!findQuery.trim();
+  const searchedLiveText = useAppStore((s) =>
+    shouldIndexMessages ? (s.chats[id]?.liveText ?? "") : "",
+  );
   const historySearchText = useMemo(
     () =>
       new Map(
@@ -1574,6 +1457,8 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         : items.flatMap((item, index) => {
             if (item.kind === "local")
               return [{ key: item.key, index, text: String(obj(item.value).text ?? "") }];
+            if (item === STREAMING_ITEM)
+              return [{ key: item.key, index, text: extractImages(searchedLiveText).text }];
             if (item.kind !== "message") return [];
             return [
               {
@@ -1585,7 +1470,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               },
             ];
           }),
-    [items, showActivity, shouldIndexMessages, historySearchText],
+    [items, showActivity, shouldIndexMessages, historySearchText, searchedLiveText],
   );
   const matches = useMemo(
     () => findLoadedMessages(loadedSearchRows, findQuery),
@@ -1706,14 +1591,10 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   const onReadReply = useCallback((reply: string) => openVoice(reply), [speechOwner]);
   const renderTimelineItem = useCallback(
     ({ item }: { item: TimelineItem }) => {
-      if (conversationDiagnostics.isEnabled()) {
-        conversationDiagnostics.countRender("timeline_item");
-        if (item.key === "live") conversationDiagnostics.countRender("live_message");
-      }
-      return item.key === "live" ? (
+      conversationDiagnostics.countRender("timeline_item");
+      return item === STREAMING_ITEM ? (
         <StreamingMessage
           sessionId={id}
-          text={String(obj(item.value).text ?? "")}
           onActions={onActions}
           searchQuery={findOpen ? findQuery : ""}
           focused={findOpen && !!findQuery.trim() && item.key === findKey}
@@ -1820,248 +1701,6 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       />
     );
   }, [id, chat?.reviewSummaries]);
-  useEffect(() => {
-    if (
-      steerMode &&
-      (!chat?.running ||
-        attachments.length > 0 ||
-        !!queuedDraft ||
-        chat?.sessionUnavailable ||
-        chat?.localRecovery)
-    ) {
-      setSteerMode(false);
-    }
-  }, [
-    steerMode,
-    chat?.running,
-    attachments.length,
-    !!queuedDraft,
-    chat?.sessionUnavailable,
-    chat?.localRecovery,
-  ]);
-  useEffect(() => {
-    if (queuedDraft && focusQueuedDraft.current) messageInput.current?.focus();
-    focusQueuedDraft.current = false;
-  }, [queuedDraft?.admission_id]);
-  function submitQueuedDraft() {
-    void appManager.submitQueuedDraft(id).catch((e) => {
-      if (isCurrentChat())
-        Alert.alert(
-          "Could not update the queued message",
-          e instanceof Error ? e.message : String(e),
-        );
-    });
-  }
-  const currentDraft = id ? appManager.captureDraft(id) : null;
-  const draftVersionInFlight =
-    !!id && currentDraft !== null && appManager.isDraftVersionInFlight(id, currentDraft.version);
-  const canSubmitQueuedDraft =
-    queuedStatus === "queued" &&
-    !!queuedDraft?.text.trim() &&
-    !chat?.sessionUnavailable &&
-    !chat?.localRecovery;
-  const steerUi = getSteerUiState({
-    running: !!chat?.running,
-    draft,
-    attachmentCount: attachments.length,
-    steerMode,
-    steerBusy,
-    uploading,
-    submitting: submitting || draftVersionInFlight,
-    sessionUnavailable: !!chat?.sessionUnavailable,
-    localRecovery: !!chat?.localRecovery,
-  });
-  const canSendBtw =
-    !queuedDraft &&
-    !!chat?.running &&
-    !!draft.trim() &&
-    !attachments.length &&
-    !steerUi.modeActive &&
-    !chat.sessionUnavailable &&
-    !chat.localRecovery &&
-    !submitting &&
-    !steerBusy &&
-    !btwBusy &&
-    !draftVersionInFlight;
-  function startSteer() {
-    const captured = appManager.captureDraft(id);
-    const trimmed = captured.text.trim();
-    if (
-      steerFlight.current ||
-      uploading ||
-      submitting ||
-      appManager.isDraftVersionInFlight(id, captured.version) ||
-      !chat?.running ||
-      attachments.length > 0 ||
-      chat.sessionUnavailable ||
-      chat.localRecovery ||
-      !trimmed
-    )
-      return;
-    const flight = {};
-    steerFlight.current = flight;
-    setSteerBusy(true);
-    void appManager
-      .steer(id, trimmed, captured)
-      .then(() => {
-        if (!isCurrentChat()) return;
-        setSteerMode(false);
-      })
-      .catch((e) => {
-        if (isCurrentChat()) Alert.alert("Could not steer", formatSteerError(e));
-      })
-      .finally(() => {
-        if (steerFlight.current === flight) {
-          steerFlight.current = null;
-          setSteerBusy(false);
-        }
-      });
-  }
-  function handleSteerPress() {
-    if (steerUi.pressAction === "enter_mode") {
-      setSteerMode(true);
-      messageInput.current?.focus();
-    } else if (steerUi.pressAction === "exit_mode") {
-      setSteerMode(false);
-    } else if (steerUi.pressAction === "send_steer") {
-      startSteer();
-    }
-  }
-  function startBtw() {
-    const captured = appManager.captureDraft(id);
-    const trimmed = captured.text.trim();
-    if (
-      btwFlight.current ||
-      uploading ||
-      submitting ||
-      steerBusy ||
-      appManager.isDraftVersionInFlight(id, captured.version) ||
-      !canSendBtw ||
-      !trimmed
-    )
-      return;
-    const flight = {};
-    btwFlight.current = flight;
-    setBtwBusy(true);
-    void appManager
-      .sendBtw(id, trimmed, captured)
-      .catch((e) => {
-        if (isCurrentChat()) Alert.alert("Could not send /btw", String(e));
-      })
-      .finally(() => {
-        if (btwFlight.current === flight) {
-          btwFlight.current = null;
-          setBtwBusy(false);
-        }
-      });
-  }
-  async function submit(captured: ReturnType<typeof appManager.captureDraft>) {
-    assertEndpoint();
-    if (chat?.sessionUnavailable || chat?.localRecovery)
-      throw new Error("Copy your saved text into an available session to send it.");
-    if (!captured.text.trim() && !attachments.length) return;
-    const releaseDraftOperation = appManager.beginDraftOperation(id, captured, "send");
-    try {
-      const targetId = await appManager.resolvePendingCreate(id);
-      assertEndpoint();
-      if (
-        appManager.getNavigationRevision() !== navigationRevision ||
-        appManager.getState().activeSessionId !== targetId
-      )
-        return;
-      const capturedForTarget = targetId === id ? captured : appManager.captureDraft(targetId);
-      const textToSend = capturedForTarget.text;
-      const parsed = !attachments.length ? parseSlash(textToSend) : null;
-      if (parsed && parsed.name) {
-        const { name: rawName, arg } = parsed;
-        if (rawName === "model" && !arg) {
-          if (isCurrentChat()) openSettings();
-          return;
-        }
-        const payload = rawName === "model" ? modelPayload(arg) : null;
-        if (rawName === "model" && payload) {
-          await changeModel(payload);
-        } else if (rawName === "model") {
-          const result: any = await appManager.request("slash.exec", {
-            session_id: targetId,
-            command: textToSend,
-          });
-          assertEndpoint();
-          if (isCurrentChat()) Alert.alert("Command", result.output ?? result.warning ?? "Done");
-        } else if (rawName === "branch" || rawName === "compress") {
-          const result: any = await appManager.mutate(
-            targetId,
-            rawName,
-            arg ? { [rawName === "branch" ? "title" : "focus"]: arg } : {},
-          );
-          assertEndpoint();
-          if (result.branched_session_id && isCurrentChat())
-            await appManager.openSession(result.branched_session_id);
-          if (rawName === "compress" && result.lines && isCurrentChat())
-            Alert.alert(
-              "Compression preview",
-              Array.isArray(result.lines) ? result.lines.join("\n") : String(result.lines),
-            );
-        } else {
-          const directive: any = await appManager.command(targetId, rawName, arg);
-          assertEndpoint();
-          if (directive.type === "send" || directive.type === "skill") {
-            const watch = watchTypedSend(targetId);
-            try {
-              const submission = await appManager.send(targetId, directive.message ?? textToSend);
-              if (submission) watch?.bind(submission);
-              else watch?.close();
-            } catch (error) {
-              watch?.close();
-              throw error;
-            }
-          } else if (directive.type === "prefill") {
-            appManager.replaceCapturedDraft(targetId, capturedForTarget, directive.message ?? "");
-            return;
-          } else if ((directive.type === "exec" || directive.type === "plugin") && isCurrentChat())
-            Alert.alert("Command", directive.output ?? directive.notice ?? "Done");
-          else if (directive.type === "alias") {
-            appManager.replaceCapturedDraft(
-              targetId,
-              capturedForTarget,
-              `/${directive.target ?? ""} ${arg}`.trim(),
-            );
-            return;
-          }
-        }
-        assertEndpoint();
-        appManager.replaceCapturedDraft(targetId, capturedForTarget, "");
-        return;
-      }
-      const watch = watchTypedSend(targetId);
-      try {
-        const submission = await appManager.send(
-          targetId,
-          textToSend,
-          attachments.map(({ path, mime }) => ({ path, mime })),
-        );
-        if (submission) watch?.bind(submission);
-        else watch?.close();
-      } catch (error) {
-        watch?.close();
-        throw error;
-      }
-      assertEndpoint();
-      if (appManager.getState().activeSessionId === targetId)
-        void appManager
-          .setDraftAttachments(
-            targetId,
-            (appManager.getState().chats[targetId]?.draftAttachments ?? []).filter(
-              (item) => !attachments.some((sent) => sent.path === item.path),
-            ),
-          )
-          .catch(() =>
-            Alert.alert("Could not save draft images", "Keep the app open and try again."),
-          );
-    } finally {
-      releaseDraftOperation();
-    }
-  }
   async function changeModel(
     payload: { model: string; provider?: string },
     confirm?: string,
@@ -2183,6 +1822,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       Alert.alert("Mode change queued", `${mode.label} will apply after the current turn.`);
   }
   const usageSummary = chat?.usage ? formatUsage(chat.usage) : "";
+  const copyDraft = () => void Clipboard.setStringAsync(appManager.getState().drafts[id] ?? "");
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior="padding">
       <View
@@ -2442,13 +2082,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             disabled={state.connection !== "ready"}
             onPress={() => void appManager.retryCreateSession(id).catch(() => {})}
           />
-          {!!draft.trim() && (
-            <Button
-              label="Copy draft"
-              secondary
-              onPress={() => void Clipboard.setStringAsync(draft)}
-            />
-          )}
+          {state.unsentText && <Button label="Copy draft" secondary onPress={copyDraft} />}
           <Button
             label="Discard chat"
             secondary
@@ -2457,7 +2091,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                 void appManager.discardUnstartedChat(id).catch(() => {
                   // The manager shows the storage error.
                 });
-              if (!draft.trim() && !attachments.length) return discard();
+              if (!state.unsentText && !attachments.length) return discard();
               Alert.alert("Discard this chat?", "Its unsent text and images are deleted.", [
                 { text: "Keep", style: "cancel" },
                 { text: "Discard", style: "destructive", onPress: discard },
@@ -2486,11 +2120,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               ? "This work is saved on this phone; its session is not in the loaded gateway list."
               : "This session is no longer available on the gateway. Your saved text is kept on this phone."}
           </Text>
-          <Button
-            label="Copy draft"
-            secondary
-            onPress={() => void Clipboard.setStringAsync(draft)}
-          />
+          <Button label="Copy draft" secondary onPress={copyDraft} />
         </Card>
       )}
       {!(chat?.sessionUnavailable || chat?.localRecovery || isProvisionalSessionId(id)) &&
@@ -2604,371 +2234,25 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           </Pressable>
         )}
       </View>
-      <View
-        style={{
-          padding: 12,
-          gap: 8,
-        }}
-      >
-        <BtwReplyDrawer
-          btwReplies={chat?.btwReplies}
-          onDismiss={(replyId) => appManager.dismissBtw(id, replyId)}
-        />
-        {(status || chat?.running || btwBusy || steerBusy) && (
-          <View
-            accessibilityLiveRegion="polite"
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 10,
-              paddingHorizontal: 8,
-              paddingVertical: 5,
-            }}
-          >
-            {status &&
-              (status.spinning ? (
-                <ActivityIndicator size="small" color={colors.accent} />
-              ) : (
-                <Ionicons
-                  name="sparkles"
-                  size={17}
-                  color={status.tone === "warning" ? colors.warning : colors.accent}
-                />
-              ))}
-            <View style={{ flex: 1 }}>
-              {status && (
-                <>
-                  <Text
-                    style={{
-                      color: status.tone === "warning" ? colors.warning : colors.accent,
-                      fontSize: 13,
-                      fontWeight: "700",
-                    }}
-                  >
-                    {status.label}
-                  </Text>
-                  {!!status.detail && (
-                    <Text style={[ui.muted, { fontSize: 12 }]}>{status.detail}</Text>
-                  )}
-                </>
-              )}
-            </View>
-            {!connectionGrace && (
-              <ConnectionActions connection={state.connection} onSetup={onSetup} />
-            )}
-            {(canSendBtw || btwBusy) && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={
-                  btwBusy ? "Asking side question" : "Ask non-blocking side question with /btw"
-                }
-                disabled={btwBusy || !canSendBtw}
-                onPress={settledTap(startBtw)}
-                style={{
-                  minHeight: 40,
-                  paddingHorizontal: 12,
-                  borderRadius: 16,
-                  backgroundColor: colors.lavenderSurface,
-                  borderColor: colors.lavender,
-                  borderWidth: 1,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  opacity: btwBusy ? 0.65 : 1,
-                }}
-              >
-                <Text style={{ color: colors.lavender, fontSize: 13, fontWeight: "700" }}>
-                  {btwBusy ? "Asking /btw…" : "BTW"}
-                </Text>
-              </Pressable>
-            )}
-            {steerUi.visible && !queuedDraft && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={steerUi.accessibilityLabel}
-                accessibilityState={{
-                  selected: steerUi.modeActive,
-                  busy: steerBusy,
-                  disabled: steerUi.disabled,
-                }}
-                disabled={steerUi.disabled}
-                onPress={settledTap(handleSteerPress)}
-                style={{
-                  minHeight: 48,
-                  justifyContent: "center",
-                  opacity: steerUi.disabled ? 0.55 : 1,
-                }}
-              >
-                <View
-                  style={
-                    steerUi.modeActive || steerBusy
-                      ? {
-                          paddingHorizontal: 12,
-                          paddingVertical: 8,
-                          borderRadius: 16,
-                          backgroundColor: colors.accentSurface,
-                          borderColor: colors.accent,
-                          borderWidth: 1,
-                        }
-                      : { paddingHorizontal: 10 }
-                  }
-                >
-                  <Text
-                    style={{
-                      color: colors.accent,
-                      fontSize: steerUi.modeActive || steerBusy ? 13 : undefined,
-                      fontWeight: steerUi.modeActive || steerBusy ? "700" : undefined,
-                    }}
-                  >
-                    {steerUi.label}
-                  </Text>
-                </View>
-              </Pressable>
-            )}
-          </View>
-        )}
-
-        {sessionOutbox
-          .filter((item) => item.error)
-          .map((item) => (
-            <Card key={item.submission_id} style={{ borderColor: colors.warning, borderWidth: 1 }}>
-              <Text style={{ color: colors.warning }}>Message not sent: {item.error}</Text>
-              <Text numberOfLines={2} style={ui.muted}>
-                {item.text || "(Image message)"}
-              </Text>
-              {!!item.attachments?.length && (
-                <Text style={ui.muted}>{item.attachments.length} image attachment(s)</Text>
-              )}
-              <View style={[ui.row, { flexWrap: "wrap" }]}>
-                <Button
-                  label="Copy message"
-                  secondary
-                  onPress={() => void Clipboard.setStringAsync(item.text)}
-                />
-                <Button
-                  label="Retry"
-                  secondary
-                  disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
-                  onPress={() =>
-                    void appManager
-                      .retryOutbox(item.submission_id)
-                      .catch((e) => Alert.alert("Retry failed", String(e)))
-                  }
-                />
-                <Button
-                  label="Discard"
-                  secondary
-                  onPress={() =>
-                    void appManager
-                      .discardOutbox(item.submission_id)
-                      .catch((e) => Alert.alert("Discard failed", String(e)))
-                  }
-                />
-              </View>
-            </Card>
-          ))}
-        <QueuedMessages
-          sessionId={id}
-          chat={chat}
-          edits={sessionQueuedEdits}
-          editing={queuedDraft}
-          onEdit={() => {
-            focusQueuedDraft.current = true;
-          }}
-        />
-        {queuedDraft && (
-          <QueuedDraftBar
-            sessionId={id}
-            draft={queuedDraft}
-            status={queuedStatus}
-            disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
-          />
-        )}
-        {!queuedDraft && !!attachments.length && (
-          <ScrollView horizontal>
-            {attachments.map((a, i) => (
-              <Pressable
-                key={a.path}
-                accessibilityLabel="Remove attachment"
-                onPress={settledTap(() => setAttachments((old) => old.filter((_, n) => n !== i)))}
-              >
-                <Image
-                  source={{ uri: a.uri }}
-                  style={{
-                    width: 60,
-                    height: 60,
-                    borderRadius: 10,
-                    marginRight: 8,
-                  }}
-                />
-                <Text style={ui.muted}>Remove</Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        )}
-        {!queuedDraft && !!suggestions.length && (
-          <View style={[ui.row, { flexWrap: "wrap" }]}>
-            {suggestions.map((s) => (
-              <Pressable
-                key={s}
-                onPress={settledTap(() =>
-                  appManager.setDraft(id, s.startsWith("/") ? `${s} ` : `/${s} `),
-                )}
-              >
-                <Text style={{ color: colors.accent }}>{s}</Text>
-              </Pressable>
-            ))}
-          </View>
-        )}
-        <View>
-          <TypedReplyAudio
-            playback={speechOwner.playback}
-            leaseRef={typedLease}
-            fallbackFocus={addImageButton}
-          />
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "flex-end",
-              backgroundColor: colors.surface,
-              borderRadius: 28,
-              borderWidth: 1,
-              borderColor: steerUi.modeActive || queuedDraft ? colors.accent : "transparent",
-              minHeight: 58,
-              paddingHorizontal: 4,
-              paddingVertical: 5,
-            }}
-          >
-            <Pressable
-              ref={addImageButton}
-              accessibilityRole="button"
-              accessibilityLabel="Add image"
-              disabled={
-                uploading || !!queuedDraft || !!(chat?.sessionUnavailable || chat?.localRecovery)
-              }
-              onPress={() =>
-                Alert.alert("Add image", "Choose a source", [
-                  { text: "Cancel", style: "cancel" },
-                  {
-                    text: "Camera",
-                    onPress: () =>
-                      void attach(true).catch((e) =>
-                        Alert.alert("Could not attach image", String(e)),
-                      ),
-                  },
-                  {
-                    text: "Photos",
-                    onPress: () =>
-                      void attach(false).catch((e) =>
-                        Alert.alert("Could not attach image", String(e)),
-                      ),
-                  },
-                ])
-              }
-              style={{
-                width: 48,
-                height: 48,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity:
-                  uploading || queuedDraft || chat?.sessionUnavailable || chat?.localRecovery
-                    ? 0.4
-                    : 1,
-              }}
-            >
-              <Ionicons name="add" size={26} color={colors.accent} />
-            </Pressable>
-            <MessageInput
-              key={`${endpointEpoch}:${id}:${queuedDraft?.admission_id ?? ""}`}
-              inputRef={messageInput}
-              value={queuedDraft ? queuedDraft.text : draft}
-              label={queuedDraft ? "Queued message" : "Message"}
-              placeholder={queuedDraft ? "Edit queued message…" : steerUi.placeholder}
-              onChangeText={(t) =>
-                queuedDraft ? appManager.editQueuedDraft(id, t) : appManager.setDraft(id, t)
-              }
-            />
-            {queuedDraft && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Send edited message"
-                accessibilityState={{ disabled: !canSubmitQueuedDraft }}
-                disabled={!canSubmitQueuedDraft}
-                onPress={singleTap(submitQueuedDraft)}
-                style={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: 24,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: colors.accent,
-                  opacity: canSubmitQueuedDraft ? 1 : 0.4,
-                }}
-              >
-                <Ionicons name="checkmark" size={24} color={colors.ink} />
-              </Pressable>
-            )}
-            {!queuedDraft && composerActions(draft, attachments.length).showVoice && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Talk in this chat"
-                disabled={talkUnavailable}
-                onPress={settledTap(() => openVoice())}
-                style={{
-                  width: 48,
-                  height: 48,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  opacity: talkUnavailable ? 0.4 : 1,
-                }}
-              >
-                <Ionicons name="pulse-outline" size={22} color={colors.accent} />
-              </Pressable>
-            )}
-            {!queuedDraft && composerActions(draft, attachments.length).showSend && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={steerUi.composerSubmitLabel}
-                disabled={
-                  uploading ||
-                  submitting ||
-                  steerBusy ||
-                  draftVersionInFlight ||
-                  !!(chat?.sessionUnavailable || chat?.localRecovery) ||
-                  (!draft.trim() && !attachments.length)
-                }
-                onPress={singleTap(() => {
-                  if (steerUi.composerSubmitAction === "steer") startSteer();
-                  else startSubmit();
-                })}
-                style={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: 24,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: colors.accent,
-                  opacity:
-                    uploading ||
-                    submitting ||
-                    steerBusy ||
-                    draftVersionInFlight ||
-                    chat?.sessionUnavailable ||
-                    chat?.localRecovery ||
-                    (!draft.trim() && !attachments.length)
-                      ? 0.4
-                      : 1,
-                }}
-              >
-                <Ionicons
-                  name={steerUi.composerSubmitAction === "steer" ? "return-up-forward" : "send"}
-                  size={21}
-                  color={colors.ink}
-                />
-              </Pressable>
-            )}
-          </View>
-        </View>
-      </View>
+      <ChatComposer
+        id={id}
+        endpointEpoch={endpointEpoch}
+        navigationRevision={navigationRevision}
+        chat={chat}
+        connectionGrace={connectionGrace}
+        attachments={attachments}
+        setAttachments={setAttachments}
+        uploading={uploading}
+        attach={attach}
+        isCurrentChat={isCurrentChat}
+        openSettings={openSettings}
+        changeModel={changeModel}
+        watchTypedSend={watchTypedSend}
+        openVoice={() => openVoice()}
+        speechOwner={speechOwner}
+        typedLease={typedLease}
+        onSetup={onSetup}
+      />
       <MessageActionSheet
         key={`${endpointEpoch}:${id}:${navigationRevision}`}
         target={actionTarget}

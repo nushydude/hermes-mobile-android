@@ -16,10 +16,12 @@ const promptText = (value: Record<string, any>) =>
 const report = (title: string) => (error: unknown) =>
   Alert.alert(title, error instanceof Error ? error.message : String(error));
 
+type QueueChat = Pick<ChatState, "pending" | "snapshot" | "sessionUnavailable" | "localRecovery">;
+
 /** Whether the message being edited is still waiting, has left the queue, or is not known yet. */
 export function queuedDraftStatus(
   draft: QueuedDraft | undefined,
-  chat: ChatState | undefined,
+  chat: QueueChat | undefined,
 ): "none" | "queued" | "gone" | "unknown" {
   if (!draft) return "none";
   if (waitingPrompts(chat?.pending ?? []).some((p) => obj(p).admission_id === draft.admission_id))
@@ -52,7 +54,7 @@ export function QueuedMessages({
   onEdit,
 }: {
   sessionId: string;
-  chat: ChatState | undefined;
+  chat: QueueChat | undefined;
   edits: QueuedEdit[];
   editing: QueuedDraft | undefined;
   onEdit: () => void;
