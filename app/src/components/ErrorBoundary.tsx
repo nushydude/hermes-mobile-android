@@ -1,7 +1,8 @@
-import { Component, useEffect, type ReactNode } from "react";
-import { BackHandler, Platform, Text, View } from "react-native";
+import { Component, type ReactNode } from "react";
+import { Text, View } from "react-native";
 import { appManager } from "../state";
 import { Button, ui } from "./UI";
+import { useBack } from "./useBack";
 
 export const LEAVE_CHAT = { label: "Back to chats", onPress: () => appManager.goHome() };
 
@@ -39,15 +40,7 @@ function Recovery({
   leave,
   onRetry,
 }: Pick<Props, "name" | "leave"> & { onRetry: () => void }) {
-  const onLeave = leave?.onPress;
-  useEffect(() => {
-    if (Platform.OS === "web" || !onLeave) return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      onLeave();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [onLeave]);
+  useBack(!!leave, () => leave?.onPress());
   return (
     <View accessibilityLiveRegion="polite" style={{ padding: 24, gap: 14 }}>
       <Text accessibilityRole="header" style={ui.heading}>

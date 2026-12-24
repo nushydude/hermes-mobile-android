@@ -2,7 +2,6 @@ import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import {
   ActivityIndicator,
   Alert,
-  BackHandler,
   Platform,
   Pressable,
   ScrollView,
@@ -24,6 +23,7 @@ import {
 import { CommandRiskFor } from "../components/CommandRisk";
 import { Sheet } from "../components/Sheet";
 import { Button, Card } from "../components/UI";
+import { useBack } from "../components/useBack";
 import { appManager, useAppStore } from "../state";
 import {
   opsStore,
@@ -156,14 +156,7 @@ export function OpsScreen({
     void projectsStore.refresh(endpointEpoch);
   }, [endpointEpoch, connection]);
 
-  useEffect(() => {
-    if (Platform.OS === "web") return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      onBack();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [onBack]);
+  useBack(true, onBack);
 
   const handleRefresh = () => {
     actionHaptic();

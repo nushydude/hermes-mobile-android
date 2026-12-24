@@ -473,6 +473,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       visible={visible}
       title="Changes & Review"
       onClose={onClose}
+      onBack={confirmRestoreHash ? () => setConfirmRestoreHash(null) : undefined}
       closeDisabled={restoringHash !== null}
     >
       <View style={styles.tabBar}>

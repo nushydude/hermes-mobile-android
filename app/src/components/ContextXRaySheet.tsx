@@ -190,7 +190,13 @@ export function ContextXRaySheet({
         : colors.accent;
 
   return (
-    <Sheet visible={visible} title="Context X-Ray" onClose={onClose} closeDisabled={compressing}>
+    <Sheet
+      visible={visible}
+      title="Context X-Ray"
+      onClose={onClose}
+      onBack={confirmCompress ? () => setConfirmCompress(false) : undefined}
+      closeDisabled={compressing}
+    >
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}

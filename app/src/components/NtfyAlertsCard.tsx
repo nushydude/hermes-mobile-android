@@ -5,6 +5,7 @@ import { CameraView, useCameraPermissions } from "expo-camera";
 import { actionHaptic } from "./haptics";
 import type { PermissionState } from "./notificationPermission";
 import { Button, Card, ui } from "./UI";
+import { useBack } from "./useBack";
 import {
   clearNtfySubscription,
   initializeNtfy,
@@ -64,6 +65,9 @@ function NativeNtfyAlertsCard({
   const [busy, setBusy] = useState(false);
   const scanLocked = useRef(false);
   const mounted = useRef(true);
+  useBack(mode !== "idle", () => {
+    if (!busy) cancelFlow();
+  });
 
   useEffect(() => {
     mounted.current = true;

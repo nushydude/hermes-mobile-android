@@ -77,7 +77,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | `/?scenario=typed-audio` | Typed-reply audio controls backed by synthetic playback. |
 | `/?scenario=places` | Place Visits. Add `&recovery=sync` or set the recovery value to `connection`, `permission`, `pairing`, `capture` or `tls`. |
 
-These scenarios exercise shared screen behaviour with in-memory adapters. The browser suite uses
+The page event `hermes-fixture-back` stands for Android Back. These scenarios exercise shared screen behaviour with in-memory adapters. The browser suite uses
 a fresh loopback server on port 4173 and fails on unexpected external requests, WebSockets,
 uncaught browser exceptions or console errors. Android runtime acceptance covers location after
 reboot, permissions, native audio, share intents and TalkBack.

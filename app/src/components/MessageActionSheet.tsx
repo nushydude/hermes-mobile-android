@@ -101,7 +101,12 @@ export function MessageActionSheet({
   const title =
     mode === "destination" ? "Share destination" : mode === "select" ? "Select text" : "Message";
   return (
-    <Sheet visible={!!target} title={title} onClose={onClose}>
+    <Sheet
+      visible={!!target}
+      title={title}
+      onClose={onClose}
+      onBack={mode === "menu" ? undefined : () => setMode("menu")}
+    >
       {mode === "destination" && destinationDraft ? (
         <DestinationSharePanel
           draft={destinationDraft}

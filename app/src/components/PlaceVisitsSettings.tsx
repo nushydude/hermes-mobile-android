@@ -14,6 +14,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { readPlaceVisitsPairing, type PlaceVisitsPairing } from "../state/placeVisitsPairing";
 import { colors } from "../theme";
 import { Button, Card, ui } from "./UI";
+import { useBack } from "./useBack";
 import { explanation } from "./placeVisitWarnings";
 import {
   placeVisitsNative,
@@ -71,6 +72,11 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
   const [scanning, setScanning] = useState(false);
   const [pairing, setPairing] = useState<PlaceVisitsPairing | null>(null);
   const [editor, setEditor] = useState(false);
+  useBack(scanning, () => setScanning(false));
+  useBack(!!pairing, () => {
+    if (!busy) setPairing(null);
+  });
+  useBack(editor, () => setEditor(false));
   const [name, setName] = useState("");
   const [kind, setKind] = useState<PlaceKind>("work");
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();

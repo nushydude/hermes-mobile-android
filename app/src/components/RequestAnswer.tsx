@@ -13,6 +13,7 @@ import type { CommandRiskNotice } from "./approvalRisk";
 import { CommandRisk } from "./CommandRisk";
 import { isSecondTap } from "./tapGuard";
 import { Button, ui } from "./UI";
+import { useBack } from "./useBack";
 
 export interface LockClarifyOutcome {
   locked: boolean;
@@ -129,6 +130,7 @@ function Approval({
   onApprove: (choice: string) => Promise<void>;
 }) {
   const [confirming, setConfirming] = useState<ApprovalChoice | null>(null);
+  useBack(!!confirming, () => setConfirming(null));
   const choices = approvalChoices(request.choices);
   const send = ({ value }: ApprovalChoice) =>
     void run(value, async () => {

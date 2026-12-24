@@ -4,6 +4,7 @@ import { Alert, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput } fr
 import { appManager } from "../state";
 import { colors } from "../theme";
 import { Button, Card, ui } from "../components/UI";
+import { useBack } from "../components/useBack";
 
 export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCancel?: () => void }) {
   const scanLocked = useRef(false);
@@ -13,6 +14,10 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
   const [baseUrl, setBaseUrl] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
+  useBack(!!onCancel, () => {
+    if (!busy) onCancel?.();
+  });
+  useBack(scanning, () => setScanning(false));
   async function configure(url: string, secret: string) {
     if (busyRef.current) return;
     const trimmed = url.trim();

@@ -3,12 +3,15 @@ import { KeyboardAvoidingView, Modal, Pressable, Text, View } from "react-native
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
+import { pressBack } from "./backStack";
 import { ui } from "./UI";
+import { useBack } from "./useBack";
 
 export function Sheet({
   visible,
   title,
   onClose,
+  onBack,
   closeLabel = "Close",
   closeDisabled = false,
   children,
@@ -16,17 +19,28 @@ export function Sheet({
   visible: boolean;
   title: string;
   onClose: () => void;
+  /** Goes back from a step inside the sheet. Without it, Android Back closes the sheet. */
+  onBack?: () => void;
   closeLabel?: string;
   closeDisabled?: boolean;
   children: React.ReactNode;
 }) {
   const insets = useSafeAreaInsets();
-  if (!visible) return null;
   const close = () => {
     if (!closeDisabled) onClose();
   };
+  useBack(visible, () => {
+    if (!closeDisabled) (onBack ?? onClose)();
+  });
+  if (!visible) return null;
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      // Android gives Back to the open window and not to the app's own listener.
+      onRequestClose={() => void pressBack()}
+    >
       <View style={{ flex: 1, justifyContent: "flex-end" }}>
         <Pressable
           accessibilityLabel={closeLabel}

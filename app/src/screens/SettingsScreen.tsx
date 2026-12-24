@@ -8,8 +8,6 @@ import {
 import {
   Alert,
   AppState,
-  BackHandler,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -33,6 +31,7 @@ import { NtfyAlertsCard } from "../components/NtfyAlertsCard";
 import { PlaceVisitsSettings } from "../components/PlaceVisitsSettings";
 import { connectionMessage } from "../components/status";
 import { Button, Card, ui } from "../components/UI";
+import { useBack } from "../components/useBack";
 import {
   getMonitorStatus,
   getNotificationPermission,
@@ -107,14 +106,7 @@ export function SettingsScreen({
   const { fontScale, width } = useWindowDimensions();
   const wrapTabs = width < 345 || fontScale > 1.2;
 
-  useEffect(() => {
-    if (Platform.OS === "web") return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      onBack();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [onBack]);
+  useBack(true, onBack);
 
   return (
     <View style={styles.screen}>

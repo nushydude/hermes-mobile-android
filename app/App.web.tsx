@@ -2,12 +2,16 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { SecureRequestModal } from "./src/components/SecureRequestModal";
+import { pressBack } from "./src/components/backStack";
 import { ErrorBoundary, LEAVE_CHAT } from "./src/components/ErrorBoundary";
 import { useAppStore } from "./src/state";
 import { colors } from "./src/theme";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { useState } from "react";
 import { Text, View } from "react-native";
+
+// The Android Back button.
+globalThis.addEventListener("hermes-fixture-back", pressBack);
 
 export default function App() {
   const active = useAppStore((state) => state.activeSessionId);

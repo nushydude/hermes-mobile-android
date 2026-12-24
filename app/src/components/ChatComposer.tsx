@@ -28,6 +28,7 @@ import { formatSteerError, getSteerUiState } from "./steerControls";
 import { settledTap, singleTap } from "./tapGuard";
 import { TypedReplyAudio } from "./TypedReplyAudio";
 import { Button, Card, ui } from "./UI";
+import { useBack } from "./useBack";
 import { UndoBar, type UndoOffer } from "./UndoBar";
 import { useChatReset } from "./useChatReset";
 
@@ -100,6 +101,7 @@ export function ChatComposer({
     [steerBusy, setSteerBusy] = useState(false),
     [suggestions, setSuggestions] = useState<string[]>([]),
     [discarded, setDiscarded] = useState<UndoOffer | null>(null);
+  useBack(steerMode, () => setSteerMode(false));
   const submitFlight = useRef<object | null>(null);
   const btwFlight = useRef<object | null>(null);
   const steerFlight = useRef<object | null>(null);

@@ -186,6 +186,7 @@ export function TaskTray({
     <Sheet
       visible={visible}
       title="Background tasks"
+      onBack={confirm ? () => setConfirmation(null) : undefined}
       onClose={() => {
         tailSeqRef.current += 1;
         steerSeqRef.current += 1;

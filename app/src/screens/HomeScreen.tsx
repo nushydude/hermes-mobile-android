@@ -21,6 +21,7 @@ import { ConnectionActions } from "../components/ConnectionActions";
 import { SettingsScreen } from "./SettingsScreen";
 import { OpsScreen } from "./OpsScreen";
 import { Button, Card, ui } from "../components/UI";
+import { useBack } from "../components/useBack";
 import { MissionStrip } from "../components/MissionStrip";
 import { PlaceVisitNotices } from "../components/PlaceVisitNotices";
 import { readAgentRequest } from "../components/agentRequest";
@@ -341,6 +342,13 @@ function HomeContent({
   const [found, setFound] = useState<SessionRow[] | null>(null);
   const lookupGeneration = useRef(0);
   const foundEpoch = useRef<number | null>(null);
+  const changeSearch = (value: string) => {
+    lookupGeneration.current++;
+    foundEpoch.current = null;
+    setFound(null);
+    setSearch(value);
+  };
+  useBack(visible && !!search, () => changeSearch(""));
   const [refreshing, setRefreshing] = useState(false);
   /** The gateway can send older chats and search them. */
   const paged = !!state.sessionCursor;
@@ -809,6 +817,10 @@ function HomeContent({
   const [renaming, setRenaming] = useState(false);
   const renameBusy = selected !== null && state.pendingSessionTitles[selected] !== undefined;
   const [renameError, setRenameError] = useState("");
+  const cancelRename = () => {
+    setRenaming(false);
+    setRenameError("");
+  };
   const projectedSessions = useMemo(
     () =>
       projectLocalWork(
@@ -1007,12 +1019,7 @@ function HomeContent({
           <Ionicons name="search-outline" size={20} color={colors.muted} />
           <TextInput
             value={search}
-            onChangeText={(value) => {
-              lookupGeneration.current++;
-              foundEpoch.current = null;
-              setFound(null);
-              setSearch(value);
-            }}
+            onChangeText={changeSearch}
             placeholder="Find a chat"
             placeholderTextColor={colors.muted}
             accessibilityLabel="Search sessions"
@@ -1636,6 +1643,7 @@ function HomeContent({
               : "New chat"
         }
         onClose={closeCreate}
+        onBack={createPanel === "main" ? undefined : () => setCreatePanel("main")}
         closeDisabled={createBusy}
       >
         {createPanel === "main" ? (
@@ -1775,6 +1783,7 @@ function HomeContent({
         visible={visible && !!selected}
         title={renaming ? "Rename session" : "Session options"}
         closeDisabled={renameBusy}
+        onBack={renaming ? cancelRename : undefined}
         onClose={() => {
           selectionGeneration.current++;
           setSelected(null);
@@ -1867,15 +1876,7 @@ function HomeContent({
                   });
                 }}
               />
-              <Button
-                label="Cancel"
-                secondary
-                disabled={renameBusy}
-                onPress={() => {
-                  setRenaming(false);
-                  setRenameError("");
-                }}
-              />
+              <Button label="Cancel" secondary disabled={renameBusy} onPress={cancelRename} />
             </>
           ) : (
             <>

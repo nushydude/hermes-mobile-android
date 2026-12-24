@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Back goes back one step (BL-036):** Android Back now closes the innermost open step first: a confirmation, Find, a step inside a sheet, steer mode, a QR scan, a search on Home. Only then does it leave the screen. Setup opened from Home also returns to Home, where Back used to close the app.
 - **Links in messages say where they lead (BL-034):** A link opens at once only if its text names the same website or mail address. Otherwise the app shows the address first, with **Open link** and **Copy address**. Links that are not web or mail addresses, such as file paths and links into other apps, no longer open; you can copy them.
 - **Long code no longer slows a reply down (BL-029):** While Hermes writes, code is shown in one colour and changed in place. It gets its colours once that part of the reply is complete. Before, the whole reply part was built again for each word.
 - **Undo an archive or a discard (BL-035):** After you archive a chat, or discard a refused message or edit, **Undo** is offered for ten seconds. A refused message comes back as refused, and is not sent again by itself. **Discard unknown** now asks first, because it cannot be undone. Hermes offers no list of archived chats, so older ones can only be found on the PC. Undoing an archive is not yet checked with a live gateway.

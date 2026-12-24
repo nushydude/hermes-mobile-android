@@ -30,11 +30,9 @@ import {
 import {
   Alert,
   AppState,
-  BackHandler,
   FlatList,
   Image,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   Switch,
@@ -55,6 +53,7 @@ import { historyRowKey } from "../state/reducer";
 import { colors } from "../theme";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { Button, Card, ui } from "../components/UI";
+import { useBack } from "../components/useBack";
 import { extractImages, extractUserImages, isUnsavedImage } from "../components/images";
 import {
   setShowActivity,
@@ -601,15 +600,7 @@ function shownChat(state: StoreState): ShownChat | undefined {
 }
 export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   useRenderCounter("chat_screen");
-  useEffect(() => {
-    if (Platform.OS === "web") return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (appManager.getState().activeSessionId === null) return false;
-      appManager.goHome();
-      return true;
-    });
-    return () => subscription.remove();
-  }, []);
+  useBack(true, appManager.goHome);
 
   const connectionGrace = useConnectionGrace();
   const showActivity = useShowActivity();
@@ -1247,6 +1238,16 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     jumpRequest.current = null;
   }, []);
   useEffect(() => cancelFindJump, [cancelFindJump, id, endpointEpoch]);
+  const closeFind = () => {
+    cancelFindJump();
+    findOpenRef.current = false;
+    setFindOpen(false);
+    setFindQuery("");
+    setFindKey(null);
+    setFindError("");
+    follow.position(bottom);
+  };
+  useBack(findOpen, closeFind);
   const isCurrentChat = useCallback(
     () =>
       appManager.getEndpointEpoch() === endpointEpoch &&
@@ -1788,15 +1789,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Close search"
-              onPress={() => {
-                cancelFindJump();
-                findOpenRef.current = false;
-                setFindOpen(false);
-                setFindQuery("");
-                setFindKey(null);
-                setFindError("");
-                follow.position(bottom);
-              }}
+              onPress={closeFind}
               style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
             >
               <Ionicons name="close" size={23} color={colors.muted} />

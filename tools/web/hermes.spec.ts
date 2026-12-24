@@ -744,6 +744,94 @@ test("opens a link only when its text says where it leads, or after asking", asy
   expect(await opened()).toHaveLength(2);
 });
 
+test("Back closes one step at a time in Chat, Home, Settings and Ops", async ({ page }) => {
+  const back = () =>
+    page.evaluate(() => void globalThis.dispatchEvent(new Event("hermes-fixture-back")));
+  const sheet = page.getByRole("dialog");
+  const longPress = (name: RegExp) =>
+    page.getByRole("button", { name }).click({ button: "left", delay: 700 });
+
+  await page.goto("/?scenario=approvals");
+  const search = page.getByRole("textbox", { name: "Search sessions" });
+  await search.fill("design");
+  await back();
+  await expect(search).toHaveValue("");
+
+  // Chat: a confirmation, Find, and a step inside the message sheet.
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  await page.getByRole("button", { name: "Always allow…" }).click();
+  await page.getByRole("button", { name: "Find in chat" }).click();
+  const find = page.getByRole("textbox", { name: "Find in loaded messages" });
+  await expect(find).toBeVisible();
+  await back();
+  await expect(find).toHaveCount(0);
+  await expect(page.getByText("Always allow commands like this?")).toBeVisible();
+  await back();
+  await expect(page.getByText("Always allow commands like this?")).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  await back();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveCount(0);
+
+  await page.goto("/");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  await page.getByText("What would you like to review?").click({ delay: 700 });
+  await sheet.getByRole("button", { name: "Select text" }).click();
+  await expect(sheet.getByRole("heading", { name: "Select text" })).toBeVisible();
+  // While a sheet is open, Android tells the sheet and not the app. Escape does the same here.
+  await page.keyboard.press("Escape");
+  await expect(sheet.getByRole("heading", { name: "Message" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  await back();
+
+  // Home: steps inside two sheets.
+  await page.getByRole("button", { name: "New chat" }).click();
+  await sheet.getByRole("button", { name: /Workspace/ }).click();
+  await expect(sheet.getByRole("heading", { name: "Choose workspace" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet.getByRole("heading", { name: "New chat" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await longPress(/Open Travel planning/);
+  await sheet.getByRole("button", { name: "Rename" }).click();
+  await sheet.getByRole("textbox", { name: "Session title" }).fill("Trip");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  // The preview refuses it, and the sheet opens again at that step.
+  await expect(sheet.getByText("Unavailable in the browser preview")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet.getByRole("heading", { name: "Session options" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+
+  for (const [open, title] of [
+    ["Settings", "Settings"],
+    ["Open Ops", "Ops"],
+  ]) {
+    await page.getByRole("button", { name: open, exact: true }).click();
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await back();
+    await expect(search).toBeVisible();
+  }
+
+  await page.goto("/?scenario=places");
+  await page.getByRole("button", { name: "Add my current place" }).click();
+  const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+  await expect(cancel).toBeVisible();
+  await back();
+  await expect(cancel).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add my current place" })).toBeVisible();
+  await back();
+  await expect(search).toBeVisible();
+
+  await page.goto("/?scenario=steer");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  await page.getByRole("button", { name: "Enter steer mode" }).click();
+  await back();
+  await expect(page.getByRole("button", { name: "Enter steer mode" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+});
+
 test("supports hybrid action-first and type-first Steer UX without empty-params errors", async ({
   page,
 }) => {
