@@ -30,7 +30,7 @@ The checks use synthetic data. Initial provisioning may download dependencies, b
 | `npm run test:web` | Build the site into `.artifacts/web`, serve it on loopback and exercise the shared Home, Chat and Settings screens. Failure traces and screenshots are in `.artifacts/web-test-results`. |
 | `npm run build:android:bundle` | Export the Android JavaScript bundle and assets into `.artifacts/bundle`. |
 | `npm run test:android` | Generate or refresh the Android project, run the Connectivity, Sharing and Place Visits JVM suites and compile the Place Visits instrumentation sources. |
-| `npm run test:android -- -Offline` | Run the same Android tasks with cached tooling and dependencies. Add `-SkipPrebuild` when using an existing, current generated Android tree. |
+| `npm run test:android -- -Offline` | Run the same Android tasks with cached tooling and dependencies. Add `-SkipPrebuild` to leave the generated Android project unchanged; the run stops if that project is out of date. |
 | `npm run android:preview` | Package a standalone arm64 Android Preview APK on Windows. See [signing](development.md#signing-and-update-identity) before building for an existing install. |
 
 Android checks and APK builds use a single-use Gradle JVM and compile Kotlin in-process so

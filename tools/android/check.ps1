@@ -26,11 +26,10 @@ try {
         # Expo clears a malformed native directory automatically in noninteractive
         # sessions. Ask its own path resolvers first and fail instead of deleting it.
         & node (Join-Path $PSScriptRoot 'prebuild.mjs') prebuild
-        if ($LASTEXITCODE -ne 0) { throw 'Android prebuild failed. Install workspace dependencies first.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Android prebuild failed. See the message above.' }
     } else {
         & node (Join-Path $PSScriptRoot 'prebuild.mjs') check
         if ($LASTEXITCODE -ne 0) { throw 'Android project preflight failed.' }
-        Write-Host 'Skipping prebuild; the existing generated Android project must match the current app configuration and dependencies.'
     }
 
     $wrapper = Join-Path $androidRoot $(if ($IsWindows) { 'gradlew.bat' } else { 'gradlew' })

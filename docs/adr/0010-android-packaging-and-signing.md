@@ -36,11 +36,14 @@ Changing signing identity without a migration can prevent an Android in-place up
 
 ## Consequences
 
-The generated Android project and key are ignored by Git, so an Android prebuild or cleanup can affect
-the existing signing lineage. Confirm the signing certificate before updating the installed app and
-preserve the owner's ability to retain local data. A separate production-key solution remains open;
-this ADR does not assert one has been created or backed up. Existing dependency advisories and native
-acceptance must be assessed against the actual candidate, not a past APK.
+The generated Android project and key are ignored by Git, so an Android cleanup can affect the
+existing signing lineage. Since 24 December 2026 the build generates a new project from the
+configuration and copies the differences into the existing one, because an update in place kept old
+permissions and an old signing block. It never replaces an existing keystore. Confirm the signing
+certificate before updating the installed app and preserve the owner's ability to retain local data.
+A separate production-key solution remains open; this ADR does not assert one has been created or
+backed up. Existing dependency advisories and native acceptance must be assessed against the actual
+candidate, not a past APK.
 
 ## Evidence
 

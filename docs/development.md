@@ -62,14 +62,18 @@ use needs trusted HTTPS because Android cleartext is disabled. The Gradle log is
 `.artifacts/android-build.log`. A failed build can leave a previous APK at the fixed path, so
 check the build result and verify artifact identity before copying or installing it.
 
-Default APK builds run guarded Expo prebuild for the ignored `app/android/` tree. A missing tree
-is generated, a valid tree is refreshed in place, and a malformed tree is rejected. Use a fresh
-checkout when you need to regenerate from the template. Expo discovers the local modules by
-autolinking. Keep manifest changes in config plugins and Android implementations in local modules.
-Treat the separate Hermes source checkout as read-only when updating the contract.
+Default APK builds bring the ignored `app/android/` tree up to date first. The guarded prebuild
+generates a new project from the current configuration in a temporary folder and compares the two.
+It copies files that differ or are missing, so a removed permission or Gradle block does not stay
+behind. It never changes keystores, `local.properties` or build output, and it overwrites manual
+edits to generated files. If the tree has a file that the configuration does not generate, the build
+stops and names it, because the file could reach the APK. A malformed tree is rejected. Expo
+discovers the local modules by autolinking. Keep manifest changes in config plugins and Android
+implementations in local modules. Treat the separate Hermes source checkout as read-only when
+updating the contract.
 
-Add `-SkipPrebuild` to the Preview command only when the generated tree already matches the app
-config, dependencies, autolinking and version metadata and includes the Preview signing plugin.
+With `-SkipPrebuild`, the build makes the same comparison but changes nothing, and it stops when the
+tree is out of date.
 Use the app's guarded npm scripts for prebuild and development runs.
 
 ## Signing and update identity
