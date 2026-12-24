@@ -1169,13 +1169,18 @@ function HomeContent({
         renderItem={({ item }) => {
           const flags = inventory.flags[item.id];
           const roster = fleet.roster[item.id];
+          const starting = !item.unstarted ? "" : flags?.attention ? "Not started" : "Starting";
           return (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Open ${item.title || "Untitled session"}${item.pinned ? ", pinned" : ""}${flags?.attention ? ", needs you" : ""}${flags?.draft ? ", draft saved" : ""}${flags?.unread ? ", unread" : ""}`}
+              accessibilityLabel={`Open ${item.title || "Untitled session"}${starting && `, ${starting.toLowerCase()}`}${item.pinned ? ", pinned" : ""}${flags?.attention ? ", needs you" : ""}${flags?.draft ? ", draft saved" : ""}${flags?.unread ? ", unread" : ""}`}
               onPress={() => {
                 if (item.local_recovery)
-                  void appManager.openLocalRecovery(item.id, endpointEpoch).catch((e) => {
+                  void (
+                    item.unstarted
+                      ? appManager.openUnstartedChat(item.id)
+                      : appManager.openLocalRecovery(item.id, endpointEpoch)
+                  ).catch((e) => {
                     if (appManager.getEndpointEpoch() === endpointEpoch)
                       Alert.alert("Could not open session", String(e));
                   });
@@ -1293,7 +1298,9 @@ function HomeContent({
                       )}
                       {!!(item.session_unavailable || item.local_recovery) && (
                         <Text style={{ color: colors.warning, fontSize: 12 }}>
-                          Saved on this phone
+                          {starting === "Starting"
+                            ? "Starting…"
+                            : `${starting && "Not started · "}Saved on this phone`}
                         </Text>
                       )}
                       {flags?.unread && (

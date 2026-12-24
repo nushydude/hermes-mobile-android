@@ -15,6 +15,7 @@ type FilterChat = {
   prompts?: readonly unknown[];
   pending?: readonly unknown[];
   localMessages?: readonly { status?: string }[];
+  createError?: string | null;
 };
 type RecoveryItem = { session_id: string; error?: unknown };
 
@@ -36,7 +37,7 @@ export function projectLocalWork<T extends FilterRow>(
   edits: readonly RecoveryItem[],
   imageDraftKey: string,
   aliasKey: string,
-): Array<T | (FilterRow & { local_recovery: true })> {
+): Array<T | (FilterRow & { local_recovery: true; unstarted?: true })> {
   const present = new Set(rows.map((row) => row.id));
   const aliases = new Set<string>(JSON.parse(aliasKey));
   const ids = new Set<string>([
@@ -46,11 +47,21 @@ export function projectLocalWork<T extends FilterRow>(
     ...outbox.map((item) => item.session_id),
     ...edits.map((item) => item.session_id),
   ]);
+  const missing = [...ids].filter((id) => !present.has(id) && !aliases.has(id)).sort();
+  // A chat that the gateway has not created is recent work, so it goes first. Older versions could
+  // queue a message under a temporary ID, which only the recovery view can show.
+  const queued = new Set([...outbox, ...edits].map((item) => item.session_id));
+  const unstarted = missing.filter((id) => id.startsWith("creating:") && !queued.has(id));
   return [
+    ...unstarted.map((id) => ({
+      id,
+      title: "New chat",
+      local_recovery: true as const,
+      unstarted: true as const,
+    })),
     ...rows,
-    ...[...ids]
-      .filter((id) => !present.has(id) && !aliases.has(id))
-      .sort()
+    ...missing
+      .filter((id) => !unstarted.includes(id))
       .map((id) => ({ id, title: "Local work", local_recovery: true as const })),
   ];
 }
@@ -69,7 +80,8 @@ export function chatAttentionKey(chats: Readonly<Record<string, FilterChat | und
               typeof value === "object" &&
               (value as { status?: unknown }).status === "unknown",
           ) ||
-          !!chat?.localMessages?.some((message) => message.status === "failed")
+          !!chat?.localMessages?.some((message) => message.status === "failed") ||
+          !!chat?.createError
         );
       })
       .sort(),

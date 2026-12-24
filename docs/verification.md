@@ -60,6 +60,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | URL path | Scenario |
 | --- | --- |
 | `/` | Sessions, text and image drafts, and failed work. |
+| `/?scenario=not-started` | A new chat that failed to start: Home row, Retry and Discard. |
 | `/?scenario=recovery` | Local work outside the loaded session inventory. |
 | `/?scenario=transcript-history` | Sample chats with earlier transcript pages. |
 | `/?scenario=typed-audio` | Typed-reply audio controls backed by synthetic playback. |

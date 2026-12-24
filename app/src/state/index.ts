@@ -38,12 +38,38 @@ export const PROVISIONAL_SESSION_PREFIX = "creating:";
 export function isProvisionalSessionId(id: string | null | undefined): boolean {
   return typeof id === "string" && id.startsWith(PROVISIONAL_SESSION_PREFIX);
 }
-function filterPersistedRecord<T>(record: Record<string, T>): Record<string, T> {
-  const keys = Object.keys(record);
-  if (!keys.some((key) => isProvisionalSessionId(key))) return record;
-  const next: Record<string, T> = {};
-  for (const key of keys) if (!isProvisionalSessionId(key)) next[key] = record[key];
-  return next;
+type DraftImages = NonNullable<ChatState["draftAttachments"]>;
+type LocalWork = Pick<AppState, "chats" | "drafts">;
+/** Whether a chat that the gateway has not created yet holds text or images to keep. */
+const hasUnstartedWork = ({ chats, drafts }: LocalWork, id: string) =>
+  !!drafts[id]?.trim() || !!chats[id]?.draftAttachments?.length;
+/** Drop chats that were never created and hold nothing, except those that `keep` names. */
+function withoutEmptyUnstarted(work: LocalWork, keep = (_id: string) => false): LocalWork {
+  const ids = new Set([...Object.keys(work.chats), ...Object.keys(work.drafts)]);
+  const empty = [...ids].filter(
+    (id) => isProvisionalSessionId(id) && !keep(id) && !hasUnstartedWork(work, id),
+  );
+  if (!empty.length) return { chats: work.chats, drafts: work.drafts };
+  const chats = { ...work.chats };
+  const drafts = { ...work.drafts };
+  for (const id of empty) {
+    delete chats[id];
+    delete drafts[id];
+  }
+  return { chats, drafts };
+}
+/** Mark chats whose creation can no longer finish, so that they offer Retry instead of waiting. */
+function interruptUnstarted({ chats, drafts }: LocalWork): LocalWork {
+  const next = { ...chats };
+  for (const id of new Set([...Object.keys(chats), ...Object.keys(drafts)]))
+    if (isProvisionalSessionId(id))
+      next[id] = {
+        ...(chats[id] ?? emptyChat()),
+        creating: false,
+        createError:
+          chats[id]?.createError || "The app closed or the connection changed before it started.",
+      };
+  return { chats: next, drafts };
 }
 type Credentials = { version: 1; origin: string; token: string };
 const cacheKey = (origin: string) => `state:${origin}`;
@@ -287,6 +313,7 @@ export class AppManager {
   private persist(): Promise<void> {
     const timer = conversationDiagnostics.startTimer();
     const key = this.baseUrl ? cacheKey(this.baseUrl) : "state";
+    const work = withoutEmptyUnstarted(this.state);
     const payload = {
       sessions: this.pinStates.size
         ? sortSessionRows(
@@ -296,8 +323,8 @@ export class AppManager {
             }),
           )
         : this.state.sessions,
-      chats: filterPersistedRecord(this.state.chats),
-      drafts: filterPersistedRecord(this.state.drafts),
+      chats: work.chats,
+      drafts: work.drafts,
       draftRevision: ++this.draftRevision,
       outbox: this.state.outbox,
       historyTruncated: this.state.historyTruncated,
@@ -356,7 +383,7 @@ export class AppManager {
       version: 1,
       origin,
       revision,
-      drafts: filterPersistedRecord(this.state.drafts),
+      drafts: withoutEmptyUnstarted(this.state).drafts,
     });
     const write = this.writes
       .catch(() => {})
@@ -591,8 +618,7 @@ export class AppManager {
         needs_attention: chats[row.id] ? !!chats[row.id].prompts?.length : !!row.needs_attention,
         session_unavailable: !!chats[row.id]?.sessionUnavailable,
       })),
-      chats,
-      drafts: c.drafts ?? {},
+      ...interruptUnstarted(withoutEmptyUnstarted({ chats, drafts: c.drafts ?? {} })),
       outbox: c.outbox ?? [],
       queuedEdits: c.queuedEdits ?? [],
       historyTruncated: !!c.historyTruncated,
@@ -965,6 +991,7 @@ export class AppManager {
           this.restoreCache(pending && binding ? JSON.parse(pending.data).payload : target);
         }
         this.update({
+          ...interruptUnstarted(this.leaveUnstarted()),
           credentialsConfigured: true,
           gatewayUsesTailscale: usesTailscale(origin),
           pendingSessionTitles: {},
@@ -1867,17 +1894,40 @@ export class AppManager {
     }
   }
   goHome = () => {
-    const previous = this.state.activeSessionId;
     this.navigationRevision++;
-    if (isProvisionalSessionId(previous) && previous && !this.pendingCreates.has(previous)) {
-      const chats = { ...this.state.chats };
-      const drafts = { ...this.state.drafts };
-      delete chats[previous];
-      delete drafts[previous];
-      this.update({ activeSessionId: null, historyOpenError: false, chats, drafts });
-      return;
-    }
-    this.update({ activeSessionId: null, historyOpenError: false });
+    this.update({ activeSessionId: null, historyOpenError: false, ...this.leaveUnstarted() });
+  };
+  /** Chats that failed to start stay on Home while they hold text or images. */
+  private leaveUnstarted() {
+    return withoutEmptyUnstarted(this.state, (id) => this.pendingCreates.has(id));
+  }
+  /** Show a chat that the gateway has not created: still starting, failed or interrupted. */
+  openUnstartedChat = (provisionalId: string) => {
+    const promoted = this.promotedCreates.get(provisionalId);
+    if (promoted) return this.openSession(promoted);
+    if (!isProvisionalSessionId(provisionalId) || !this.state.chats[provisionalId])
+      return Promise.reject(new Error("This chat is no longer available."));
+    this.flushEvents();
+    this.navigationRevision++;
+    this.update({ activeSessionId: provisionalId, historyOpenError: false });
+    return Promise.resolve(provisionalId);
+  };
+  /** Remove a chat that did not start, with its draft. */
+  discardUnstartedChat = async (provisionalId: string) => {
+    if (!isProvisionalSessionId(provisionalId) || this.pendingCreates.has(provisionalId)) return;
+    const chats = { ...this.state.chats };
+    const drafts = { ...this.state.drafts };
+    delete chats[provisionalId];
+    delete drafts[provisionalId];
+    const active = this.state.activeSessionId === provisionalId;
+    if (active) this.navigationRevision++;
+    this.update({ chats, drafts, ...(active ? { activeSessionId: null } : {}) });
+    // Text is saved in two rows. Rewrite both, so that none of it stays on the phone.
+    await this.checkpointWarning(
+      "draft",
+      Promise.all([this.persist(), this.persistDrafts()]).then(() => {}),
+      "Could not remove the saved draft.",
+    );
   };
   private loadSessions = async (client: CanonicalClient, epoch: number) => {
     const revision = this.inventoryRevision;
@@ -1995,6 +2045,7 @@ export class AppManager {
     const revision = ++this.navigationRevision;
     control?.onActivated?.(revision);
     this.update({
+      ...this.leaveUnstarted(),
       activeSessionId: sessionId,
       historyOpenError: false,
       sessions: this.state.sessions.map((row) =>
@@ -2163,7 +2214,11 @@ export class AppManager {
         void this.persistOpenedHistory();
         return realId;
       } catch (error) {
-        if (this.endpointEpoch === epoch && this.state.activeSessionId === provisionalId) {
+        if (
+          this.endpointEpoch === epoch &&
+          (this.state.activeSessionId === provisionalId ||
+            hasUnstartedWork(this.state, provisionalId))
+        ) {
           const current = this.state.chats[provisionalId] ?? emptyChat();
           this.setChat(provisionalId, {
             ...current,
@@ -2174,6 +2229,7 @@ export class AppManager {
                 : "Could not start this chat.",
             createOptions,
           });
+          this.scheduleCache();
         } else if (this.endpointEpoch === epoch && this.state.chats[provisionalId]) {
           const chats = { ...this.state.chats };
           const drafts = { ...this.state.drafts };
@@ -2201,11 +2257,13 @@ export class AppManager {
       ...(typeof options.model === "string" ? { model: options.model } : {}),
       ...(typeof options.provider === "string" ? { provider: options.provider } : {}),
     };
+    const { chats, drafts } = this.leaveUnstarted();
     this.update({
       activeSessionId: provisionalId,
       historyOpenError: false,
+      drafts,
       chats: {
-        ...this.state.chats,
+        ...chats,
         [provisionalId]: {
           ...emptyChat(),
           creating: true,
@@ -2263,26 +2321,44 @@ export class AppManager {
     void this.refreshSessions().catch(() => {});
     return finalId;
   };
-  setDraft = (sessionId: string, text: string) => {
+  /** The ID that a chat has now. A new chat gets its real ID when the gateway creates it. */
+  currentSessionId = (sessionId: string): string =>
+    this.promotedCreates.get(sessionId) ?? sessionId;
+  /**
+   * The ID that owns a draft now, or null if its chat was discarded. A last keystroke or image can
+   * arrive for the temporary ID after the chat was created.
+   */
+  private draftOwner(id: string): string | null {
+    const sessionId = this.currentSessionId(id);
+    return isProvisionalSessionId(sessionId) && !this.state.chats[sessionId] ? null : sessionId;
+  }
+  setDraft = (id: string, text: string) => {
+    const sessionId = this.draftOwner(id);
+    if (sessionId === null) return;
     if (this.state.drafts[sessionId] === text) return;
+    // The first text of a chat that has not started also saves its model and workspace.
+    const full = isProvisionalSessionId(sessionId) && !hasUnstartedWork(this.state, sessionId);
     this.draftVersions.set(sessionId, (this.draftVersions.get(sessionId) ?? 0) + 1);
     this.update({ drafts: { ...this.state.drafts, [sessionId]: text } });
-    if (isProvisionalSessionId(sessionId)) return;
-    void this.checkpointWarning("draft", this.persistDrafts(), "Could not save your draft.").catch(
-      () => {},
-    );
+    void this.checkpointWarning(
+      "draft",
+      full ? this.persist() : this.persistDrafts(),
+      "Could not save your draft.",
+    ).catch(() => {});
   };
   setDraftAttachments = (
-    sessionId: string,
-    attachments: NonNullable<ChatState["draftAttachments"]>,
+    id: string,
+    value: DraftImages | ((current: DraftImages) => DraftImages),
   ) => {
+    const sessionId = this.draftOwner(id);
+    if (sessionId === null) return Promise.resolve();
     const previous = this.state.chats[sessionId]?.draftAttachments ?? [];
+    const attachments = typeof value === "function" ? value(previous) : value;
     if (attachments.length > 10 && attachments.length >= previous.length)
       throw new Error("A prompt can include up to 10 images. Remove images before sending.");
     this.version(`attachments:${sessionId}`);
     const chat = this.state.chats[sessionId] ?? emptyChat();
     this.setChat(sessionId, { ...chat, draftAttachments: attachments });
-    if (isProvisionalSessionId(sessionId)) return Promise.resolve();
     return this.checkpointWarning(
       "images",
       this.persist(),
@@ -2412,6 +2488,8 @@ export class AppManager {
       this.state.chats[sessionId]?.localRecovery
     )
       throw new Error("This session is unavailable.");
+    // The gateway does not know a temporary ID, so a message queued under one could never leave.
+    if (isProvisionalSessionId(sessionId)) throw new Error("This chat has not started yet.");
     if (!text.trim() && !attachments?.length) return;
     if (attachments && attachments.length > 10)
       throw new Error("A prompt can include up to 10 images. Remove images before sending.");

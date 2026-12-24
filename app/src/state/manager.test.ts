@@ -4404,6 +4404,198 @@ it("preserves draft on background create failure and supports in-place retry", a
   manager.dispose();
 });
 
+describe("a chat that did not start", () => {
+  const image = { uri: "file:///one.jpg", path: "/images/one.jpg", mime: "image/jpeg" };
+  const created = (id: string) => ({
+    session_id: id,
+    messages: [],
+    message_count: 0,
+    pending: [],
+    prompts: [],
+  });
+  const start = async () => {
+    mocks.rows ??= new Map();
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    return { manager, client: mocks.clients.at(-1) };
+  };
+  const saved = () => cachePayload(mocks.rows!.get("state:https://example.test")!);
+  const failing = async (text = "") => {
+    const app = await start();
+    app.client.createSession = vi.fn(async () => {
+      throw new Error("Gateway busy");
+    });
+    const { provisionalId: id, promise } = app.manager.beginCreateSession({
+      cwd: "/work",
+      model: "gpt-5",
+    });
+    if (text) app.manager.setDraft(id, text);
+    await expect(promise).rejects.toThrow("Gateway busy");
+    return { ...app, id };
+  };
+
+  it("keeps its text when the owner leaves before creation fails", async () => {
+    const { manager, client } = await start();
+    let fail!: (error: Error) => void;
+    client.createSession = vi.fn(() => new Promise((_resolve, reject) => (fail = reject)));
+    const { provisionalId: id, promise } = manager.beginCreateSession({ cwd: "/work" });
+    manager.setDraft(id, "a long prompt");
+    manager.goHome();
+    fail(new Error("timed out"));
+    await expect(promise).rejects.toThrow("timed out");
+    expect(manager.getState()).toMatchObject({
+      activeSessionId: null,
+      drafts: { [id]: "a long prompt" },
+      chats: { [id]: { creating: false, createError: "timed out" } },
+    });
+    manager.dispose();
+  });
+
+  it("keeps its text and images after Back, another chat and another new chat", async () => {
+    const { manager, client, id } = await failing("a long prompt");
+    await manager.setDraftAttachments(id, [image]);
+    manager.goHome();
+    await manager.openSession("other");
+    client.createSession = vi.fn(() => new Promise(() => {}));
+    manager.beginCreateSession({});
+    expect(manager.getState().drafts[id]).toBe("a long prompt");
+    expect(manager.getState().chats[id]?.draftAttachments).toEqual([image]);
+
+    await manager.openUnstartedChat(id);
+    expect(manager.getState().activeSessionId).toBe(id);
+    client.createSession = vi.fn(async () => created("real"));
+    expect(await manager.retryCreateSession(id)).toBe("real");
+    expect(client.createSession).toHaveBeenCalledWith({ cwd: "/work", model: "gpt-5" });
+    expect(manager.getState().drafts).toMatchObject({ real: "a long prompt" });
+    expect(manager.getState().chats.real?.draftAttachments).toEqual([image]);
+    await flush();
+    expect(Object.keys({ ...saved().chats, ...saved().drafts })).not.toContain(id);
+    manager.dispose();
+  });
+
+  it("restores its text, model and workspace after Android stops the app", async () => {
+    const first = await start();
+    first.client.createSession = vi.fn(() => new Promise(() => {}));
+    const { provisionalId: id } = first.manager.beginCreateSession({
+      cwd: "/work",
+      model: "gpt-5",
+      provider: "openai",
+    });
+    first.manager.setDraft(id, "a");
+    first.manager.setDraft(id, "a long prompt");
+    await flush();
+    // Nothing runs before Android ends the process, so there is no dispose() here.
+    const { manager, client } = await start();
+    expect(manager.getState().drafts[id]).toBe("a long prompt");
+    expect(manager.getState().chats[id]).toMatchObject({
+      creating: false,
+      createError: expect.stringContaining("before it started"),
+    });
+    await manager.openUnstartedChat(id);
+    client.createSession = vi.fn(async () => created("real"));
+    await manager.retryCreateSession(id);
+    expect(client.createSession).toHaveBeenCalledWith({
+      cwd: "/work",
+      model: "gpt-5",
+      provider: "openai",
+    });
+    expect(manager.getState().drafts.real).toBe("a long prompt");
+    first.manager.dispose();
+    manager.dispose();
+  });
+
+  it.each([
+    ["Home", (manager: AppManager) => manager.goHome()],
+    ["another chat", (manager: AppManager) => void manager.openSession("other")],
+    ["another new chat", (manager: AppManager) => void manager.beginCreateSession({})],
+  ])("leaves nothing behind for %s when it holds no work", async (_place, leave) => {
+    const { manager, client, id } = await failing();
+    expect(manager.getState().chats[id]?.createError).toBe("Gateway busy");
+    client.createSession = vi.fn(() => new Promise(() => {}));
+    leave(manager);
+    expect(manager.getState().chats[id]).toBeUndefined();
+    await flush();
+    expect(JSON.stringify([...mocks.rows!])).not.toContain("creating:");
+    manager.dispose();
+  });
+
+  it("is removed from the phone only when the owner discards it", async () => {
+    const { manager, id } = await failing("a long prompt");
+    // Later text is saved in its own row, apart from the rest of the state.
+    manager.setDraft(id, "a long prompt, continued");
+    await flush();
+    expect(saved().drafts[id]).toBe("a long prompt");
+    expect(mocks.rows!.get("drafts:https://example.test")).toContain("a long prompt, continued");
+    await manager.discardUnstartedChat(id);
+    expect(manager.getState()).toMatchObject({ activeSessionId: null });
+    expect(manager.getState().drafts[id]).toBeUndefined();
+    expect(JSON.stringify([...mocks.rows!])).not.toContain("a long prompt");
+    // A keystroke that was already on its way must not bring the chat back.
+    manager.setDraft(id, "a long prompt!");
+    await manager.setDraftAttachments(id, [image]);
+    expect(manager.getState().drafts[id]).toBeUndefined();
+    expect(manager.getState().chats[id]).toBeUndefined();
+    await expect(manager.openUnstartedChat(id)).rejects.toThrow("no longer available");
+    manager.dispose();
+  });
+
+  it("does not queue a message that could never be delivered", async () => {
+    const { manager, id } = await failing("a long prompt");
+    await expect(manager.send(id, "spoken text")).rejects.toThrow("not started yet");
+    expect(manager.getState().outbox).toEqual([]);
+    expect(manager.getState().drafts[id]).toBe("a long prompt");
+    manager.dispose();
+  });
+
+  it("cannot be discarded while the gateway is creating it", async () => {
+    const { manager, client } = await start();
+    client.createSession = vi.fn(() => new Promise(() => {}));
+    const { provisionalId: id } = manager.beginCreateSession({});
+    manager.setDraft(id, "a long prompt");
+    await manager.discardUnstartedChat(id);
+    expect(manager.getState().drafts[id]).toBe("a long prompt");
+    manager.dispose();
+  });
+
+  it("gives a late keystroke and image to the chat that the gateway created", async () => {
+    const { manager, client } = await start();
+    client.createSession = vi.fn(async () => created("real"));
+    const { provisionalId: id, promise } = manager.beginCreateSession({});
+    await manager.setDraftAttachments(id, [image]);
+    await promise;
+    const second = { ...image, path: "/images/two.jpg" };
+    manager.setDraft(id, "late text");
+    await manager.setDraftAttachments(id, (current) => [...current, second]);
+    expect(manager.getState().drafts).toMatchObject({ real: "late text" });
+    expect(manager.getState().chats.real?.draftAttachments).toEqual([image, second]);
+    expect(manager.getState().chats[id]).toBeUndefined();
+    expect(manager.currentSessionId(id)).toBe("real");
+    manager.dispose();
+  });
+
+  it("offers Retry when new connection details stop its creation", async () => {
+    const { manager, client } = await start();
+    client.createSession = vi.fn(() => new Promise(() => {}));
+    const { provisionalId: id } = manager.beginCreateSession({});
+    manager.setDraft(id, "a long prompt");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true })),
+    );
+    await manager.configure({ baseUrl: "https://example.test", token: "new-secret" });
+    vi.unstubAllGlobals();
+    expect(manager.getState().drafts[id]).toBe("a long prompt");
+    expect(manager.getState().chats[id]).toMatchObject({
+      creating: false,
+      createError: expect.stringContaining("connection changed"),
+    });
+    manager.dispose();
+  });
+});
+
 it("dismisses review summaries individually or all at once and schedules persistence", async () => {
   mocks.secure.set("hermes.baseUrl", "https://example.test");
   mocks.secure.set("hermes.token", "secret");

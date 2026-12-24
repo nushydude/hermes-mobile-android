@@ -244,6 +244,30 @@ test("keeps out-of-inventory local work visible and opens it for recovery", asyn
   await expect(page.getByRole("button", { name: /Open Local work.*needs you/ })).toBeVisible();
 });
 
+test("keeps a chat that did not start on Home until it is empty and discarded", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=not-started");
+  const row = page.getByRole("button", {
+    name: "Open New chat, not started, needs you, draft saved",
+  });
+  await expect(row).toContainText("Not started");
+  await expect(row).toContainText("Plan the release");
+  await row.click();
+  await expect(page.getByText("Could not start this chat: Gateway busy")).toBeVisible();
+  // A message cannot be queued for a chat that the gateway does not know.
+  await expect(page.getByRole("button", { name: "Talk in this chat" })).toBeDisabled();
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+
+  await row.click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("Plan the release");
+  // The preview has no native confirmation, which Discard shows while the chat holds text.
+  await page.getByRole("textbox", { name: "Message" }).fill("");
+  await page.getByRole("button", { name: "Discard chat" }).click();
+  await expect(page.getByRole("textbox", { name: "Search sessions" })).toBeVisible();
+  await expect(row).toHaveCount(0);
+});
+
 test("opens all Settings tabs at a narrow phone width and returns to chats", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/");

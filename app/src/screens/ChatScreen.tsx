@@ -971,9 +971,8 @@ export function ChatScreen() {
   const attachments = chat?.draftAttachments ?? [];
   const setAttachments = (value: Attachment[] | ((current: Attachment[]) => Attachment[])) => {
     assertEndpoint();
-    const previous = appManager.getState().chats[id]?.draftAttachments ?? [];
     void appManager
-      .setDraftAttachments(id, typeof value === "function" ? value(previous) : value)
+      .setDraftAttachments(id, value)
       .catch(() => Alert.alert("Could not save draft images", "Keep the app open and try again."));
   };
   const [voiceImages, setVoiceImages] = useState<RoomImages | null>(null);
@@ -1175,6 +1174,11 @@ export function ChatScreen() {
         }
       }),
     [speechOwner],
+  );
+  const talkUnavailable = !!(
+    chat?.sessionUnavailable ||
+    chat?.localRecovery ||
+    isProvisionalSessionId(id)
   );
   const openVoice = (reply?: string) => {
     for (const close of speechWatches.current) close();
@@ -1388,12 +1392,11 @@ export function ChatScreen() {
   function assertEndpoint() {
     appManager.assertEndpointEpoch(endpointEpoch);
   }
+  // A new chat can get its real ID while an image uploads. It is still the same chat.
+  const isShown = () => appManager.getState().activeSessionId === appManager.currentSessionId(id);
   function assertAttachmentScope() {
     assertEndpoint();
-    if (
-      appManager.getNavigationRevision() !== navigationRevision ||
-      appManager.getState().activeSessionId !== id
-    )
+    if (appManager.getNavigationRevision() !== navigationRevision || !isShown())
       throw new Error("Chat changed. Select the image again in the current chat.");
   }
   useEffect(() => {
@@ -1496,18 +1499,11 @@ export function ChatScreen() {
       setAttachments((old) => [...old, ...added]);
       return added;
     } catch (e) {
-      if (
-        appManager.getEndpointEpoch() === endpointEpoch &&
-        appManager.getState().activeSessionId === id
-      )
+      if (appManager.getEndpointEpoch() === endpointEpoch && isShown())
         Alert.alert("Image upload failed", String(e));
       return [];
     } finally {
-      if (
-        appManager.getEndpointEpoch() === endpointEpoch &&
-        appManager.getState().activeSessionId === id
-      )
-        setUploading(false);
+      if (appManager.getEndpointEpoch() === endpointEpoch && isShown()) setUploading(false);
     }
   }
   const status = chatStatus({
@@ -2493,6 +2489,21 @@ export function ChatScreen() {
               onPress={() => void Clipboard.setStringAsync(draft)}
             />
           )}
+          <Button
+            label="Discard chat"
+            secondary
+            onPress={() => {
+              const discard = () =>
+                void appManager.discardUnstartedChat(id).catch(() => {
+                  // The manager shows the storage error.
+                });
+              if (!draft.trim() && !attachments.length) return discard();
+              Alert.alert("Discard this chat?", "Its unsent text and images are deleted.", [
+                { text: "Keep", style: "cancel" },
+                { text: "Discard", style: "destructive", onPress: discard },
+              ]);
+            }}
+          />
         </Card>
       )}
       {state.historyOpenError && !(chat?.sessionUnavailable || chat?.localRecovery) && (
@@ -2522,7 +2533,7 @@ export function ChatScreen() {
           />
         </Card>
       )}
-      {!(chat?.sessionUnavailable || chat?.localRecovery) &&
+      {!(chat?.sessionUnavailable || chat?.localRecovery || isProvisionalSessionId(id)) &&
         !chat?.snapshot &&
         !chat?.messages.length &&
         state.connection !== "ready" &&
@@ -3029,14 +3040,14 @@ export function ChatScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Talk in this chat"
-                disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
+                disabled={talkUnavailable}
                 onPress={() => openVoice()}
                 style={{
                   width: 48,
                   height: 48,
                   alignItems: "center",
                   justifyContent: "center",
-                  opacity: chat?.sessionUnavailable || chat?.localRecovery ? 0.4 : 1,
+                  opacity: talkUnavailable ? 0.4 : 1,
                 }}
               >
                 <Ionicons name="pulse-outline" size={22} color={colors.accent} />

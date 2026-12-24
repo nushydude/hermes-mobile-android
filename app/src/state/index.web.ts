@@ -3,6 +3,7 @@ import type { AppState, ChatState, SecureRequest } from "../types";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { emptyChat } from "./reducer";
 
+type DraftImages = NonNullable<ChatState["draftAttachments"]>;
 export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
 export const PROVISIONAL_SESSION_PREFIX = "creating:";
 export function isProvisionalSessionId(id: string | null | undefined): boolean {
@@ -86,6 +87,16 @@ if (scenario === "recovery") {
           },
         ],
       },
+    },
+  };
+}
+if (scenario === "not-started") {
+  state = {
+    ...state,
+    drafts: { ...state.drafts, "creating:one": "Plan the release" },
+    chats: {
+      ...state.chats,
+      "creating:one": { ...emptyChat(), creating: false, createError: "Gateway busy" },
     },
   };
 }
@@ -521,9 +532,10 @@ export const appManager = {
   },
   setDraftAttachments: async (
     id: string,
-    attachments: NonNullable<ChatState["draftAttachments"]>,
+    value: DraftImages | ((current: DraftImages) => DraftImages),
   ) => {
     const chat = state.chats[id] ?? emptyChat();
+    const attachments = typeof value === "function" ? value(chat.draftAttachments ?? []) : value;
     if (attachments.length > 10 && attachments.length >= (chat.draftAttachments?.length ?? 0))
       throw new Error("A prompt can include up to 10 images. Remove images before sending.");
     update({ chats: { ...state.chats, [id]: { ...chat, draftAttachments: attachments } } });
@@ -607,6 +619,17 @@ export const appManager = {
     throw new Error("Gateway actions are unavailable in the web fixture.");
   },
   retryCreateSession: unavailable,
+  currentSessionId: (id: string) => id,
+  openUnstartedChat: async (id: string) => {
+    revision++;
+    update({ activeSessionId: id });
+  },
+  discardUnstartedChat: async (id: string) => {
+    const { [id]: _chat, ...chats } = state.chats;
+    const { [id]: _draft, ...drafts } = state.drafts;
+    revision++;
+    update({ chats, drafts, activeSessionId: null });
+  },
   resolvePendingCreate: async (id: string) => id,
   command: unavailable,
   sendBtw: async (sessionId: string, text: string, captured?: CapturedDraft): Promise<void> => {

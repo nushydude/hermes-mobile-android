@@ -77,6 +77,23 @@ describe("session filters", () => {
       ).filter((row) => row.id === "caption"),
     ).toHaveLength(1);
   });
+  it("lists chats that did not start first", () => {
+    const projected = projectLocalWork(
+      [{ id: "a", title: "Known" }],
+      { "creating:one": "My prompt", lost: "Saved text" },
+      '["creating:one"]',
+      [{ session_id: "creating:queued-by-0.4.3" }],
+      [],
+      "[]",
+      "[]",
+    );
+    expect(projected).toEqual([
+      { id: "creating:one", title: "New chat", local_recovery: true, unstarted: true },
+      { id: "a", title: "Known" },
+      { id: "creating:queued-by-0.4.3", title: "Local work", local_recovery: true },
+      { id: "lost", title: "Local work", local_recovery: true },
+    ]);
+  });
   it("includes image-only drafts and updates a stable draft subscription when removed", () => {
     const rows = [
       { id: "photo", title: "Photo" },
@@ -150,6 +167,9 @@ describe("session filters", () => {
     expect(filterSessions(rows, flags, "unread", "")).toEqual([rows[0]]);
   });
   it("does not change the attention snapshot for non-actionable streaming changes", () => {
+    expect(chatAttentionKey({ "creating:a": { createError: "Gateway busy" } })).toBe(
+      '["creating:a"]',
+    );
     expect(chatAttentionKey({ a: { pending: [{ status: "started" }] } })).toBe(
       chatAttentionKey({ a: { pending: [{ status: "queued" }] } }),
     );
