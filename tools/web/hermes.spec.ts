@@ -1054,6 +1054,16 @@ test("renders only the composer while typing, and only the live text while it st
   await expect(page.getByText(/^1 matching message/)).toBeVisible();
 });
 
+test("says that chats are loading until Hermes has answered", async ({ page }) => {
+  await page.goto("/?scenario=no-list");
+  await expect(page.getByText("Loading your chats…")).toBeVisible();
+  // Saved chats that a search hides are not still loading.
+  await page.goto("/?scenario=no-list&saved=1");
+  await expect(page.getByRole("button", { name: /Open Design review/ })).toBeVisible();
+  await page.getByRole("textbox", { name: "Search sessions" }).fill("nothing like this");
+  await expect(page.getByText("No chats match this filter.")).toBeVisible();
+});
+
 test("shows a label for images that are not saved on the phone", async ({ page }) => {
   await page.goto("/?scenario=saved-images");
   await page.getByRole("button", { name: /Open Design review/ }).click();

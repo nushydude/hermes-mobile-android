@@ -96,6 +96,8 @@ export interface AppState {
   vpnActive?: boolean | null;
   error: string | null;
   sessions: SessionRow[];
+  /** Whether this gateway has answered with its chats since the app started. Unset while waiting. */
+  sessionList?: "loaded" | "failed";
   pendingSessionTitles: Record<string, string>;
   activeSessionId: string | null;
   historyOpenError?: boolean;

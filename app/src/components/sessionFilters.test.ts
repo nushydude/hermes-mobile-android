@@ -4,10 +4,22 @@ import {
   chatDraftKey,
   chatDraftAliases,
   draftsWithOpenEdits,
+  emptyListText,
   filterSessions,
   projectLocalWork,
   sessionFlags,
 } from "./sessionFilters";
+
+it("says that the list is empty only when the gateway has answered", () => {
+  expect(emptyListText(undefined, true, "all", false)).toBe("Loading your chats…");
+  expect(emptyListText("failed", true, "all", false)).toMatch(/^Could not load your chats/);
+  expect(emptyListText(undefined, false, "all", false)).toMatch(/once Hermes is connected/);
+  expect(emptyListText("failed", false, "unread", false)).toMatch(/once Hermes is connected/);
+  expect(emptyListText(undefined, false, "running", false)).toMatch(/^Connect to see which/);
+  expect(emptyListText("loaded", false, "all", false)).toMatch(/^No sessions yet/);
+  expect(emptyListText("loaded", true, "all", true)).toMatch(/^No chats match/);
+  expect(emptyListText("loaded", true, "drafts", false)).toMatch(/^No chats match/);
+});
 
 describe("session filters", () => {
   it("counts a changed queued message as a draft, unless the chat has its own", () => {

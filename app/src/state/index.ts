@@ -1073,6 +1073,7 @@ export class AppManager {
         if (changing || binding) {
           const pending = this.pendingCaches.get(cacheKey(origin));
           this.restoreCache(pending && binding ? JSON.parse(pending.data).payload : target);
+          this.update({ sessionList: undefined });
         }
         this.update({
           // The owner may have opened setup from a new chat that did not start, and returns to it.
@@ -2058,6 +2059,7 @@ export class AppManager {
     for (const { id } of recovered) chats[id] = { ...chats[id], localRecovery: false };
     this.update({
       chats,
+      sessionList: "loaded",
       historyTruncated: stored.sessions.length >= 200,
       sessions: sortSessionRows([
         ...listed.map((row) => ({
@@ -2098,15 +2100,22 @@ export class AppManager {
     }
     const flight = { client, epoch, again: false, promise: Promise.resolve() };
     this.inventoryFlight = flight;
+    if (this.state.sessionList === "failed") this.update({ sessionList: undefined });
     flight.promise = (async () => {
       do {
         flight.again = false;
         await this.loadSessions(client, epoch);
         this.assertEndpointEpoch(epoch);
       } while (flight.again);
-    })().finally(() => {
-      if (this.inventoryFlight === flight) this.inventoryFlight = null;
-    });
+    })()
+      .catch((error) => {
+        if (this.endpointEpoch === epoch && this.state.sessionList !== "loaded")
+          this.update({ sessionList: "failed" });
+        throw error;
+      })
+      .finally(() => {
+        if (this.inventoryFlight === flight) this.inventoryFlight = null;
+      });
     return flight.promise;
   };
   /** Whether the gateway sends this connection the chat's live events. */

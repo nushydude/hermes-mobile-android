@@ -5788,6 +5788,44 @@ describe("chat list changes", () => {
     manager.dispose();
   });
 
+  it("knows whether the gateway has answered with its chats", async () => {
+    mocks.rows = new Map();
+    mocks.storedRows = [];
+    let fail = () => {};
+    mocks.listHook = () => new Promise((_, reject) => (fail = () => reject(new Error("busy"))));
+    const { manager } = await connected();
+    expect(manager.getState().sessionList).toBeUndefined();
+    fail();
+    await flush();
+    expect(manager.getState().sessionList).toBe("failed");
+    const retry = manager.refreshSessions().catch(() => {});
+    expect(manager.getState().sessionList).toBeUndefined();
+    fail();
+    await retry;
+    mocks.listHook = null;
+    await manager.refreshSessions();
+    expect(manager.getState().sessionList).toBe("loaded");
+    // Later failures do not make a known list unknown.
+    mocks.listHook = async () => Promise.reject(new Error("busy"));
+    await manager.refreshSessions().catch(() => {});
+    expect(manager.getState().sessionList).toBe("loaded");
+
+    // A late failure of the previous gateway says nothing about the next one.
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    mocks.listHook = () => new Promise((_, reject) => (fail = () => reject(new Error("closed"))));
+    const pending = manager.refreshSessions().catch(() => {});
+    await flush();
+    const failFirst = fail;
+    await manager.configure({ baseUrl: "https://b.test", token: "fixture-b" });
+    await flush();
+    expect(manager.getState().sessionList).toBeUndefined();
+    failFirst();
+    await pending;
+    expect(manager.getState().sessionList).toBeUndefined();
+    manager.dispose();
+    vi.unstubAllGlobals();
+  });
+
   it("restores whichever list was saved last", async () => {
     mocks.rows = new Map();
     mocks.storedRows = [{ id: "s", title: "First" }];

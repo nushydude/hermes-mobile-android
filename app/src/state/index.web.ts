@@ -23,6 +23,7 @@ let state: AppState = {
   gatewayUsesTailscale: false,
   vpnActive: null,
   historyTruncated: false,
+  sessionList: "loaded",
   error: null,
   activeSessionId: null,
   secureRequest: null,
@@ -282,6 +283,11 @@ if (scenario === "markdown-images") {
       },
     },
   };
+}
+if (scenario === "no-list") {
+  const saved = new URLSearchParams(globalThis.location.search).has("saved");
+  state = { ...state, sessionList: undefined, chats: {}, drafts: {} };
+  if (!saved) state = { ...state, sessions: [] };
 }
 if (scenario === "streaming") {
   (globalThis as any).hermesFixtureRenders = () => {

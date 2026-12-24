@@ -42,6 +42,7 @@ import {
   chatDraftKey,
   chatDraftAliases,
   draftsWithOpenEdits,
+  emptyListText,
   projectLocalWork,
   filterSessions,
   sessionFlags,
@@ -196,6 +197,7 @@ function HomeContent({
   const state = useAppStore((s) => ({
     credentialsConfigured: s.credentialsConfigured,
     sessions: s.sessions,
+    sessionList: s.sessionList,
     pendingSessionTitles: s.pendingSessionTitles,
     outbox: s.outbox,
     queuedEdits: s.queuedEdits,
@@ -1145,11 +1147,13 @@ function HomeContent({
         }
         ListEmptyComponent={
           <Text style={[ui.muted, { paddingVertical: 30, textAlign: "center" }]}>
-            {filter === "running" && state.connection !== "ready"
-              ? "Connect to see which sessions are running."
-              : search || filter !== "all" || selectedProjectId
-                ? "No chats match this filter."
-                : "No sessions yet. Start a new chat."}
+            {emptyListText(
+              // Chats that a filter or search hides are known, whether or not Hermes has answered.
+              projectedSessions.length ? "loaded" : state.sessionList,
+              state.connection === "ready",
+              filter,
+              !!search || !!selectedProjectId,
+            )}
           </Text>
         }
         renderItem={({ item }) => {

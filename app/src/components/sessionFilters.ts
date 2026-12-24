@@ -151,6 +151,26 @@ export function sessionFlags<T extends FilterRow>(
   return { flags, counts };
 }
 
+/** What the chat list says while it is empty. */
+/** `list` is what is known about the chats: "loaded" also when saved ones are shown. */
+export function emptyListText(
+  list: "loaded" | "failed" | undefined,
+  connected: boolean,
+  filter: SessionFilter,
+  narrowed: boolean,
+) {
+  if (filter === "running" && !connected) return "Connect to see which sessions are running.";
+  if (list !== "loaded") {
+    if (!connected) return "Your chats appear here once Hermes is connected.";
+    return list === "failed"
+      ? "Could not load your chats. Pull down to try again."
+      : "Loading your chats…";
+  }
+  return narrowed || filter !== "all"
+    ? "No chats match this filter."
+    : "No sessions yet. Start a new chat.";
+}
+
 export function filterSessions<T extends FilterRow>(
   rows: readonly T[],
   flags: Readonly<Record<string, SessionFlags>>,

@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Home says when it is still loading (BL-051):** An empty list said "No sessions yet" before Hermes had answered. It now says that it is loading, waiting for the connection, or could not load.
 - **Home no longer redraws while you type in a chat (BL-030):** Home stays loaded under an open chat and followed every keystroke there. It now reads your drafts when it shows again.
 - **Typing and streaming no longer redraw the whole chat (BL-028):** The message field with its buttons is now a component of its own, and the reply that streams in reads its own text. A keystroke or a new piece of a reply used to run the whole chat screen, with its header, list and sheets. A browser test counts renders to keep it that way. Frame times on a phone are not measured.
 - **Home says when location recording stops (BL-024):** When Place Visits or its uploads stop and need you, Home shows one notice per problem, with **Open Place Visits** and **Dismiss**. It goes away once the problem is solved. A slow answer from Google Play services no longer removes a recording that worked, and the background upload also repairs stopped recording while Automatic Stops is on.
