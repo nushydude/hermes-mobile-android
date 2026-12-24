@@ -577,7 +577,7 @@ export class AppManager {
   }
   retryConnection = () => {
     if (this.state.connection === "ready") return;
-    void this.client?.reconnectNow({ networkChanged: true }).catch(() => {});
+    void this.client?.reconnectNow({ manual: true }).catch(() => {});
   };
   private restoreCache(c: any) {
     this.draftRevision = Math.max(this.draftRevision, Number(c.draftRevision) || 0);
@@ -991,7 +991,10 @@ export class AppManager {
           this.restoreCache(pending && binding ? JSON.parse(pending.data).payload : target);
         }
         this.update({
-          ...interruptUnstarted(this.leaveUnstarted()),
+          // The owner may have opened setup from a new chat that did not start, and returns to it.
+          ...interruptUnstarted(
+            withoutEmptyUnstarted(this.state, (id) => id === this.state.activeSessionId),
+          ),
           credentialsConfigured: true,
           gatewayUsesTailscale: usesTailscale(origin),
           pendingSessionTitles: {},

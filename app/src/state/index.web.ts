@@ -100,6 +100,7 @@ if (scenario === "not-started") {
     },
   };
 }
+if (scenario === "token-rejected") state = { ...state, connection: "auth-failed" };
 if (scenario === "transcript-history") {
   state = {
     ...state,
@@ -458,7 +459,9 @@ export const appManager = {
   assertEndpointEpoch: () => {},
   initialize: async () => {},
   refreshSessions: async () => {},
-  retryConnection: unavailable,
+  retryConnection: () => {
+    if (scenario === "token-rejected") update({ connection: "ready" });
+  },
   answerSecret: settleSecret,
   declineSecret: (request: SecureRequest) => settleSecret(request, ""),
   openSession: async (id: string) => {

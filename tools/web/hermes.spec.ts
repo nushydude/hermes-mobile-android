@@ -268,6 +268,32 @@ test("keeps a chat that did not start on Home until it is empty and discarded", 
   await expect(row).toHaveCount(0);
 });
 
+test("a rejected token offers Retry and connection setup on Home and in a chat", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const opened: string[] = [];
+  page.on("dialog", (dialog) => {
+    opened.push(dialog.message());
+    void dialog.accept();
+  });
+  await page.goto("/?scenario=token-rejected");
+  await expect(page.getByRole("button", { name: /Open Design review/ })).toBeVisible();
+  // Connection problems stay hidden for the first ten seconds.
+  await page.clock.fastForward(10_000);
+  await expect(page.getByText(/^Token rejected\. Retry, or set up/)).toBeVisible();
+  await page.getByRole("button", { name: "Open connection setup" }).click();
+  expect(opened).toHaveLength(1);
+
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  await expect(page.getByText("Token rejected", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Open connection setup" }).click();
+  expect(opened).toHaveLength(2);
+  await page.getByRole("button", { name: "Retry connection" }).click();
+  await expect(page.getByText("Token rejected", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Open connection setup" })).toHaveCount(0);
+});
+
 test("opens all Settings tabs at a narrow phone width and returns to chats", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/");

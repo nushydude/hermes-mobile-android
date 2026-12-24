@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { connectionMessage, formatUsage, localMessageStatusLabel } from "./status.ts";
+import {
+  connectionMessage,
+  connectionNeedsSetup,
+  formatUsage,
+  localMessageStatusLabel,
+} from "./status.ts";
 
 test("accepted and terminal receipts do not claim a message is waiting to send", () => {
   assert.equal(localMessageStatusLabel("accepted"), "Accepted by Hermes");
@@ -9,7 +14,7 @@ test("accepted and terminal receipts do not claim a message is waiting to send",
 });
 test("explains incompatible and rejected-token states", () => {
   assert.match(connectionMessage("incompatible"), /shared sessions/);
-  assert.match(connectionMessage("auth-failed"), /Connection setup/);
+  assert.match(connectionMessage("auth-failed"), /set up the connection again with a new code/);
   assert.match(connectionMessage("offline"), /Tailscale/);
 });
 test("suggests connecting Tailscale only when the route and missing VPN are known", () => {
@@ -17,6 +22,13 @@ test("suggests connecting Tailscale only when the route and missing VPN are know
   assert.doesNotMatch(connectionMessage("reconnecting", true, null), /No VPN detected/);
   assert.doesNotMatch(connectionMessage("offline", false, false), /Tailscale/);
   assert.match(connectionMessage("auth-failed", true, false), /Token rejected/);
+  assert.match(connectionMessage("refused", true, false), /Trying again every minute/);
+});
+test("offers connection setup only where a retry alone may not help", () => {
+  for (const state of ["auth-failed", "refused", "incompatible"])
+    assert.equal(connectionNeedsSetup(state), true);
+  for (const state of ["ready", "offline", "connecting", "reconnecting"])
+    assert.equal(connectionNeedsSetup(state), false);
 });
 test("formats nested and direct usage without exposing unknown fields", () => {
   assert.equal(
@@ -99,6 +111,15 @@ test("offline and attention states do not claim work is running", () => {
   assert.equal(chatStatus({ ...base, failedCount: 1 })?.label, "Saved item needs attention");
   assert.equal(chatStatus({ ...base, connection: "auth-failed" })?.label, "Token rejected");
   assert.equal(chatStatus({ ...base, connection: "incompatible" })?.label, "Gateway incompatible");
+  assert.equal(
+    chatStatus({
+      ...base,
+      connection: "refused",
+      gatewayUsesTailscale: true,
+      vpnActive: false,
+    })?.label,
+    "Connection refused",
+  );
   assert.equal(chatStatus({ ...base, promptCount: 1, running: true })?.label, "Response needed");
   assert.equal(
     chatStatus({ ...base, unknownCount: 1, queuedCount: 1 })?.label,

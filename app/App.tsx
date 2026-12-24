@@ -67,7 +67,7 @@ export default function App() {
             >
               <HomeScreen onSetup={() => setSetup(true)} />
             </View>
-            {state.activeSessionId ? <ChatScreen /> : null}
+            {state.activeSessionId ? <ChatScreen onSetup={() => setSetup(true)} /> : null}
           </>
         )}
         <IncomingShareSheet

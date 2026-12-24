@@ -10,7 +10,19 @@ import type { GatewayEvent } from "./vendor/gateway-events.js";
 import type { CanonicalRpcMethods } from "./vendor/gateway-contract.generated.js";
 
 export type ConnectionState =
-  "offline" | "connecting" | "ready" | "reconnecting" | "auth-failed" | "incompatible";
+  | "offline"
+  | "connecting"
+  | "ready"
+  | "reconnecting"
+  /** The ticket request got a 401. Only reconnectNow({ manual: true }) asks again. */
+  | "auth-failed"
+  /** The ticket request got a 403, which can be temporary. The client keeps asking, slowly. */
+  | "refused"
+  /** The gateway cannot share sessions. Only reconnectNow({ manual: true }) asks again. */
+  | "incompatible";
+
+/** Delay before asking again after a 403. */
+const REFUSED_RETRY_MS = 60_000;
 export interface SocketLike {
   readonly readyState: number;
   readonly protocol: string;
@@ -86,6 +98,8 @@ export interface ClientOptions {
   heartbeatIntervalMs?: number;
   heartbeatDeadlineMs?: number;
   backoff?: (attempt: number) => number;
+  /** Delay before asking again after a 403. */
+  refusedRetryMs?: number;
 }
 type RecordValue = Record<string, unknown>;
 interface SessionState {
@@ -167,6 +181,8 @@ export class CanonicalClient {
   private readyWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
   private state: ConnectionState = "offline";
   private descriptor?: RuntimeDescription;
+  /** The latest dial ended with a 403. */
+  private ticketRefused = false;
 
   constructor(options: ClientOptions) {
     this.opts = options;
@@ -203,12 +219,16 @@ export class CanonicalClient {
   getSession(id: string): Snapshot | undefined {
     return this.sessions.get(this.aliases.get(id) ?? id)?.snapshot;
   }
+  /** Asking again cannot help until the owner changes something. */
+  private get parked(): boolean {
+    return this.state === "auth-failed" || this.state === "incompatible";
+  }
   private setState(state: ConnectionState): void {
     if (state !== this.state) {
       this.state = state;
       this.opts.onState?.(state);
     }
-    if (state === "auth-failed" || state === "incompatible") {
+    if (this.parked) {
       for (const waiter of this.readyWaiters) waiter.reject(new Error(`Gateway ${state}`));
       this.readyWaiters.clear();
     }
@@ -226,7 +246,9 @@ export class CanonicalClient {
       this.retryTimer = null;
     }
     if (this.connecting) return this.connecting;
-    this.setState(this.attempt || this.state === "reconnecting" ? "reconnecting" : "connecting");
+    // A slow retry after a 403 keeps saying "refused" until something changes.
+    if (this.state !== "refused")
+      this.setState(this.attempt || this.state === "reconnecting" ? "reconnecting" : "connecting");
     const work = this.dial();
     this.connecting = work;
     try {
@@ -241,6 +263,7 @@ export class CanonicalClient {
 
   private async dial(): Promise<void> {
     const generation = ++this.generation;
+    this.ticketRefused = false;
     const token = await this.opts.getToken();
     if (!this.desired || generation !== this.generation) throw new Error("Connection cancelled");
     const controller = new AbortController();
@@ -266,12 +289,13 @@ export class CanonicalClient {
           },
         );
         if (!response.ok) {
-          if (
-            !controller.signal.aborted &&
-            generation === this.generation &&
-            (response.status === 401 || response.status === 403)
-          )
-            this.setState("auth-failed");
+          if (!controller.signal.aborted && generation === this.generation) {
+            if (response.status === 401) this.setState("auth-failed");
+            if (response.status === 403) {
+              this.ticketRefused = true;
+              this.setState("refused");
+            }
+          }
           throw new Error(`WebSocket ticket request failed (${response.status})`);
         }
         return object(await response.json());
@@ -347,7 +371,7 @@ export class CanonicalClient {
       this.unboundEvents = [];
       this.abortServerRequests();
       socket.close();
-      if (this.desired && this.state !== "incompatible" && this.state !== "auth-failed") {
+      if (this.desired && !this.parked) {
         if (isStableOpen(this.openedAt)) this.attempt = 0;
         this.openedAt = null;
         this.scheduleReconnect();
@@ -412,7 +436,7 @@ export class CanonicalClient {
     this.unboundEvents = [];
     this.abortServerRequests();
     socket.close();
-    if (this.desired && this.state !== "incompatible" && this.state !== "auth-failed") {
+    if (this.desired && !this.parked) {
       if (isStableOpen(this.openedAt)) this.attempt = 0;
       this.openedAt = null;
       if (schedule) this.scheduleReconnect();
@@ -421,15 +445,12 @@ export class CanonicalClient {
   }
 
   private scheduleReconnect(): void {
-    if (
-      !this.desired ||
-      this.retryTimer ||
-      this.state === "incompatible" ||
-      this.state === "auth-failed"
-    )
-      return;
-    this.setState("reconnecting");
-    const wait = Math.max(0, (this.opts.backoff ?? reconnectBackoffDelayMs)(this.attempt++));
+    if (!this.desired || this.retryTimer || this.parked) return;
+    let wait = this.opts.refusedRetryMs ?? REFUSED_RETRY_MS;
+    if (!this.ticketRefused) {
+      this.setState("reconnecting");
+      wait = Math.max(0, (this.opts.backoff ?? reconnectBackoffDelayMs)(this.attempt++));
+    }
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       // An earlier dial's finally must have cleared its in-flight promise first.
@@ -463,14 +484,17 @@ export class CanonicalClient {
     this.readyWaiters.clear();
   }
 
-  /** Bypass backoff, probe a ready socket, or replace a transport opened before the network route changed. */
+  /** Bypass backoff, probe a ready socket, or replace a transport opened before the network route changed.
+   * Set `manual` only when a person asks: it starts a new connection from any state, including after
+   * a rejected token or an incompatible gateway, where automatic callers must not repeat the request. */
   reconnectNow({
     networkChanged = false,
     probeIfReady = false,
-  }: { networkChanged?: boolean; probeIfReady?: boolean } = {}): Promise<void> {
-    if (this.state === "auth-failed" || this.state === "incompatible") return Promise.resolve();
+    manual = false,
+  }: { networkChanged?: boolean; probeIfReady?: boolean; manual?: boolean } = {}): Promise<void> {
+    if (this.parked && !manual) return Promise.resolve();
     if (!this.desired) return this.connect();
-    if (networkChanged) {
+    if (networkChanged || manual) {
       this.resetTransport();
       this.openedAt = null;
       this.attempt = 0;
@@ -518,8 +542,7 @@ export class CanonicalClient {
 
   private waitForReady(): Promise<void> {
     if (this.state === "ready") return Promise.resolve();
-    if (!this.desired || this.state === "auth-failed" || this.state === "incompatible")
-      return Promise.reject(new Error("Gateway is not available"));
+    if (!this.desired || this.parked) return Promise.reject(new Error("Gateway is not available"));
     return new Promise((resolve, reject) => this.readyWaiters.add({ resolve, reject }));
   }
 

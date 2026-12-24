@@ -35,7 +35,7 @@ describe("formatMonitorPulse", () => {
     });
   });
 
-  it("formats offline, connecting, reconnecting, auth-failed, and incompatible states with counts", () => {
+  it("formats offline, connecting, reconnecting, auth-failed, refused, and incompatible states with counts", () => {
     expect(
       formatMonitorPulse({
         connection: "offline",
@@ -87,6 +87,11 @@ describe("formatMonitorPulse", () => {
     ).toMatchObject({
       title: "Hermes · Offline",
       body: "Authentication required",
+    });
+
+    expect(formatMonitorPulse({ connection: "refused", sessions: [], chats: {} })).toMatchObject({
+      title: "Hermes · Offline",
+      body: "Connection refused, trying again",
     });
 
     expect(

@@ -9,6 +9,7 @@ import {
 import { Sheet } from "../components/Sheet";
 import { MessageInput } from "../components/MessageInput";
 import { composerActions } from "../components/composerActions";
+import { ConnectionActions } from "../components/ConnectionActions";
 import { formatSteerError, getSteerUiState } from "../components/steerControls";
 import { MessageActionSheet, type MessageActionTarget } from "../components/MessageActionSheet";
 import {
@@ -887,7 +888,7 @@ function Prompt({
   );
 }
 type Attachment = { uri: string; path: string; mime: string };
-export function ChatScreen() {
+export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   useRenderCounter("chat_screen");
   useEffect(() => {
     if (Platform.OS === "web") return;
@@ -2658,24 +2659,9 @@ export function ChatScreen() {
                 </>
               )}
             </View>
-            {state.connection !== "ready" &&
-              state.connection !== "auth-failed" &&
-              state.connection !== "incompatible" &&
-              !connectionGrace && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Retry connection"
-                  onPress={() => void appManager.retryConnection()}
-                  style={{
-                    minWidth: 44,
-                    minHeight: 44,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Text style={{ color: colors.accent, fontWeight: "700" }}>Retry</Text>
-                </Pressable>
-              )}
+            {!connectionGrace && (
+              <ConnectionActions connection={state.connection} onSetup={onSetup} />
+            )}
             {(canSendBtw || btwBusy) && (
               <Pressable
                 accessibilityRole="button"

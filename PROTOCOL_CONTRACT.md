@@ -308,6 +308,17 @@ gateway returns here is not yet observed.
   keep the kept session's earlier one until the socket closes. Sequenced events are still delivered
   once, but events without a sequence number could arrive more than once.
 
+## Refused tickets (24 December 2026, client behaviour)
+
+Tested with synthetic fixtures only. Why a live gateway or the proxy in front of it would answer 403
+is not yet observed.
+
+- After a 401 on `POST /api/auth/ws-ticket`, or a gateway without session authority or the expected
+  subprotocol, the client stops. Network changes and returning to the app do not ask again. **Retry**
+  asks once.
+- A 403 can be temporary, for example while a proxy restarts, so the client asks again every minute,
+  and at once when the network changes or the app returns to the foreground.
+
 ## Adversarial recovery verification — 16 November 2026
 
 The live `recovery-live.test.ts` test used only its own disposable GUI sessions. After deleting

@@ -36,7 +36,7 @@ export default function App() {
             >
               <HomeScreen onSetup={explainSetup} />
             </View>
-            {active ? <ChatScreen /> : null}
+            {active ? <ChatScreen onSetup={explainSetup} /> : null}
           </>
         )}
         <SecureRequestModal />

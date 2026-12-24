@@ -16,6 +16,7 @@ import { fleetStore, useFleetStore } from "../state/fleetStore";
 import { opsStore, useOpsStore } from "../state/opsStore";
 import { projectsStore, useProjectsStore } from "../state/projectsStore";
 import { colors } from "../theme";
+import { ConnectionActions } from "../components/ConnectionActions";
 import { SettingsScreen } from "./SettingsScreen";
 import { OpsScreen } from "./OpsScreen";
 import { Button, Card, ui } from "../components/UI";
@@ -137,6 +138,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
           attentionOpen={attentionOpen}
           setAttentionOpen={setAttentionOpen}
           onSettings={() => setSettings(true)}
+          onSetup={onSetup}
           onOps={() => setOps(true)}
         />
       </View>
@@ -159,12 +161,14 @@ function HomeContent({
   attentionOpen,
   setAttentionOpen,
   onSettings,
+  onSetup,
   onOps,
 }: {
   visible: boolean;
   attentionOpen: boolean;
   setAttentionOpen: (open: boolean) => void;
   onSettings: () => void;
+  onSetup: () => void;
   onOps: () => void;
 }) {
   const state = useAppStore((s) => ({
@@ -852,21 +856,7 @@ function HomeContent({
             >
               {connectionMessage(state.connection, state.gatewayUsesTailscale, state.vpnActive)}
             </Text>
-            {state.connection !== "auth-failed" && state.connection !== "incompatible" && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Retry connection"
-                onPress={() => void appManager.retryConnection()}
-                style={{
-                  minWidth: 44,
-                  minHeight: 44,
-                  justifyContent: "center",
-                  alignItems: "center",
-                }}
-              >
-                <Text style={{ color: colors.accent, fontWeight: "700" }}>Retry</Text>
-              </Pressable>
-            )}
+            <ConnectionActions connection={state.connection} onSetup={onSetup} />
           </View>
         )}
         {state.historyTruncated && (

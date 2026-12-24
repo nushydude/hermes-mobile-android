@@ -1,3 +1,7 @@
+/** Retrying alone may not help in these states, so offer connection setup too. */
+export const connectionNeedsSetup = (state: string): boolean =>
+  state === "auth-failed" || state === "refused" || state === "incompatible";
+
 export function connectionMessage(
   state: string,
   gatewayUsesTailscale?: boolean,
@@ -7,7 +11,9 @@ export function connectionMessage(
     case "ready":
       return "Connected";
     case "auth-failed":
-      return "Token rejected. Open Connection setup to scan a new code.";
+      return "Token rejected. Retry, or set up the connection again with a new code.";
+    case "refused":
+      return "Hermes refused the connection. Trying again every minute. If this continues, set up the connection again.";
     case "incompatible":
       return "Hermes was updated or this endpoint does not support shared sessions. The app may need updating.";
   }
@@ -104,8 +110,7 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
   }
   if (
     input.connection !== "ready" &&
-    input.connection !== "auth-failed" &&
-    input.connection !== "incompatible" &&
+    !connectionNeedsSetup(input.connection) &&
     input.gatewayUsesTailscale &&
     input.vpnActive === false
   )
@@ -120,22 +125,26 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
       label:
         input.connection === "auth-failed"
           ? "Token rejected"
-          : input.connection === "incompatible"
-            ? "Gateway incompatible"
-            : input.connection === "connecting" || input.connection === "reconnecting"
-              ? "Connecting to Hermes"
-              : "Offline",
+          : input.connection === "refused"
+            ? "Connection refused"
+            : input.connection === "incompatible"
+              ? "Gateway incompatible"
+              : input.connection === "connecting" || input.connection === "reconnecting"
+                ? "Connecting to Hermes"
+                : "Offline",
       detail: input.promptCount
         ? "Response needed · reconnect to respond"
         : input.connection === "auth-failed"
-          ? "Open connection setup to scan a new code"
-          : input.connection === "incompatible"
-            ? "Shared sessions are unavailable on this gateway"
-            : input.submitting
-              ? "Preparing request…"
-              : input.unsentCount
-                ? `${count(input.unsentCount, "message", "messages")} saved for delivery`
-                : "Messages are saved for delivery when sent",
+          ? "Set up again with a new code"
+          : input.connection === "refused"
+            ? "Trying again every minute"
+            : input.connection === "incompatible"
+              ? "Shared sessions are unavailable on this gateway"
+              : input.submitting
+                ? "Preparing request…"
+                : input.unsentCount
+                  ? `${count(input.unsentCount, "message", "messages")} saved for delivery`
+                  : "Messages are saved for delivery when sent",
       tone: "warning",
       spinning: false,
     };

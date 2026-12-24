@@ -470,7 +470,12 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
 
   const coverageGaps: string[] = [];
   if (!input.connected) {
-    const label = input.connectionState ?? "offline";
+    const label =
+      input.connectionState === "auth-failed"
+        ? "rejecting the token"
+        : input.connectionState === "refused"
+          ? "refusing the connection"
+          : (input.connectionState ?? "offline");
     coverageGaps.push(`Gateway is ${label}; showing last-known local state.`);
   }
   if (input.fleet.approvalDiscoverySupported === false) {

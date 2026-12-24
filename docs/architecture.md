@@ -42,6 +42,7 @@ The origin/token are one versioned SecureStore credential pair. Each transport u
 credentials; setup stages a candidate before switching. REST uses bearer auth. Each dial mints a
 fresh short-lived, single-use WebSocket ticket and offers the canonical subprotocol. The client
 requires `gateway.ready.session_authority` and uses runtime-described capabilities/create parameters.
+A 401 stops automatic reconnecting until **Retry** or a new code; a 403 is retried every minute.
 
 TLS validation remains enabled. The deployment token is never a log field, bundled constant or
 committed artifact. The local setup QR contains the reusable deployment token. The launcher clears

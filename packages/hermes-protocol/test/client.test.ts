@@ -140,7 +140,10 @@ describe("canonical client transport", () => {
     client.close();
   });
 
-  it("replaces an in-flight ticket request when the network route changes", async () => {
+  it.each([
+    ["the network route changes", { networkChanged: true }],
+    ["a person retries", { manual: true }],
+  ])("replaces an in-flight ticket request when %s", async (_reason, options) => {
     const server = new FakeServer();
     let signal: AbortSignal | null | undefined;
     const fetch: typeof globalThis.fetch = async (url, init) => {
@@ -151,7 +154,7 @@ describe("canonical client transport", () => {
     const client = make(server, { fetch });
     const oldDial = expect(client.connect()).rejects.toThrow("cancelled");
     await until(() => !!signal);
-    await client.reconnectNow({ networkChanged: true });
+    await client.reconnectNow(options);
     await oldDial;
     expect(signal?.aborted).toBe(true);
     expect(client.connectionState).toBe("ready");
@@ -171,6 +174,112 @@ describe("canonical client transport", () => {
     expect(client.connectionState).toBe("ready");
     expect(client.getSession("s")).toBeDefined();
     expect(server.calls.some((call) => call.method === "session.events.since")).toBe(true);
+    client.close();
+  });
+
+  /** Answer ticket requests with this status until it is cleared. */
+  const refusing = (server: FakeServer, status: number) => {
+    const gate = { status: status as number | null, requests: 0 };
+    const fetch = (async (url: any, init: any) => {
+      gate.requests++;
+      return gate.status
+        ? ({ ok: false, status: gate.status, json: async () => ({}) } as Response)
+        : server.fetch(url, init);
+    }) as typeof globalThis.fetch;
+    return { gate, fetch };
+  };
+
+  it("recovers by itself after a 403 on the ticket request", async () => {
+    const server = new FakeServer();
+    const { gate, fetch } = refusing(server, 0);
+    const states: string[] = [];
+    const client = make(server, {
+      fetch,
+      refusedRetryMs: 20,
+      onState: (state) => states.push(state),
+    });
+    await client.connect();
+    await client.openSession("s");
+    states.length = 0;
+    gate.status = 403;
+    server.socket.close();
+    await until(() => gate.requests >= 4);
+    gate.status = null;
+    await until(() => client.connectionState === "ready");
+    // Each slow retry keeps the state, so the screen does not flicker.
+    expect(states).toEqual(["reconnecting", "refused", "ready"]);
+    expect(server.calls.filter((call) => call.method === "session.resume")).toHaveLength(2);
+    client.close();
+  });
+
+  it("waits longer than the normal backoff after a 403, unless something changes", async () => {
+    const server = new FakeServer();
+    const { gate, fetch } = refusing(server, 403);
+    const client = make(server, { fetch, backoff: () => 0 });
+    await expect(client.connect()).rejects.toThrow("403");
+    await sleep(40);
+    expect(gate.requests).toBe(1);
+    expect(client.connectionState).toBe("refused");
+    gate.status = null;
+    await client.reconnectNow({ probeIfReady: true });
+    expect(client.connectionState).toBe("ready");
+    client.close();
+  });
+
+  it("returns to the normal backoff when a refused gateway stops answering", async () => {
+    const server = new FakeServer();
+    let step = 0;
+    const states: string[] = [];
+    const client = make(server, {
+      refusedRetryMs: 5,
+      backoff: () => 5,
+      onState: (state) => states.push(state),
+      fetch: (async (url: any, init: any) => {
+        if (step++ === 0) return { ok: false, status: 403, json: async () => ({}) } as Response;
+        if (step === 2) throw new Error("Network request failed");
+        return server.fetch(url, init);
+      }) as typeof globalThis.fetch,
+    });
+    await expect(client.connect()).rejects.toThrow("403");
+    await until(() => client.connectionState === "ready");
+    expect(states).toEqual(["connecting", "refused", "reconnecting", "ready"]);
+    client.close();
+  });
+
+  it("asks again after a 401 only when a person retries", async () => {
+    const server = new FakeServer();
+    const { gate, fetch } = refusing(server, 401);
+    const client = make(server, { fetch, backoff: () => 0, refusedRetryMs: 0 });
+    await expect(client.connect()).rejects.toThrow("401");
+    await client.reconnectNow();
+    await client.reconnectNow({ probeIfReady: true });
+    await client.reconnectNow({ networkChanged: true });
+    await sleep(30);
+    expect(gate.requests).toBe(1);
+
+    await expect(client.reconnectNow({ manual: true })).rejects.toThrow("401");
+    await sleep(30);
+    expect(gate.requests).toBe(2);
+    expect(client.connectionState).toBe("auth-failed");
+
+    gate.status = null;
+    await client.reconnectNow({ manual: true });
+    expect(client.connectionState).toBe("ready");
+    client.close();
+  });
+
+  it("checks an incompatible gateway again when a person retries", async () => {
+    const server = new FakeServer();
+    server.authority = false;
+    const client = make(server, { backoff: () => 0 });
+    await expect(client.connect()).rejects.toThrow("session authority");
+    await client.reconnectNow({ networkChanged: true });
+    await sleep(30);
+    expect(server.tickets).toBe(1);
+    server.authority = true;
+    await client.reconnectNow({ manual: true });
+    expect(client.connectionState).toBe("ready");
+    expect(server.tickets).toBe(2);
     client.close();
   });
 

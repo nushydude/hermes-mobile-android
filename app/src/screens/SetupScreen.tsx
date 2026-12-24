@@ -132,9 +132,7 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
             onPress={() => void configure(baseUrl, token)}
           />
         </Card>
-        {onCancel && (
-          <Button label="Back to sessions" secondary disabled={busy} onPress={onCancel} />
-        )}
+        {onCancel && <Button label="Back" secondary disabled={busy} onPress={onCancel} />}
         <Text style={ui.muted}>Your token is stored securely on this device.</Text>
       </ScrollView>
     </KeyboardAvoidingView>

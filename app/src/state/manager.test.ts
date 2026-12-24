@@ -419,6 +419,11 @@ describe("connection lifecycle", () => {
         [{ networkChanged: true }],
         [{ networkChanged: true }],
       ]);
+      // Only Retry may repeat a request that the gateway rejected.
+      client.reconnectNow.mockClear();
+      client.opts.onState("auth-failed");
+      manager.retryConnection();
+      expect(client.reconnectNow).toHaveBeenCalledExactlyOnceWith({ manual: true });
     } finally {
       manager.dispose();
       mocks.vpnSnapshot = null;
@@ -4531,6 +4536,22 @@ describe("a chat that did not start", () => {
     await flush();
     expect(JSON.stringify([...mocks.rows!])).not.toContain("creating:");
     manager.dispose();
+  });
+
+  it("is still open and can be started after a new setup code for the same gateway", async () => {
+    const { manager, id } = await failing();
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    await manager.configure({ baseUrl: "https://example.test", token: "new-token" });
+    expect(manager.getState()).toMatchObject({
+      activeSessionId: id,
+      chats: { [id]: { creating: false, createError: "Gateway busy" } },
+    });
+    manager.setDraft(id, "typed after setup");
+    expect(manager.getState().drafts[id]).toBe("typed after setup");
+    mocks.clients.at(-1).createSession = vi.fn(async () => created("real"));
+    expect(await manager.retryCreateSession(id)).toBe("real");
+    manager.dispose();
+    vi.unstubAllGlobals();
   });
 
   it("is removed from the phone only when the owner discards it", async () => {

@@ -130,9 +130,11 @@ export function formatMonitorPulse(
           ? "Connecting to Hermes"
           : state.connection === "auth-failed"
             ? "Authentication required"
-            : state.connection === "incompatible"
-              ? "Gateway update required"
-              : "Waiting for connection";
+            : state.connection === "refused"
+              ? "Connection refused, trying again"
+              : state.connection === "incompatible"
+                ? "Gateway update required"
+                : "Waiting for connection";
     if (!showTitles) {
       const anon = formatAnonymousCounts(urgentCount, runningCount);
       return {
