@@ -7,17 +7,20 @@ import { ErrorBoundary, LEAVE_CHAT } from "./src/components/ErrorBoundary";
 import { useAppStore } from "./src/state";
 import { colors } from "./src/theme";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
+import { SetupScreen } from "./src/screens/SetupScreen";
 import { useState } from "react";
 import { Text, View } from "react-native";
 
 // The Android Back button.
 globalThis.addEventListener("hermes-fixture-back", pressBack);
 
+const scenario = new URLSearchParams(globalThis.location?.search ?? "").get("scenario");
+
 export default function App() {
   const active = useAppStore((state) => state.activeSessionId);
-  const [places, setPlaces] = useState(
-    () => new URLSearchParams(globalThis.location?.search ?? "").get("scenario") === "places",
-  );
+  const configured = useAppStore((state) => state.credentialsConfigured);
+  const [places, setPlaces] = useState(scenario === "places");
+  const [setup, setSetup] = useState(scenario === "setup");
   const explainSetup = () =>
     globalThis.alert("Connection setup is unavailable in this synthetic browser preview.");
   return (
@@ -26,7 +29,12 @@ export default function App() {
         <Text style={{ color: colors.text, textAlign: "center", fontSize: 11, padding: 4 }}>
           Browser preview · synthetic data
         </Text>
-        {places ? (
+        {setup ? (
+          <SetupScreen
+            onDone={() => setSetup(false)}
+            onCancel={configured ? () => setSetup(false) : undefined}
+          />
+        ) : places ? (
           <SettingsScreen
             initialTab="places"
             onBack={() => setPlaces(false)}

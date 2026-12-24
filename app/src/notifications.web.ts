@@ -5,6 +5,8 @@ export const subscribeMonitorStatus = (_listener: () => void) => () => {};
 export const registerNotifications = () => {};
 export const setupNotifications = () => () => {};
 export const notifyEvent = async (..._args: unknown[]) => {};
+export const clearGatewayAlerts = async (_origin: string) => {};
+export const eraseGatewayAlerts = async (_origin: string) => {};
 export const alertSecureRequest =
   (..._args: unknown[]) =>
   () => {};

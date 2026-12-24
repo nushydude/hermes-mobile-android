@@ -92,6 +92,8 @@ the app shows the full address first. Links of any other kind can be copied but 
 
 Chat and location databases are app-private and unencrypted by application code. Gateway credentials use SecureStore. Origin scoping separates saved work across gateway endpoints. The gateway serves one profile.
 
+Connection setup can erase a gateway: [gatewayErasure](../app/src/gatewayErasure.ts) ends the connection and then clears each of these stores for that origin. A new store that keeps data of a gateway belongs there too. The chat rows go last, because setup lists the gateways that still have some, so an interrupted erase can be repeated.
+
 If the chat database cannot be opened, the start screen offers **Try again**. Settings open their own
 database on first use and keep their defaults while it cannot be read. Each screen,
 the share sheet, a password request and each chat row have an error boundary, so a rendering error

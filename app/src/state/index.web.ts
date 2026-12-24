@@ -4,6 +4,7 @@ import type { CompletionEvent } from "../components/voiceCorrelation";
 import { emptyChat } from "./reducer";
 import { savedChats } from "./savedChats";
 import { conversationDiagnostics } from "./conversationDiagnostics";
+import { unsentWork } from "./unsentWork";
 
 type DraftImages = NonNullable<ChatState["draftAttachments"]>;
 export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
@@ -650,8 +651,27 @@ async function answerPrompt(sessionId: string, promptId: string, answer: unknown
   const prompts = chat.prompts.filter((prompt: any) => prompt.prompt_id !== promptId);
   update({ chats: { ...state.chats, [sessionId]: { ...chat, prompts } } });
 }
+let origin = "https://preview.invalid";
+const saved = new Set(["https://old-pc.invalid"]);
 export const appManager = {
   getState: () => state,
+  unsentWork: () => unsentWork(state),
+  hasUnfinishedWork: () => unsentWork(state).length > 0,
+  savedGateways: async () => [...saved].map((origin) => ({ origin, unsent: [] })),
+  eraseSavedGateway: async (erased: string) => {
+    saved.delete(erased);
+  },
+  disconnect: async () => {
+    origin = "";
+    update({ credentialsConfigured: false, sessions: [], chats: {}, drafts: {}, outbox: [] });
+  },
+  configure: async (next: { baseUrl: string; token: string; discardUnsent?: boolean }) => {
+    if (next.token !== "good") throw new Error("The gateway rejected this token.");
+    if (origin) saved.add(origin);
+    origin = new URL(next.baseUrl).origin;
+    saved.delete(origin);
+    update({ credentialsConfigured: true });
+  },
   subscribe: (listener: () => void) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
@@ -662,7 +682,7 @@ export const appManager = {
   },
   getEndpointEpoch: () => 0,
   getNavigationRevision: () => revision,
-  getConfiguredOrigin: () => "https://preview.invalid",
+  getConfiguredOrigin: () => origin,
   assertEndpointEpoch: () => {},
   initialize: async () => {},
   refreshSessions: async () => {},

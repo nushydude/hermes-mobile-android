@@ -20,6 +20,10 @@ Only the current development line receives fixes.
 - The origin and token are stored in Android SecureStore. Cached chat history,
   drafts, attachments and the outbox are private app data but do not have separate
   app-level database encryption. Secure the device and its backups accordingly.
+- **Disconnect and erase** in connection setup removes a gateway's token, chats, drafts, task results
+  and alerts from the phone. The same screen erases what an earlier gateway left. This does not revoke
+  the token: rotate it on the PC if the phone was lost or shared. Place Visits is paired separately and
+  is not affected.
 - Local notification previews can contain chat titles, response text and
   clarification questions. Android controls lock-screen and watch visibility.
   Approval alerts can deny a request but not approve it. The risk line on an approval is a hint from

@@ -64,6 +64,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | --- | --- |
 | `/` | Sessions, text and image drafts, and failed work. |
 | `/?scenario=not-started` | A new chat that failed to start: Home row, Retry and Discard. |
+| `/?scenario=setup` | Connection setup, with another gateway's saved data. The token `good` connects. |
 | `/?scenario=token-rejected` | A rejected token: Retry and connection setup on Home and in a chat. |
 | `/?scenario=approvals` | Approvals with each risk level and a question, answered from Chat or the Inbox. |
 | `/?scenario=broken-chat` | A chat whose screen fails until `hermesFixtureRepaired` is set, and one message that always fails. |
@@ -221,6 +222,8 @@ an update failure. The owner requested to perform device behaviour testing perso
 - Cold start: cached readable list, connection recovery and quiet grace.
 - Open a chat and use Android Back to return to the sessions list. Check that Back dismisses the
   keyboard or an open sheet first and follows Android's default behavior from the list.
+- **Disconnect and erase** in connection setup, with a draft and a shown alert: both are listed or removed,
+  the monitor notification disappears, and setup opens. Connect again and check that chats load.
 - Three concurrent sessions; no stream loss while switching; Desktop-phone handoff both directions.
 - Long-press actions, exact selection/quotes, loaded-message Find and long-chat scrolling.
 - A chat with earlier history retains its visible messages as rows load. The control disappears

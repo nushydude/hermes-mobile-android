@@ -74,6 +74,7 @@ let serviceTail = Promise.resolve();
 let notificationTail = Promise.resolve();
 let monitorWatchInstalled = false,
   monitorFailed = false;
+let connected = false;
 let clearedMissionSnapshot = false;
 const monitorListeners = new Set<() => void>();
 const CHECK_MS = APPROVAL_CHECK_MINUTES * 60 * 1000;
@@ -649,7 +650,14 @@ function reconcileService() {
       clearedMissionSnapshot = true;
       void missionControlNative.clearSnapshot().catch(() => {});
     }
+    // Also false while the app starts, when the monitor may already run.
+    if (connected) {
+      connected = false;
+      stopService();
+      return;
+    }
   } else {
+    connected = true;
     clearedMissionSnapshot = false;
   }
   const mode = getMonitorMode();
@@ -981,6 +989,25 @@ async function notifyEventNow(origin: string, event: any) {
   });
   recordCrossPathKeys(recentGatewayCrossKeys, corrKeys);
   settle();
+}
+/** Removes the shown alerts of a gateway that is no longer connected. They lead nowhere. */
+export function clearGatewayAlerts(origin: string) {
+  return enqueue(async () => {
+    for (const { notification } of await notifee.getDisplayedNotifications())
+      if (notification?.id && notification.data?.origin === origin)
+        await notifee.cancelNotification(notification.id);
+  });
+}
+/** The same, and forgets which of its events were announced. */
+export async function eraseGatewayAlerts(origin: string) {
+  await clearGatewayAlerts(origin);
+  await enqueue(async () => {
+    const quoted = JSON.stringify(origin);
+    for (const key of seenFallback) if (key.includes(quoted)) seenFallback.delete(key);
+    const database = getDb();
+    if (!database) throw new Error("Local storage is unavailable");
+    database.runSync("DELETE FROM seen WHERE instr(key, ?) > 0", quoted);
+  });
 }
 /**
  * Alert once when an agent waits for a password, secret or code and the app is in the background, or

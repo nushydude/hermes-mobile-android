@@ -1,10 +1,27 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput } from "react-native";
-import { appManager } from "../state";
+import {
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { connectGateway, eraseGateway } from "../gatewayErasure";
+import { appManager, useAppStore } from "../state";
+import type { UnsentWork } from "../state/unsentWork";
 import { colors } from "../theme";
+import { EraseGatewaySheet, gatewayHost } from "../components/EraseGatewaySheet";
 import { Button, Card, ui } from "../components/UI";
 import { useBack } from "../components/useBack";
+
+type Leaving = {
+  origin: string;
+  unsent: UnsentWork[];
+  replacement?: { baseUrl: string; token: string };
+};
 
 export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCancel?: () => void }) {
   const scanLocked = useRef(false);
@@ -14,6 +31,16 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
   const [baseUrl, setBaseUrl] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
+  const configured = useAppStore((state) => state.credentialsConfigured);
+  const current = configured ? appManager.getConfiguredOrigin() : "";
+  const unfinished = useAppStore(() => appManager.hasUnfinishedWork());
+  const [others, setOthers] = useState<Array<{ origin: string; unsent: UnsentWork[] }>>([]);
+  const [leaving, setLeaving] = useState<Leaving | null>(null);
+  const loadOthers = () =>
+    appManager.savedGateways().then(setOthers, () => {
+      // The connection still works without this list.
+    });
+  useEffect(() => void loadOthers(), []);
   useBack(!!onCancel, () => {
     if (!busy) onCancel?.();
   });
@@ -28,10 +55,16 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
       );
       return;
     }
+    const next = { baseUrl: trimmed, token: secret };
+    // An address that cannot be read keeps its own text here, and `configure` refuses it.
+    if (current && gatewayHost(trimmed) !== gatewayHost(current)) {
+      setLeaving({ origin: current, unsent: appManager.unsentWork(), replacement: next });
+      return;
+    }
     busyRef.current = true;
     setBusy(true);
     try {
-      await appManager.configure({ baseUrl: trimmed, token: secret });
+      await connectGateway(next);
       setToken("");
       onDone?.();
     } catch (e) {
@@ -43,6 +76,12 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
       busyRef.current = false;
       setBusy(false);
     }
+  }
+  async function replace(next: { baseUrl: string; token: string }, erase: boolean) {
+    const problem = await connectGateway(next, erase);
+    setToken("");
+    onDone?.();
+    if (problem) Alert.alert("Connected, but the old gateway remains", problem);
   }
   async function scan() {
     if (busyRef.current) return;
@@ -137,9 +176,58 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
             onPress={() => void configure(baseUrl, token)}
           />
         </Card>
+        {!!current && (
+          <Card>
+            <Text style={[ui.text, { fontWeight: "700" }]}>
+              Connected to {gatewayHost(current)}
+            </Text>
+            <Button
+              label="Disconnect and erase…"
+              secondary
+              disabled={busy}
+              onPress={() => setLeaving({ origin: current, unsent: appManager.unsentWork() })}
+            />
+          </Card>
+        )}
+        {others.length > 0 && (
+          <Card>
+            <Text style={[ui.text, { fontWeight: "700" }]}>Saved from other gateways</Text>
+            <Text style={ui.muted}>
+              This phone still keeps chats from these. They come back when you connect again.
+            </Text>
+            {others.map((other) => (
+              <View key={other.origin} style={ui.row}>
+                <Text style={[ui.text, { flex: 1 }]}>{gatewayHost(other.origin)}</Text>
+                <Button
+                  label="Erase"
+                  about={gatewayHost(other.origin)}
+                  secondary
+                  disabled={busy}
+                  onPress={() => setLeaving(other)}
+                />
+              </View>
+            ))}
+          </Card>
+        )}
         {onCancel && <Button label="Back" secondary disabled={busy} onPress={onCancel} />}
         <Text style={ui.muted}>Your token is stored securely on this device.</Text>
       </ScrollView>
+      {leaving && (
+        <EraseGatewaySheet
+          origin={leaving.origin}
+          connected={leaving.origin === current}
+          replacement={leaving.replacement?.baseUrl}
+          unsent={leaving.unsent}
+          unfinished={unfinished}
+          onErase={
+            leaving.replacement
+              ? () => replace(leaving.replacement!, true)
+              : () => eraseGateway(leaving.origin).finally(loadOthers)
+          }
+          onKeep={leaving.replacement && (() => replace(leaving.replacement!, false))}
+          onClose={() => setLeaving(null)}
+        />
+      )}
     </KeyboardAvoidingView>
   );
 }

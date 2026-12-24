@@ -312,6 +312,40 @@ test("a rejected token offers Retry and connection setup on Home and in a chat",
   await expect(page.getByRole("button", { name: "Open connection setup" })).toHaveCount(0);
 });
 
+test("lists what was not sent before a gateway is replaced or erased", async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.goto("/?scenario=setup");
+  await expect(page.getByText("Connected to preview.invalid")).toBeVisible();
+
+  await page.getByRole("textbox", { name: "Gateway HTTPS address" }).fill("https://new-pc.invalid");
+  await page.getByRole("textbox", { name: "Gateway token" }).fill("wrong");
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByRole("heading", { name: "Replace preview.invalid?" })).toBeVisible();
+  await expect(page.getByText("Draft: Review the proposed layout")).toBeVisible();
+  await expect(page.getByText("Travel planning")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Keep and connect" })).toBeDisabled();
+  await page.getByRole("button", { name: "Erase and connect" }).click();
+  await expect(page.getByText("The gateway rejected this token.")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByText("Connected to preview.invalid")).toBeVisible();
+
+  await page.getByRole("button", { name: "Erase. old-pc.invalid" }).click();
+  await expect(page.getByText(/^Not sent/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Erase", exact: true }).click();
+  await expect(page.getByText("Saved from other gateways")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Disconnect and erase…" }).click();
+  await expect(page.getByText("Draft: Review the proposed layout")).toBeVisible();
+  await page.getByRole("button", { name: "Disconnect and erase", exact: true }).click();
+  await expect(page.getByText(/^Connected to/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Back", exact: true })).toHaveCount(0);
+
+  await page.getByRole("textbox", { name: "Gateway HTTPS address" }).fill("https://new-pc.invalid");
+  await page.getByRole("textbox", { name: "Gateway token" }).fill("good");
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+});
+
 test("opens all Settings tabs at a narrow phone width and returns to chats", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/");

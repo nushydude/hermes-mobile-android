@@ -167,7 +167,7 @@ export function markSinceYouLeftReviewed(origin: string, timestamp: number = Dat
 
 export function clearSinceYouLeftHistory(origin: string): void {
   const key = normalizeOriginKey(origin);
-  if (!key || !(key in reviewed.get())) return;
+  if (!key || (reviewed.isKnown() && !(key in reviewed.get()))) return;
   const next = { ...reviewed.get() };
   delete next[key];
   persistReviewedMap(next);

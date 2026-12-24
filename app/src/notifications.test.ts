@@ -1211,3 +1211,32 @@ describe("approvals in chats without live events", () => {
     expect(m.display).not.toHaveBeenCalled();
   });
 });
+
+it("stops the monitor when the gateway is disconnected, and starts it with the next one", async () => {
+  vi.resetModules();
+  const fresh = await import("./notifications");
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  m.mode = "always";
+  const cleanup = fresh.setupNotifications();
+  await settle();
+  expect(fresh.getMonitorStatus()).toBe("running");
+  m.stop.mockClear();
+  try {
+    m.state.credentialsConfigured = false;
+    m.change?.();
+    m.change?.();
+    await settle();
+    expect(m.stop).toHaveBeenCalledTimes(1);
+    expect(fresh.getMonitorStatus()).toBe("setup");
+    m.state.credentialsConfigured = true;
+    m.change?.();
+    await settle();
+    expect(fresh.getMonitorStatus()).toBe("running");
+  } finally {
+    m.state.credentialsConfigured = true;
+    m.mode = "off";
+    m.change?.();
+    await settle();
+    cleanup();
+  }
+});

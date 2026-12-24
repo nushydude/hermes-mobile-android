@@ -16,6 +16,8 @@ import type * as NativeOutboundShare from "./sharing/outboundShare";
 import type * as WebOutboundShare from "./sharing/outboundShare.web";
 import type * as NativeMissionControl from "./components/missionControlNative";
 import type * as WebMissionControl from "./components/missionControlNative.web";
+import type * as NativeTemporaryFiles from "./temporaryFiles";
+import type * as WebTemporaryFiles from "./temporaryFiles.web";
 import type * as NativeNtfyClient from "./ntfyClient";
 import type * as WebNtfyClient from "./ntfyClient.web";
 
@@ -29,6 +31,8 @@ export type _NotificationsParity = AssertAssignable<
     registerNotifications: typeof NativeNotifications.registerNotifications;
     setupNotifications: typeof NativeNotifications.setupNotifications;
     notifyEvent: (...args: Parameters<typeof NativeNotifications.notifyEvent>) => Promise<void>;
+    clearGatewayAlerts: typeof NativeNotifications.clearGatewayAlerts;
+    eraseGatewayAlerts: typeof NativeNotifications.eraseGatewayAlerts;
     alertSecureRequest: typeof NativeNotifications.alertSecureRequest;
     reconcileSnapshot: (
       ...args: Parameters<typeof NativeNotifications.reconcileSnapshot>
@@ -65,5 +69,9 @@ export type _OutboundShareParity = AssertAssignable<
 export type _MissionControlNativeParity = AssertAssignable<
   typeof NativeMissionControl,
   typeof WebMissionControl
+>;
+export type _TemporaryFilesParity = AssertAssignable<
+  typeof NativeTemporaryFiles,
+  typeof WebTemporaryFiles
 >;
 export type _NtfyClientParity = AssertAssignable<typeof NativeNtfyClient, typeof WebNtfyClient>;

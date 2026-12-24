@@ -34,6 +34,7 @@ import {
 import { ImageReads } from "./imageReads";
 import { savedChats } from "./savedChats";
 import { queuedEditRefusal, savedQueuedDrafts, withAcceptedEdit } from "./queuedEdits";
+import { unsentWork, type UnsentWork } from "./unsentWork";
 import { alertSecureRequest, notifyEvent, reconcileSnapshot } from "../notifications";
 import { limitedText } from "./voiceHttp";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
@@ -451,7 +452,16 @@ export class AppManager {
     return write;
   }
   /** Adds the list and the drafts that were saved after the last full save. */
-  private async withCheckpoints(payload: any, origin: string) {
+  private async withCheckpoints(saved: any, origin: string) {
+    const payload = await this.readCheckpoints(saved, origin, () =>
+      this.update({ error: "A saved draft checkpoint could not be read." }),
+    );
+    this.draftRevision = Math.max(this.draftRevision, Number(payload.draftRevision) || 0);
+    this.listRevision = Math.max(this.listRevision, Number(payload.listRevision) || 0);
+    return payload;
+  }
+  /** A gateway's full save with the later saves of its chat list and drafts. */
+  private async readCheckpoints(payload: any, origin: string, onDamagedDrafts?: () => void) {
     const list = await this.db!.getFirstAsync<{ value: string }>(
       "SELECT value FROM app_cache WHERE key = ?",
       `sessions:${origin}`,
@@ -500,11 +510,9 @@ export class AppManager {
             draftRevision: saved.revision,
           };
       } catch {
-        this.update({ error: "A saved draft checkpoint could not be read." });
+        onDamagedDrafts?.();
       }
     }
-    this.draftRevision = Math.max(this.draftRevision, Number(payload.draftRevision) || 0);
-    this.listRevision = Math.max(this.listRevision, Number(payload.listRevision) || 0);
     return payload;
   }
   private scheduleCache() {
@@ -960,7 +968,139 @@ export class AppManager {
       )
     );
   }
-  configure = async ({ baseUrl, token }: { baseUrl: string; token: string }) => {
+  /** Whether `configure` refuses another gateway. More than `unsentWork` lists counts here. */
+  hasUnfinishedWork = () => this.hasUnreconciled();
+  /** What the phone holds for the connected gateway and the gateway does not have. */
+  unsentWork = () => unsentWork({ ...this.state, queuedDrafts: this.savedQueuedDrafts() });
+  /** The other gateways whose data is still on this phone. */
+  savedGateways = async (): Promise<Array<{ origin: string; unsent: UnsentWork[] }>> => {
+    await this.initialize();
+    await this.writes.catch(() => {});
+    const rows = await this.db!.getAllAsync<{ key: string }>("SELECT key FROM app_cache");
+    const origins = new Set(
+      rows.map(({ key }) => /^(?:state|drafts|sessions):(.+)$/s.exec(key)?.[1] ?? ""),
+    );
+    origins.delete("");
+    origins.delete(this.baseUrl);
+    return Promise.all(
+      [...origins].sort().map(async (origin) => {
+        let unsent: UnsentWork[] = [];
+        try {
+          const row = await this.db!.getFirstAsync<{ value: string }>(
+            "SELECT value FROM app_cache WHERE key = ?",
+            cacheKey(origin),
+          );
+          const saved = row ? JSON.parse(row.value).payload : {};
+          unsent = unsentWork(await this.readCheckpoints(saved, origin));
+        } catch {
+          // Damaged data can still be erased.
+        }
+        return { origin, unsent };
+      }),
+    );
+  };
+  /** Removes what this phone keeps of a gateway that is not connected. */
+  eraseSavedGateway = (origin: string) =>
+    this.queueMutation(async () => {
+      if (!origin || origin === this.baseUrl) throw new Error("Disconnect this gateway first.");
+      this.pendingCaches.delete(cacheKey(origin));
+      if (!this.baseUrl) {
+        // The older copies removed below may have been read, and the next gateway would get them.
+        this.openGateway({});
+        // Settings that could not be read can still hold a token.
+        for (const key of [CONFIG, BASE, TOKEN]) await SecureStore.deleteItemAsync(key);
+      }
+      const write = this.writes
+        .catch(() => {})
+        .then(async () => {
+          if (!this.db) throw new Error("Local storage is unavailable");
+          // Rows without an address are older copies of a gateway's data.
+          await this.db.runAsync(
+            "DELETE FROM app_cache WHERE key IN (?, ?, ?, 'state', 'drafts:', 'sessions:')",
+            cacheKey(origin),
+            `drafts:${origin}`,
+            `sessions:${origin}`,
+          );
+          // Deleted text stays readable in the file until its pages are used again.
+          await this.db.execAsync("VACUUM").catch(() => {});
+        });
+      this.writes = write;
+      await write;
+    });
+  /** Ends the connection. What it saved stays on the phone until `eraseSavedGateway`. */
+  disconnect = async () => {
+    if (this.configuring) throw new Error("Connection setup is already in progress.");
+    this.configuring = true;
+    try {
+      await this.initialize();
+      await this.queueMutation(async () => {
+        if (this.disposed) throw new Error("Manager disposed");
+        for (const key of [CONFIG, BASE, TOKEN]) await SecureStore.deleteItemAsync(key);
+        const previous = this.client;
+        this.credentials = null;
+        this.baseUrl = "";
+        this.client = null;
+        this.endConnection();
+        if (this.cacheTimer) clearTimeout(this.cacheTimer);
+        this.cacheTimer = null;
+        this.openGateway({});
+        this.update({
+          credentialsConfigured: false,
+          gatewayUsesTailscale: false,
+          pendingSessionTitles: {},
+          connection: "offline",
+          historyOpenError: false,
+          error: null,
+          secureRequest: null,
+          secureWaiting: 0,
+        });
+        previous?.close();
+      });
+    } finally {
+      this.configuring = false;
+    }
+  };
+  /** Forgets everything that belongs to the connection that ended. */
+  private endConnection() {
+    this.endpointEpoch++;
+    this.pinStates.clear();
+    this.pendingCreates.clear();
+    this.promotedCreates.clear();
+    this.modelCatalogue = null;
+    this.modelCatalogueFlight = null;
+    conversationDiagnostics.setEnabled(false);
+    this.diagnosticSubmissions.clear();
+    this.imageReads.clear();
+    if (this.eventTimer) clearTimeout(this.eventTimer);
+    this.eventTimer = null;
+    if (this.listTimer) clearTimeout(this.listTimer);
+    this.listTimer = null;
+    this.listRefreshedAt = -Infinity;
+    this.events = [];
+    this.snapshotCutoffs.clear();
+    this.transcriptVersions.clear();
+    this.transcriptReads.clear();
+    this.draftOperations.clear();
+    this.rejectSecrets("Gateway changed");
+  }
+  /** Shows what was saved for a gateway in place of the previous one's data. */
+  private openGateway(saved: any) {
+    this.closingDrafts.clear();
+    this.restoreCache(saved);
+    this.pastFirstPage = false;
+    this.pageFlight = null;
+    this.update({ sessionList: undefined, sessionCursor: undefined });
+  }
+  configure = async ({
+    baseUrl,
+    token,
+    discardUnsent = false,
+  }: {
+    baseUrl: string;
+    token: string;
+    /** Allows another gateway although work for the current one was not sent. */
+    discardUnsent?: boolean;
+  }) => {
     if (this.configuring) throw new Error("Connection setup is already in progress.");
     this.configuring = true;
     let candidate: CanonicalClient | null = null;
@@ -1007,9 +1147,10 @@ export class AppManager {
         if (this.disposed) throw new Error("Manager disposed");
         await this.writes.catch(() => {});
         const changing = !!this.baseUrl && this.baseUrl !== origin;
-        if (changing && this.hasUnreconciled())
+        const mustKeep = changing && !discardUnsent;
+        if (mustKeep && this.hasUnreconciled())
           throw new Error("Resolve drafts and pending messages before changing gateways.");
-        if (changing) await this.persist();
+        if (mustKeep) await this.persist();
         let target: any = {};
         const binding = !this.baseUrl;
         if (changing || binding) {
@@ -1051,7 +1192,7 @@ export class AppManager {
           );
         }
         if (this.disposed) throw new Error("Manager disposed");
-        if (changing && this.hasUnreconciled())
+        if (mustKeep && this.hasUnreconciled())
           throw new Error("Resolve drafts and pending messages before changing gateways.");
         if (changing || !this.baseUrl) {
           this.commitSource = this.baseUrl;
@@ -1064,36 +1205,14 @@ export class AppManager {
           return;
         }
         const previous = this.client;
-        this.endpointEpoch++;
-        this.pinStates.clear();
-        this.pendingCreates.clear();
-        this.promotedCreates.clear();
-        this.modelCatalogue = null;
-        this.modelCatalogueFlight = null;
-        conversationDiagnostics.setEnabled(false);
-        this.diagnosticSubmissions.clear();
-        this.imageReads.clear();
         this.credentials = credentials;
         this.baseUrl = origin;
         this.client = candidate;
         candidate = null;
-        if (this.eventTimer) clearTimeout(this.eventTimer);
-        this.eventTimer = null;
-        if (this.listTimer) clearTimeout(this.listTimer);
-        this.listTimer = null;
-        this.listRefreshedAt = -Infinity;
-        this.events = [];
-        this.snapshotCutoffs.clear();
-        this.transcriptVersions.clear();
-        this.transcriptReads.clear();
-        this.draftOperations.clear();
-        this.rejectSecrets("Gateway changed");
+        this.endConnection();
         if (changing || binding) {
           const pending = this.pendingCaches.get(cacheKey(origin));
-          this.restoreCache(pending && binding ? JSON.parse(pending.data).payload : target);
-          this.pastFirstPage = false;
-          this.pageFlight = null;
-          this.update({ sessionList: undefined, sessionCursor: undefined });
+          this.openGateway(pending && binding ? JSON.parse(pending.data).payload : target);
         }
         this.update({
           // The owner may have opened setup from a new chat that did not start, and returns to it.
