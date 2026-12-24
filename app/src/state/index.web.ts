@@ -67,6 +67,7 @@ let state: AppState = {
   },
   outbox: [],
   queuedEdits: [],
+  queuedDrafts: {},
 };
 const scenario = new URLSearchParams(globalThis.location?.search ?? "").get("scenario");
 if (scenario === "recovery") {
@@ -197,6 +198,30 @@ if (scenario === "steer") {
           { role: "user", text: "Let's review the design.", row_id: 1 },
           { role: "assistant", text: "Looking at the layout now...", row_id: 2 },
         ],
+      },
+    },
+  };
+}
+const queued = (admission_id: string, text: string) => ({ admission_id, status: "queued", text });
+if (scenario === "queued-edit") {
+  state = {
+    ...state,
+    drafts: { ...state.drafts, design: "Keep this draft" },
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        running: true,
+        snapshot: {
+          session_id: "design",
+          subscription_id: "sub-design",
+          replay_epoch: "epoch-1",
+          last_sequence: 1,
+          revision: 1,
+          execution_generation: 2,
+        },
+        messages: [{ role: "user", text: "Let's review the design.", row_id: 1 }],
+        pending: [queued("q1", "Draft the agenda"), queued("q2", "Book the room")],
       },
     },
   };
@@ -386,6 +411,18 @@ if (scenario === "steer" && typeof globalThis.addEventListener === "function") {
       });
     }
   });
+}
+const setQueue = (change: (pending: any[]) => any[]) => {
+  const chat = state.chats.design;
+  update({
+    chats: { ...state.chats, design: { ...chat, pending: change(chat.pending) } },
+  });
+};
+if (scenario === "queued-edit" && typeof globalThis.addEventListener === "function") {
+  // The first queued message starts, as when the running turn ends.
+  globalThis.addEventListener("hermes-fixture-queue-start", () =>
+    setQueue(([first, ...rest]) => [{ ...first, status: "started" }, ...rest]),
+  );
 }
 if (scenario === "review-cue" && typeof globalThis.addEventListener === "function") {
   globalThis.addEventListener("hermes-fixture-review-cue", (event) => {
@@ -791,6 +828,35 @@ export const appManager = {
   loadOlder: async (id: string) => appManager.loadEarlier(id),
   readImage: unavailable,
   replaceQueued: unavailable,
+  beginQueuedDraft: (id: string, admission_id: string, original: string) => {
+    const draft = { admission_id, original, text: original };
+    if (!state.queuedDrafts[id]) update({ queuedDrafts: { ...state.queuedDrafts, [id]: draft } });
+  },
+  editQueuedDraft: (id: string, text: string) => {
+    const draft = state.queuedDrafts[id];
+    if (draft) update({ queuedDrafts: { ...state.queuedDrafts, [id]: { ...draft, text } } });
+  },
+  discardQueuedDraft: (id: string) => {
+    const { [id]: _closed, ...queuedDrafts } = state.queuedDrafts;
+    update({ queuedDrafts });
+  },
+  submitQueuedDraft: async (id: string) => {
+    const draft = state.queuedDrafts[id];
+    if (scenario !== "queued-edit" || !draft) return unavailable();
+    appManager.discardQueuedDraft(id);
+    if (draft.text !== draft.original)
+      setQueue((pending) => [
+        ...pending.filter((row) => row.admission_id !== draft.admission_id),
+        queued(`edited-${++nextSubmission}`, draft.text),
+      ]);
+  },
+  sendQueuedDraftAsNew: async (id: string) => {
+    const draft = state.queuedDrafts[id];
+    if (scenario !== "queued-edit" || !draft) return unavailable();
+    appManager.discardQueuedDraft(id);
+    setQueue((pending) => [...pending, queued(`new-${++nextSubmission}`, draft.text)]);
+  },
+  sendQueuedEditAsNew: unavailable,
   retryOutbox: unavailable,
   retryQueuedEdit: unavailable,
   steer: async (sessionId: string, text: string, captured?: CapturedDraft) => {

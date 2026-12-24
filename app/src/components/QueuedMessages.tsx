@@ -1,0 +1,239 @@
+import { Alert, Pressable, Text, View } from "react-native";
+import * as Clipboard from "expo-clipboard";
+import { appManager } from "../state";
+import { originalLeftQueue } from "../state/queuedEdits";
+import type { ChatState, QueuedDraft, QueuedEdit } from "../types";
+import { colors } from "../theme";
+import { queueControl, unknownPrompts, waitingPrompts } from "./pendingQueue";
+import { formatSteerError } from "./steerControls";
+import { settledTap, singleTap } from "./tapGuard";
+import { Button, Card, ui } from "./UI";
+
+const obj = (value: unknown) =>
+  (value && typeof value === "object" ? value : {}) as Record<string, any>;
+const promptText = (value: Record<string, any>) =>
+  typeof value.text === "string" ? value.text : "";
+const report = (title: string) => (error: unknown) =>
+  Alert.alert(title, error instanceof Error ? error.message : String(error));
+
+/** Whether the message being edited is still waiting, has left the queue, or is not known yet. */
+export function queuedDraftStatus(
+  draft: QueuedDraft | undefined,
+  chat: ChatState | undefined,
+): "none" | "queued" | "gone" | "unknown" {
+  if (!draft) return "none";
+  if (waitingPrompts(chat?.pending ?? []).some((p) => obj(p).admission_id === draft.admission_id))
+    return "queued";
+  return chat?.snapshot && !chat.sessionUnavailable ? "gone" : "unknown";
+}
+
+function RowAction({
+  label,
+  onPress,
+  warning,
+}: {
+  label: string;
+  onPress: () => void;
+  warning?: boolean;
+}) {
+  return (
+    <Pressable accessibilityRole="button" onPress={settledTap(onPress)}>
+      <Text style={{ color: warning ? colors.warning : colors.accent }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/** Refused edits and the messages that wait for the running turn to finish. */
+export function QueuedMessages({
+  sessionId,
+  chat,
+  edits,
+  editing,
+  onEdit,
+}: {
+  sessionId: string;
+  chat: ChatState | undefined;
+  edits: QueuedEdit[];
+  editing: QueuedDraft | undefined;
+  onEdit: () => void;
+}) {
+  const pending = chat?.pending ?? [];
+  const unavailable = !!(chat?.sessionUnavailable || chat?.localRecovery);
+  return (
+    <>
+      {edits
+        .filter((edit) => edit.error)
+        .map((edit) => (
+          <Card key={edit.submission_id} style={{ borderColor: colors.warning, borderWidth: 1 }}>
+            <Text style={{ color: colors.warning }}>Queued edit failed: {edit.error}</Text>
+            <Text numberOfLines={2} style={ui.muted}>
+              {edit.text}
+            </Text>
+            <View style={[ui.row, { flexWrap: "wrap" }]}>
+              <Button
+                label="Copy edit"
+                secondary
+                onPress={() => void Clipboard.setStringAsync(edit.text)}
+              />
+              {originalLeftQueue(edit) ? (
+                <Button
+                  label="Send as new message"
+                  secondary
+                  disabled={unavailable}
+                  onPress={singleTap(
+                    () =>
+                      void appManager
+                        .sendQueuedEditAsNew(edit.submission_id)
+                        .catch(report("Could not send")),
+                  )}
+                />
+              ) : (
+                <Button
+                  label="Retry"
+                  secondary
+                  disabled={unavailable}
+                  onPress={singleTap(
+                    () =>
+                      void appManager
+                        .retryQueuedEdit(edit.submission_id)
+                        .catch(report("Retry failed")),
+                  )}
+                />
+              )}
+              <Button
+                label="Discard"
+                secondary
+                onPress={singleTap(
+                  () =>
+                    void appManager
+                      .discardQueuedEdit(edit.submission_id)
+                      .catch(report("Discard failed")),
+                )}
+              />
+            </View>
+          </Card>
+        ))}
+      {[...waitingPrompts(pending), ...unknownPrompts(pending)].map((value, index) => {
+        const prompt = obj(value);
+        const admission = String(prompt.admission_id ?? "");
+        const updating = edits.find((edit) => !edit.error && edit.admission_id === admission);
+        const open = editing?.admission_id === admission;
+        const label = updating
+          ? "Updating"
+          : open
+            ? "Editing"
+            : prompt.status === "unknown"
+              ? "Delivery uncertain"
+              : "Queued";
+        return (
+          <View key={admission || index} style={[ui.row, { flexWrap: "wrap" }]}>
+            <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
+              {label}: {updating ? updating.text : promptText(prompt)}
+            </Text>
+            {prompt.status === "unknown" && (
+              <RowAction
+                label="Discard unknown"
+                warning
+                onPress={() =>
+                  void appManager
+                    .request("prompt.resolve_unknown", {
+                      session_id: sessionId,
+                      admission_id: admission,
+                      execution_generation:
+                        prompt.execution_generation ?? chat?.snapshot?.execution_generation,
+                    })
+                    .catch(report("Could not resolve prompt"))
+                }
+              />
+            )}
+            {prompt.status === "queued" && !updating && !open && (
+              <>
+                {/* One edit at a time, so that opening another cannot lose the first. */}
+                {!editing && !!admission && queueControl(prompt, "replace") && (
+                  <RowAction
+                    label="Edit"
+                    onPress={() => {
+                      onEdit();
+                      appManager.beginQueuedDraft(sessionId, admission, promptText(prompt));
+                    }}
+                  />
+                )}
+                {queueControl(prompt, "steer") && (
+                  <RowAction
+                    label="Steer"
+                    onPress={() =>
+                      void appManager
+                        .steerQueued(sessionId, admission)
+                        .catch((e) => Alert.alert("Could not steer", formatSteerError(e)))
+                    }
+                  />
+                )}
+                <RowAction
+                  label="Cancel"
+                  warning
+                  onPress={() =>
+                    void appManager
+                      .cancelQueued(sessionId, admission)
+                      .catch(report("Could not cancel"))
+                  }
+                />
+              </>
+            )}
+          </View>
+        );
+      })}
+    </>
+  );
+}
+
+/** Says that the composer holds a queued message, and what can be done when it has left the queue. */
+export function QueuedDraftBar({
+  sessionId,
+  draft,
+  status,
+  disabled,
+}: {
+  sessionId: string;
+  draft: QueuedDraft;
+  status: ReturnType<typeof queuedDraftStatus>;
+  disabled: boolean;
+}) {
+  const gone = status === "gone";
+  return (
+    <View style={{ gap: 6, paddingHorizontal: 8 }}>
+      <Text
+        accessibilityLiveRegion="polite"
+        style={{ color: gone ? colors.warning : colors.accent, fontSize: 13, fontWeight: "700" }}
+      >
+        {gone ? "This message has already left the queue" : "Editing queued message"}
+      </Text>
+      {gone && (
+        <Text style={[ui.muted, { fontSize: 12 }]}>
+          Your edit was not sent. You can send it as another message.
+        </Text>
+      )}
+      {status === "unknown" && (
+        <Text style={[ui.muted, { fontSize: 12 }]}>
+          You can send this once the queue has loaded from Hermes.
+        </Text>
+      )}
+      <View style={[ui.row, { flexWrap: "wrap" }]}>
+        {gone && (
+          <Button
+            label="Send as new message"
+            secondary
+            disabled={disabled || !draft.text.trim()}
+            onPress={singleTap(
+              () => void appManager.sendQueuedDraftAsNew(sessionId).catch(report("Could not send")),
+            )}
+          />
+        )}
+        <Button
+          label={gone ? "Discard edit" : "Cancel edit"}
+          secondary
+          onPress={singleTap(() => appManager.discardQueuedDraft(sessionId))}
+        />
+      </View>
+    </View>
+  );
+}

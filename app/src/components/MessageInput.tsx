@@ -9,11 +9,13 @@ export function MessageInput({
   onChangeText,
   inputRef,
   placeholder = "Message Hermes…",
+  label = "Message",
 }: {
   value: string;
   onChangeText: (value: string) => void;
   inputRef?: RefObject<ComponentRef<typeof TextInput> | null>;
   placeholder?: string;
+  label?: string;
 }) {
   useRenderCounter("message_input");
   const [contentHeight, setContentHeight] = useState(48);
@@ -25,7 +27,7 @@ export function MessageInput({
   return (
     <TextInput
       ref={inputRef}
-      accessibilityLabel="Message"
+      accessibilityLabel={label}
       multiline
       submitBehavior="newline"
       value={value}

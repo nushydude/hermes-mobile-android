@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   failConnect: false,
   failReplace: false,
   rejectReplace: false,
+  rejectReason: "",
+  replaceReceipt: {} as any,
   replacements: [] as any[],
   transcript: null as null | (() => Promise<any>),
   rejectSubmissionSession: "",
@@ -143,9 +145,13 @@ vi.mock("@hermes-mobile/protocol", () => {
           mocks.replacements.push(params);
           if (mocks.rejectReplace) {
             const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
-            throw new JsonRpcGatewayError("rejected", { code: 4001 });
+            throw new JsonRpcGatewayError("rejected", {
+              code: 4001,
+              ...(mocks.rejectReason ? { data: { reason: mocks.rejectReason } } : {}),
+            });
           }
           if (mocks.failReplace) throw Error("lost response");
+          return mocks.replaceReceipt;
         }
         return {};
       }
@@ -313,6 +319,8 @@ beforeEach(() => {
   mocks.failConnect = false;
   mocks.failReplace = false;
   mocks.rejectReplace = false;
+  mocks.rejectReason = "";
+  mocks.replaceReceipt = {};
   mocks.replacements = [];
   mocks.transcript = null;
   mocks.rejectSubmissionSession = "";
@@ -5251,6 +5259,305 @@ describe("AUD-610 manager secureRequest abort settlement", () => {
     // Late answerSecret after abort must be a safe no-op.
     manager.answerSecret(displayed!, "late-secret");
     expect(manager.getState().secureRequest).toBeNull();
+    manager.dispose();
+  });
+});
+
+describe("editing a queued message", () => {
+  const image = { path: "/images/one.png", mime: "image/png" };
+  const waiting = (admission_id: string, text: string) => ({
+    admission_id,
+    status: "queued",
+    text,
+  });
+  /** A connected manager whose chat "s" has a sent message waiting in the gateway's queue. */
+  async function withQueued(images?: (typeof image)[]) {
+    mocks.rows = new Map();
+    mocks.secure.set("hermes.baseUrl", "https://a.test");
+    mocks.secure.set("hermes.token", "fixture");
+    mocks.ackReceipt = { admission_id: "a1" };
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const client = mocks.clients.at(-1);
+    await manager.send("s", "original", images);
+    await flush();
+    const show = (pending: unknown[]) =>
+      client.opts.onSnapshot(
+        "s",
+        { session_id: "s", messages: [], pending, prompts: [], running: true },
+        "resume",
+      );
+    show([waiting("a1", "original"), waiting("a2", "later")]);
+    mocks.wire = [];
+    manager.setDraft("s", "my draft");
+    manager.beginQueuedDraft("s", "a1", "original");
+    return { manager, client, show };
+  }
+
+  it("sends one replacement for two taps and leaves the draft alone", async () => {
+    mocks.replaceReceipt = { admission_id: "a3", status: "queued" };
+    const { manager } = await withQueued([image]);
+    manager.editQueuedDraft("s", "edited");
+    await Promise.all([manager.submitQueuedDraft("s"), manager.submitQueuedDraft("s")]);
+    await flush();
+    expect(mocks.wire).toEqual([
+      {
+        method: "prompt.replace_queued",
+        params: {
+          session_id: "s",
+          admission_id: "a1",
+          submission_id: expect.any(String),
+          text: "edited",
+          attachments: [image],
+        },
+      },
+    ]);
+    const state = manager.getState();
+    expect(state.drafts.s).toBe("my draft");
+    expect(state.queuedDrafts).toEqual({});
+    expect(state.queuedEdits).toEqual([]);
+    // The phone's copy of the sent message and the queue both show the edit, once.
+    expect(state.chats.s.localMessages).toMatchObject([
+      {
+        text: "edited",
+        admission_id: "a3",
+        submission_id: mocks.wire[0].params.submission_id,
+        status: "accepted",
+        attachments: [image],
+      },
+    ]);
+    expect(state.chats.s.pending).toMatchObject([
+      { admission_id: "a2", text: "later" },
+      { admission_id: "a3", text: "edited", status: "queued" },
+    ]);
+    manager.dispose();
+  });
+
+  it("keeps the edit in storage at every step of sending it", async () => {
+    mocks.replaceReceipt = { admission_id: "a3", status: "queued" };
+    const { manager } = await withQueued();
+    manager.editQueuedDraft("s", "edited");
+    await flush();
+    const saves: string[] = [];
+    mocks.writeHook = async (value: string) => {
+      const saved = JSON.parse(value);
+      const row = saved.payload ?? saved;
+      saves.push(
+        [
+          row.queuedDrafts?.s?.text === "edited" && "open",
+          row.queuedEdits?.some((x: { text: string }) => x.text === "edited") && "queued",
+        ]
+          .filter(Boolean)
+          .join("+"),
+      );
+    };
+    // Typing in the draft saves too, while the edit waits for its turn to be queued.
+    const sent = manager.submitQueuedDraft("s");
+    manager.setDraft("s", "my longer draft");
+    expect(manager.getState().queuedDrafts).toEqual({});
+    await sent;
+    mocks.writeHook = null;
+    expect(saves.slice(0, 2)).toEqual(["open", "queued"]);
+    manager.dispose();
+  });
+
+  it.each([
+    ["is in the transcript", "terminal", true, []],
+    ["has finished", "terminal", false, [{ text: "edited", status: "completed" }]],
+  ])("does not show a sent edit as waiting when it %s", async (_when, status, seen, locals) => {
+    const { manager, client } = await withQueued();
+    client.request = async (method: string, params: any) => {
+      expect(method).toBe("prompt.replace_queued");
+      if (seen)
+        client.opts.onSnapshot(
+          "s",
+          {
+            session_id: "s",
+            messages: [
+              { role: "user", text: "edited", row_id: 1, submission_id: params.submission_id },
+            ],
+            pending: [],
+            prompts: [],
+            running: false,
+          },
+          "resume",
+        );
+      return { admission_id: "a3", status };
+    };
+    manager.editQueuedDraft("s", "edited");
+    await manager.submitQueuedDraft("s");
+    await flush();
+    expect(manager.getState().queuedEdits).toEqual([]);
+    const { localMessages } = manager.getState().chats.s;
+    expect(localMessages).toHaveLength(locals.length);
+    expect(localMessages).toMatchObject(locals);
+    manager.dispose();
+  });
+
+  it("does not add a queue row when the queue is already newer than the receipt", async () => {
+    mocks.replaceReceipt = { admission_id: "a3", status: "queued" };
+    const { manager, show } = await withQueued();
+    show([waiting("a2", "later")]);
+    manager.editQueuedDraft("s", "edited");
+    await manager.submitQueuedDraft("s");
+    await flush();
+    expect(manager.getState().chats.s.pending).toEqual([waiting("a2", "later")]);
+    manager.dispose();
+  });
+
+  it("sends nothing more when the original starts first, until the owner chooses to", async () => {
+    mocks.rejectReplace = true;
+    mocks.rejectReason = "admission_started";
+    const { manager } = await withQueued([image]);
+    manager.editQueuedDraft("s", "edited");
+    await manager.submitQueuedDraft("s");
+    await flush();
+    expect(mocks.wire.map((x) => x.method)).toEqual(["prompt.replace_queued"]);
+    const [refused] = manager.getState().queuedEdits;
+    expect(refused).toMatchObject({ text: "edited", reason: "admission_started" });
+    expect(refused.error).toContain("already started");
+    expect(manager.getState().chats.s.localMessages).toMatchObject([{ text: "original" }]);
+
+    mocks.wire = [];
+    await Promise.all([
+      manager.sendQueuedEditAsNew(refused.submission_id),
+      manager.sendQueuedEditAsNew(refused.submission_id),
+    ]);
+    await flush();
+    expect(mocks.wire).toMatchObject([
+      { method: "prompt.submit", params: { session_id: "s", text: "edited" } },
+    ]);
+    expect(mocks.wire[0].params).not.toHaveProperty("attachments");
+    expect(manager.getState().queuedEdits).toEqual([]);
+    expect(manager.getState().drafts.s).toBe("my draft");
+    manager.dispose();
+  });
+
+  it("keeps a refused edit when sending it as a new message cannot be saved", async () => {
+    mocks.rejectReplace = true;
+    mocks.rejectReason = "not_found";
+    const { manager } = await withQueued();
+    manager.editQueuedDraft("s", "edited");
+    await manager.submitQueuedDraft("s");
+    await flush();
+    const [refused] = manager.getState().queuedEdits;
+    mocks.wire = [];
+    mocks.fail = true;
+    await expect(manager.sendQueuedEditAsNew(refused.submission_id)).rejects.toThrow("disk full");
+    mocks.fail = false;
+    await flush();
+    expect(manager.getState().queuedEdits).toEqual([refused]);
+    expect(manager.getState().outbox).toEqual([]);
+    expect(mocks.wire).toEqual([]);
+    manager.dispose();
+  });
+
+  it("sends the open edit as a new message on request, once", async () => {
+    const { manager, show } = await withQueued();
+    manager.editQueuedDraft("s", "edited");
+    show([]);
+    await Promise.all([manager.sendQueuedDraftAsNew("s"), manager.sendQueuedDraftAsNew("s")]);
+    await flush();
+    expect(mocks.wire).toMatchObject([{ method: "prompt.submit", params: { text: "edited" } }]);
+    expect(manager.getState().drafts.s).toBe("my draft");
+    expect(manager.getState().queuedDrafts).toEqual({});
+    manager.dispose();
+  });
+
+  it("refuses empty text and closes an unchanged edit without a request", async () => {
+    const { manager } = await withQueued();
+    manager.editQueuedDraft("s", "  ");
+    await expect(manager.submitQueuedDraft("s")).rejects.toThrow("Enter a message");
+    await expect(manager.replaceQueued("s", "a1", " ")).rejects.toThrow("Enter a message");
+    expect(manager.getState().queuedDrafts.s.text).toBe("  ");
+    expect(manager.getState().queuedEdits).toEqual([]);
+    manager.editQueuedDraft("s", "original");
+    await manager.submitQueuedDraft("s");
+    await flush();
+    expect(manager.getState().queuedDrafts).toEqual({});
+    expect(mocks.wire).toEqual([]);
+    manager.dispose();
+  });
+
+  it("reopens the edit when it cannot be saved", async () => {
+    const { manager } = await withQueued();
+    manager.editQueuedDraft("s", "edited");
+    await flush();
+    mocks.fail = true;
+    await expect(manager.submitQueuedDraft("s")).rejects.toThrow("disk full");
+    mocks.fail = false;
+    expect(manager.getState().queuedDrafts.s.text).toBe("edited");
+    expect(manager.getState().queuedEdits).toEqual([]);
+    expect(mocks.wire).toEqual([]);
+    manager.dispose();
+  });
+
+  it("restores an open edit after a restart and never one that was sent", async () => {
+    const { manager } = await withQueued();
+    manager.editQueuedDraft("s", "half an ed");
+    // A message in another chat saves everything, which must include the open edit.
+    await manager.send("other", "hello");
+    await flush();
+    manager.dispose();
+    const second = new AppManager();
+    await second.initialize();
+    await flush();
+    expect(second.getState().queuedDrafts.s).toEqual({
+      admission_id: "a1",
+      original: "original",
+      text: "half an ed",
+    });
+    expect(second.getState().drafts.s).toBe("my draft");
+    second.editQueuedDraft("s", "edited");
+    await second.submitQueuedDraft("s");
+    await flush();
+    second.dispose();
+    const third = new AppManager();
+    await third.initialize();
+    await flush();
+    expect(third.getState().queuedDrafts).toEqual({});
+    expect(mocks.wire.filter((x) => x.method === "prompt.replace_queued")).toHaveLength(1);
+    third.dispose();
+  });
+
+  it("opens one edit at a time and drops it with the chat", async () => {
+    const { manager } = await withQueued();
+    manager.editQueuedDraft("s", "edited");
+    manager.beginQueuedDraft("s", "a2", "later");
+    expect(manager.getState().queuedDrafts.s).toMatchObject({ admission_id: "a1", text: "edited" });
+    await manager.forgetSession("s", true);
+    expect(manager.getState().queuedDrafts.s.text).toBe("edited");
+    await manager.forgetSession("s", false, true);
+    expect(manager.getState().queuedDrafts).toEqual({});
+    manager.dispose();
+  });
+
+  it("keeps an open edit when the gateway names the chat differently", async () => {
+    const { manager, client } = await withQueued();
+    manager.editQueuedDraft("s", "edited");
+    client.openSession = async () => ({ session_id: "owner" });
+    await manager.openSession("s");
+    await flush();
+    expect(manager.getState().queuedDrafts).toMatchObject({ owner: { text: "edited" } });
+    expect(Object.keys(manager.getState().queuedDrafts)).toEqual(["owner"]);
+    manager.dispose();
+  });
+
+  it("puts a newer edit in place of a refused one for the same message", async () => {
+    mocks.rejectReplace = true;
+    const { manager } = await withQueued();
+    manager.editQueuedDraft("s", "first");
+    await manager.submitQueuedDraft("s");
+    await flush();
+    expect(manager.getState().queuedEdits).toHaveLength(1);
+    mocks.rejectReplace = false;
+    manager.beginQueuedDraft("s", "a1", "original");
+    manager.editQueuedDraft("s", "second");
+    await manager.submitQueuedDraft("s");
+    await flush();
+    expect(mocks.replacements.map((x) => x.text)).toEqual(["first", "second"]);
+    expect(manager.getState().queuedEdits).toEqual([]);
     manager.dispose();
   });
 });

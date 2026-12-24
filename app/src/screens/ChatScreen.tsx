@@ -21,7 +21,9 @@ import {
 } from "../components/chatActions";
 import { actionHaptic } from "../components/haptics";
 import { FollowLatest, isNearBottom } from "../components/followLatest";
-import { waitingPrompts, unknownPrompts } from "../components/pendingQueue";
+import { waitingPrompts } from "../components/pendingQueue";
+import { QueuedDraftBar, QueuedMessages, queuedDraftStatus } from "../components/QueuedMessages";
+import { settledTap, singleTap } from "../components/tapGuard";
 import {
   memo,
   useCallback,
@@ -882,6 +884,9 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   const sessionQueuedEdits = useAppStore((s) =>
     s.queuedEdits.filter((edit) => edit.session_id === s.activeSessionId),
   );
+  const queuedDraft = useAppStore((s) => s.queuedDrafts[s.activeSessionId ?? ""]);
+  const queuedStatus = queuedDraftStatus(queuedDraft, chat);
+  const focusQueuedDraft = useRef(false);
   const aliasDrafts = useAppStore((s) => {
     const aliases = s.chats[s.activeSessionId ?? ""]?.draftAlternatives;
     if (!aliases?.length) return EMPTY_ALIAS_DRAFTS;
@@ -1689,8 +1694,12 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   const onQuote = useCallback(
     (content: string, start: number, end: number) => {
       if (!isCurrentChat()) return;
-      const next = appendQuote(appManager.getState().drafts[id] ?? "", content, start, end);
-      if (next !== null) appManager.setDraft(id, next);
+      const { drafts, queuedDrafts } = appManager.getState();
+      const edited = queuedDrafts[id];
+      const next = appendQuote(edited?.text ?? drafts[id] ?? "", content, start, end);
+      if (next === null) return;
+      if (edited) appManager.editQueuedDraft(id, next);
+      else appManager.setDraft(id, next);
     },
     [id, isCurrentChat],
   );
@@ -1814,14 +1823,43 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   useEffect(() => {
     if (
       steerMode &&
-      (!chat?.running || attachments.length > 0 || chat?.sessionUnavailable || chat?.localRecovery)
+      (!chat?.running ||
+        attachments.length > 0 ||
+        !!queuedDraft ||
+        chat?.sessionUnavailable ||
+        chat?.localRecovery)
     ) {
       setSteerMode(false);
     }
-  }, [steerMode, chat?.running, attachments.length, chat?.sessionUnavailable, chat?.localRecovery]);
+  }, [
+    steerMode,
+    chat?.running,
+    attachments.length,
+    !!queuedDraft,
+    chat?.sessionUnavailable,
+    chat?.localRecovery,
+  ]);
+  useEffect(() => {
+    if (queuedDraft && focusQueuedDraft.current) messageInput.current?.focus();
+    focusQueuedDraft.current = false;
+  }, [queuedDraft?.admission_id]);
+  function submitQueuedDraft() {
+    void appManager.submitQueuedDraft(id).catch((e) => {
+      if (isCurrentChat())
+        Alert.alert(
+          "Could not update the queued message",
+          e instanceof Error ? e.message : String(e),
+        );
+    });
+  }
   const currentDraft = id ? appManager.captureDraft(id) : null;
   const draftVersionInFlight =
     !!id && currentDraft !== null && appManager.isDraftVersionInFlight(id, currentDraft.version);
+  const canSubmitQueuedDraft =
+    queuedStatus === "queued" &&
+    !!queuedDraft?.text.trim() &&
+    !chat?.sessionUnavailable &&
+    !chat?.localRecovery;
   const steerUi = getSteerUiState({
     running: !!chat?.running,
     draft,
@@ -1834,6 +1872,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     localRecovery: !!chat?.localRecovery,
   });
   const canSendBtw =
+    !queuedDraft &&
     !!chat?.running &&
     !!draft.trim() &&
     !attachments.length &&
@@ -2624,7 +2663,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                   btwBusy ? "Asking side question" : "Ask non-blocking side question with /btw"
                 }
                 disabled={btwBusy || !canSendBtw}
-                onPress={startBtw}
+                onPress={settledTap(startBtw)}
                 style={{
                   minHeight: 40,
                   paddingHorizontal: 12,
@@ -2642,7 +2681,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                 </Text>
               </Pressable>
             )}
-            {steerUi.visible && (
+            {steerUi.visible && !queuedDraft && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={steerUi.accessibilityLabel}
@@ -2652,7 +2691,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                   disabled: steerUi.disabled,
                 }}
                 disabled={steerUi.disabled}
-                onPress={handleSteerPress}
+                onPress={settledTap(handleSteerPress)}
                 style={{
                   minHeight: 48,
                   justifyContent: "center",
@@ -2727,134 +2766,30 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               </View>
             </Card>
           ))}
-        {sessionQueuedEdits
-          .filter((edit) => edit.error)
-          .map((edit) => (
-            <Card key={edit.submission_id} style={{ borderColor: colors.warning, borderWidth: 1 }}>
-              <Text style={{ color: colors.warning }}>Queued edit failed: {edit.error}</Text>
-              <Text numberOfLines={2} style={ui.muted}>
-                {edit.text}
-              </Text>
-              <View style={ui.row}>
-                <Button
-                  label="Copy edit"
-                  secondary
-                  onPress={() => void Clipboard.setStringAsync(edit.text)}
-                />
-                <Button
-                  label="Retry"
-                  secondary
-                  disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
-                  onPress={() =>
-                    void appManager
-                      .retryQueuedEdit(edit.submission_id)
-                      .catch((e) => Alert.alert("Retry failed", String(e)))
-                  }
-                />
-                <Button
-                  label="Discard"
-                  secondary
-                  onPress={() =>
-                    void appManager
-                      .discardQueuedEdit(edit.submission_id)
-                      .catch((e) => Alert.alert("Discard failed", String(e)))
-                  }
-                />
-              </View>
-            </Card>
-          ))}
-        {[...waitingPrompts(chat?.pending ?? []), ...unknownPrompts(chat?.pending ?? [])].map(
-          (p, i) => {
-            const q = obj(p),
-              admission = String(q.admission_id ?? "");
-            return (
-              <View key={i} style={[ui.row, { flexWrap: "wrap" }]}>
-                <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
-                  {q.status === "unknown" ? "Delivery uncertain" : "Queued"}: {text(q)}
-                </Text>
-                {q.status === "unknown" && (
-                  <Pressable
-                    onPress={() =>
-                      void appManager
-                        .request("prompt.resolve_unknown", {
-                          session_id: id,
-                          admission_id: admission,
-                          execution_generation:
-                            q.execution_generation ?? chat?.snapshot?.execution_generation,
-                        })
-                        .catch((e) => Alert.alert("Could not resolve prompt", String(e)))
-                    }
-                  >
-                    <Text style={{ color: colors.warning }}>Discard unknown</Text>
-                  </Pressable>
-                )}
-                {q.status === "queued" && (
-                  <>
-                    <Pressable
-                      onPress={() => {
-                        const captured = appManager.captureDraft(id),
-                          replacement = text(q);
-                        const apply = () =>
-                          appManager.replaceCapturedDraft(id, captured, replacement);
-                        if (captured.text.length && captured.text !== replacement)
-                          Alert.alert(
-                            "Replace your draft?",
-                            "Opening this queued message will replace your current draft.",
-                            [
-                              { text: "Cancel", style: "cancel" },
-                              { text: "Replace draft", onPress: apply },
-                            ],
-                          );
-                        else apply();
-                      }}
-                    >
-                      <Text style={{ color: colors.accent }}>Edit</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => {
-                        const captured = appManager.captureDraft(id);
-                        void appManager
-                          .replaceQueued(id, admission, captured.text)
-                          .then(() => {
-                            assertEndpoint();
-                            appManager.replaceCapturedDraft(id, captured, "");
-                          })
-                          .catch((e) => Alert.alert("Could not replace", String(e)));
-                      }}
-                    >
-                      <Text style={{ color: colors.accent }}>Replace</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() =>
-                        void appManager
-                          .steerQueued(id, admission)
-                          .catch((e) => Alert.alert("Could not steer", formatSteerError(e)))
-                      }
-                    >
-                      <Text style={{ color: colors.accent }}>Steer</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() =>
-                        void appManager
-                          .cancelQueued(id, admission)
-                          .catch((e) => Alert.alert("Could not cancel", String(e)))
-                      }
-                    >
-                      <Text style={{ color: colors.warning }}>Cancel</Text>
-                    </Pressable>
-                  </>
-                )}
-              </View>
-            );
-          },
+        <QueuedMessages
+          sessionId={id}
+          chat={chat}
+          edits={sessionQueuedEdits}
+          editing={queuedDraft}
+          onEdit={() => {
+            focusQueuedDraft.current = true;
+          }}
+        />
+        {queuedDraft && (
+          <QueuedDraftBar
+            sessionId={id}
+            draft={queuedDraft}
+            status={queuedStatus}
+            disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
+          />
         )}
-        {!!attachments.length && (
+        {!queuedDraft && !!attachments.length && (
           <ScrollView horizontal>
             {attachments.map((a, i) => (
               <Pressable
                 key={a.path}
                 accessibilityLabel="Remove attachment"
-                onPress={() => setAttachments((old) => old.filter((_, n) => n !== i))}
+                onPress={settledTap(() => setAttachments((old) => old.filter((_, n) => n !== i)))}
               >
                 <Image
                   source={{ uri: a.uri }}
@@ -2870,12 +2805,14 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             ))}
           </ScrollView>
         )}
-        {!!suggestions.length && (
+        {!queuedDraft && !!suggestions.length && (
           <View style={[ui.row, { flexWrap: "wrap" }]}>
             {suggestions.map((s) => (
               <Pressable
                 key={s}
-                onPress={() => appManager.setDraft(id, s.startsWith("/") ? `${s} ` : `/${s} `)}
+                onPress={settledTap(() =>
+                  appManager.setDraft(id, s.startsWith("/") ? `${s} ` : `/${s} `),
+                )}
               >
                 <Text style={{ color: colors.accent }}>{s}</Text>
               </Pressable>
@@ -2895,7 +2832,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               backgroundColor: colors.surface,
               borderRadius: 28,
               borderWidth: 1,
-              borderColor: steerUi.modeActive ? colors.accent : "transparent",
+              borderColor: steerUi.modeActive || queuedDraft ? colors.accent : "transparent",
               minHeight: 58,
               paddingHorizontal: 4,
               paddingVertical: 5,
@@ -2905,7 +2842,9 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               ref={addImageButton}
               accessibilityRole="button"
               accessibilityLabel="Add image"
-              disabled={uploading || !!(chat?.sessionUnavailable || chat?.localRecovery)}
+              disabled={
+                uploading || !!queuedDraft || !!(chat?.sessionUnavailable || chat?.localRecovery)
+              }
               onPress={() =>
                 Alert.alert("Add image", "Choose a source", [
                   { text: "Cancel", style: "cancel" },
@@ -2930,24 +2869,50 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                 height: 48,
                 alignItems: "center",
                 justifyContent: "center",
-                opacity: uploading || chat?.sessionUnavailable || chat?.localRecovery ? 0.4 : 1,
+                opacity:
+                  uploading || queuedDraft || chat?.sessionUnavailable || chat?.localRecovery
+                    ? 0.4
+                    : 1,
               }}
             >
               <Ionicons name="add" size={26} color={colors.accent} />
             </Pressable>
             <MessageInput
-              key={`${endpointEpoch}:${id}`}
+              key={`${endpointEpoch}:${id}:${queuedDraft?.admission_id ?? ""}`}
               inputRef={messageInput}
-              value={draft}
-              placeholder={steerUi.placeholder}
-              onChangeText={(t) => appManager.setDraft(id, t)}
+              value={queuedDraft ? queuedDraft.text : draft}
+              label={queuedDraft ? "Queued message" : "Message"}
+              placeholder={queuedDraft ? "Edit queued message…" : steerUi.placeholder}
+              onChangeText={(t) =>
+                queuedDraft ? appManager.editQueuedDraft(id, t) : appManager.setDraft(id, t)
+              }
             />
-            {composerActions(draft, attachments.length).showVoice && (
+            {queuedDraft && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Send edited message"
+                accessibilityState={{ disabled: !canSubmitQueuedDraft }}
+                disabled={!canSubmitQueuedDraft}
+                onPress={singleTap(submitQueuedDraft)}
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: 24,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: colors.accent,
+                  opacity: canSubmitQueuedDraft ? 1 : 0.4,
+                }}
+              >
+                <Ionicons name="checkmark" size={24} color={colors.ink} />
+              </Pressable>
+            )}
+            {!queuedDraft && composerActions(draft, attachments.length).showVoice && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Talk in this chat"
                 disabled={talkUnavailable}
-                onPress={() => openVoice()}
+                onPress={settledTap(() => openVoice())}
                 style={{
                   width: 48,
                   height: 48,
@@ -2959,7 +2924,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                 <Ionicons name="pulse-outline" size={22} color={colors.accent} />
               </Pressable>
             )}
-            {composerActions(draft, attachments.length).showSend && (
+            {!queuedDraft && composerActions(draft, attachments.length).showSend && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={steerUi.composerSubmitLabel}
@@ -2971,7 +2936,10 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                   !!(chat?.sessionUnavailable || chat?.localRecovery) ||
                   (!draft.trim() && !attachments.length)
                 }
-                onPress={steerUi.composerSubmitAction === "steer" ? startSteer : startSubmit}
+                onPress={singleTap(() => {
+                  if (steerUi.composerSubmitAction === "steer") startSteer();
+                  else startSubmit();
+                })}
                 style={{
                   width: 48,
                   height: 48,

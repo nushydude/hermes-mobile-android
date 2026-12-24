@@ -19,6 +19,19 @@ type FilterChat = {
 };
 type RecoveryItem = { session_id: string; error?: unknown };
 
+/** Drafts plus the changed text of an open queued message, for chats that have no draft. */
+export function draftsWithOpenEdits(
+  drafts: Readonly<Record<string, string>>,
+  edits: Readonly<Record<string, { text: string; original: string }>>,
+): Readonly<Record<string, string>> {
+  const changed = Object.entries(edits).filter(
+    ([id, edit]) => edit.text !== edit.original && !drafts[id]?.trim(),
+  );
+  return changed.length
+    ? { ...drafts, ...Object.fromEntries(changed.map(([id, edit]) => [id, edit.text])) }
+    : drafts;
+}
+
 /** Alias drafts remain reachable from their canonical chat, not as fabricated sessions. */
 export function chatDraftAliases(
   chats: Readonly<Record<string, { draftAlternatives?: readonly string[] } | undefined>>,

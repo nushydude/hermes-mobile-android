@@ -39,6 +39,7 @@ import {
   chatAttentionKey,
   chatDraftKey,
   chatDraftAliases,
+  draftsWithOpenEdits,
   projectLocalWork,
   filterSessions,
   sessionFlags,
@@ -177,6 +178,7 @@ function HomeContent({
     sessions: s.sessions,
     pendingSessionTitles: s.pendingSessionTitles,
     drafts: s.drafts,
+    queuedDrafts: s.queuedDrafts,
     outbox: s.outbox,
     queuedEdits: s.queuedEdits,
     connection: s.connection,
@@ -684,11 +686,15 @@ function HomeContent({
   const [renaming, setRenaming] = useState(false);
   const renameBusy = selected !== null && state.pendingSessionTitles[selected] !== undefined;
   const [renameError, setRenameError] = useState("");
+  const drafts = useMemo(
+    () => draftsWithOpenEdits(state.drafts, state.queuedDrafts),
+    [state.drafts, state.queuedDrafts],
+  );
   const projectedSessions = useMemo(
     () =>
       projectLocalWork(
         state.sessions,
-        state.drafts,
+        drafts,
         attentionKey,
         state.outbox,
         state.queuedEdits,
@@ -697,7 +703,7 @@ function HomeContent({
       ),
     [
       state.sessions,
-      state.drafts,
+      drafts,
       attentionKey,
       state.outbox,
       state.queuedEdits,
@@ -709,7 +715,7 @@ function HomeContent({
     () =>
       sessionFlags(
         projectedSessions,
-        state.drafts,
+        drafts,
         attentionKey,
         state.outbox,
         state.queuedEdits,
@@ -718,7 +724,7 @@ function HomeContent({
       ),
     [
       projectedSessions,
-      state.drafts,
+      drafts,
       attentionKey,
       state.outbox,
       state.queuedEdits,

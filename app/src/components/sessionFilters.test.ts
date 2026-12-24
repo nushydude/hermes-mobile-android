@@ -3,12 +3,26 @@ import {
   chatAttentionKey,
   chatDraftKey,
   chatDraftAliases,
+  draftsWithOpenEdits,
   filterSessions,
   projectLocalWork,
   sessionFlags,
 } from "./sessionFilters";
 
 describe("session filters", () => {
+  it("counts a changed queued message as a draft, unless the chat has its own", () => {
+    const drafts = { a: "Draft", b: "  " };
+    const changed = { text: "New", original: "Old" };
+    expect(
+      draftsWithOpenEdits(drafts, {
+        a: changed,
+        b: changed,
+        c: { text: "Same", original: "Same" },
+      }),
+    ).toEqual({ a: "Draft", b: "New" });
+    expect(draftsWithOpenEdits(drafts, {})).toBe(drafts);
+  });
+
   it("projects orphaned local work beside a capped inventory without duplicating aliases", () => {
     const rows = Array.from({ length: 200 }, (_, i) => ({ id: `server-${i}`, title: `Chat ${i}` }));
     const chats: Record<

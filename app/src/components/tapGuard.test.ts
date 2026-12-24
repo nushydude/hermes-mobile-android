@@ -12,4 +12,9 @@ it("ignores taps that follow a counted tap too closely, and only those", () => {
   expect(isSecondTap()).toBe(false);
   time += 1;
   expect(isSecondTap()).toBe(true);
+  // A tap that is only checked does not start a wait.
+  time += DOUBLE_TAP_MS;
+  expect(isSecondTap(false)).toBe(false);
+  expect(isSecondTap()).toBe(false);
+  expect(isSecondTap(false)).toBe(true);
 });

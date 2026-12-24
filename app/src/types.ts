@@ -76,7 +76,17 @@ export interface QueuedEdit {
   submission_id: string;
   text: string;
   enqueue_order: number;
+  /** Images of the original message, which the replacement must name again to keep. */
+  attachments?: Array<{ path: string; mime: string }>;
   error?: string;
+  /** The gateway's reason for refusing the edit, when the app knows what it means. */
+  reason?: string;
+}
+/** A queued message that is open in the composer. The chat's own draft is not touched. */
+export interface QueuedDraft {
+  admission_id: string;
+  original: string;
+  text: string;
 }
 export interface AppState {
   historyTruncated: boolean;
@@ -93,6 +103,8 @@ export interface AppState {
   drafts: Record<string, string>;
   outbox: Array<PendingSubmission & { enqueue_order: number; error?: string }>;
   queuedEdits: QueuedEdit[];
+  /** Queued messages being edited, by chat. */
+  queuedDrafts: Record<string, QueuedDraft>;
   /** The password, secret or code request being shown. */
   secureRequest: SecureRequest | null;
   /** Later requests, which are shown in arrival order after this one. */

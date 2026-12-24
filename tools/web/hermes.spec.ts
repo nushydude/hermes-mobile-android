@@ -76,6 +76,17 @@ test("removes earlier history controls after the final page and preserves the re
   await expect(earlier).toHaveCount(0);
 });
 
+/** A deliberate tap comes later than the second tap of a double tap, which the app ignores. */
+const afterDoubleTapTime = (page: Page) => page.waitForTimeout(650);
+/** Two taps on one spot, far enough apart for another button to take the first one's place. */
+async function doubleTapSpot(page: Page, button: Locator) {
+  const box = (await button.boundingBox())!;
+  const spot = [box.x + box.width / 2, box.y + box.height / 2] as const;
+  await page.mouse.click(...spot);
+  await page.waitForTimeout(150);
+  await page.mouse.click(...spot);
+}
+
 test("controls typed reply playback without disturbing the composer", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/?scenario=typed-audio");
@@ -85,8 +96,11 @@ test("controls typed reply playback without disturbing the composer", async ({ p
   const stop = page.getByRole("button", { name: "Stop reply audio" });
   await expect(strip).toHaveCount(0);
   await input.fill("Read this reply");
-  await page.getByRole("button", { name: "Send message" }).click();
+  // Voice takes the place of Send, so the second tap must do nothing.
+  await doubleTapSpot(page, page.getByRole("button", { name: "Send message" }));
   await expect(page.getByText("Preparing reply audio")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Talk in this chat" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Pause reply audio" })).toHaveCount(0);
   await expect(stop).toBeVisible();
   const preparingStopBounds = await stop.boundingBox();
@@ -123,6 +137,7 @@ test("controls typed reply playback without disturbing the composer", async ({ p
   await expect(input).toHaveValue("Unsent draft");
   await expect(input).toBeFocused();
 
+  await afterDoubleTapTime(page);
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Preparing reply audio")).toBeVisible();
   await page.evaluate(() =>
@@ -148,6 +163,7 @@ test("drops stopped, failed and unowned typed reply audio", async ({ page }) => 
   const strip = page.getByTestId("typed-reply-audio");
   const send = async () => {
     await input.fill("Synthetic message");
+    await afterDoubleTapTime(page);
     await page.getByRole("button", { name: "Send message" }).click();
     await expect(page.getByText("Preparing reply audio")).toBeVisible();
   };
@@ -708,11 +724,13 @@ test("supports hybrid action-first and type-first Steer UX without empty-params 
   await input.fill("Focus on accessibility");
   const quickSteer = page.getByRole("button", { name: "Steer current turn" });
   await expect(quickSteer).toBeVisible();
+  await afterDoubleTapTime(page);
   await quickSteer.click();
 
   await expect(page.getByText("Steered: Focus on accessibility")).toBeVisible();
   await expect(input).toHaveValue("");
 
+  await afterDoubleTapTime(page);
   await page.getByRole("button", { name: "Enter steer mode" }).click();
   await input.fill("Keep this draft");
   await page.getByRole("button", { name: "Cancel steer mode" }).click();
@@ -729,6 +747,72 @@ test("supports hybrid action-first and type-first Steer UX without empty-params 
   await expect(input).toHaveValue("Turn finished draft");
   await expect(input).toHaveAttribute("placeholder", "Message Hermes…");
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+});
+
+test("editing a queued message replaces it and keeps the draft", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/?scenario=queued-edit");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  const edited = page.getByRole("textbox", { name: "Queued message", exact: true });
+  const send = page.getByRole("button", { name: "Send edited message" });
+  await expect(message).toHaveValue("Keep this draft");
+  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(2);
+
+  // Cancel leaves the queue and the draft as they were.
+  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await expect(page.getByText("Editing queued message")).toBeVisible();
+  await expect(edited).toBeFocused();
+  await expect(edited).toHaveValue("Draft the agenda");
+  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /steer/i })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Queue message" })).toHaveCount(0);
+  await edited.fill("Something else");
+  await page.getByRole("button", { name: "Cancel edit" }).click();
+  await expect(message).toHaveValue("Keep this draft");
+  await expect(page.getByText("Queued: Draft the agenda")).toBeVisible();
+  await afterDoubleTapTime(page);
+
+  // Sending replaces the message, once, and refuses empty text.
+  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await edited.fill("  ");
+  await expect(send).toBeDisabled();
+  await edited.fill("Draft a short agenda");
+  await doubleTapSpot(page, send);
+  await expect(message).toHaveValue("Keep this draft");
+  await expect(page.getByText(/^Queued: /)).toHaveText([
+    "Queued: Book the room",
+    "Queued: Draft a short agenda",
+  ]);
+
+  // The original starts during the edit. Nothing is sent until the owner chooses to.
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await edited.fill("Book the large room");
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("hermes-fixture-queue-start")));
+  await expect(page.getByText("This message has already left the queue")).toBeVisible();
+  await expect(send).toBeDisabled();
+  await expect(edited).toHaveValue("Book the large room");
+  await expect(page.getByText(/^Queued: /)).toHaveText(["Queued: Draft a short agenda"]);
+  await page.getByRole("button", { name: "Send as new message" }).click();
+  await expect(page.getByText(/^Queued: /)).toHaveText([
+    "Queued: Draft a short agenda",
+    "Queued: Book the large room",
+  ]);
+  await expect(message).toHaveValue("Keep this draft");
+
+  // With an empty draft, voice takes the place of the edit's Send button.
+  await message.fill("");
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await edited.fill("Draft a long agenda");
+  await doubleTapSpot(page, send);
+  await expect(message).toHaveValue("");
+  await expect(page.getByText("Queued: Draft a long agenda")).toBeVisible();
+  // Give the voice sheet time to open.
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("a withdrawn request does not pass its typing or taps to the next one", async ({ page }) => {

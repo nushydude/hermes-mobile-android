@@ -12,7 +12,14 @@ import {
   type GatewayEvent,
   type PendingSubmission,
 } from "@hermes-mobile/protocol";
-import type { AppState, ChatState, QueuedEdit, SecureRequest, SessionRow } from "../types";
+import type {
+  AppState,
+  ChatState,
+  QueuedDraft,
+  QueuedEdit,
+  SecureRequest,
+  SessionRow,
+} from "../types";
 import {
   compactActivity,
   emptyChat,
@@ -24,6 +31,7 @@ import {
   userSubmissionId,
 } from "./reducer";
 import { ImageReads } from "./imageReads";
+import { queuedEditRefusal, savedQueuedDrafts, withAcceptedEdit } from "./queuedEdits";
 import { alertSecureRequest, notifyEvent, reconcileSnapshot } from "../notifications";
 import { limitedText } from "./voiceHttp";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
@@ -89,6 +97,7 @@ const initial = (): AppState => ({
   drafts: {},
   outbox: [],
   queuedEdits: [],
+  queuedDrafts: {},
   secureRequest: null,
   secureWaiting: 0,
 });
@@ -218,6 +227,7 @@ export class AppManager {
   private initPromise: Promise<void> | null = null;
   private operationVersions = new Map<string, number>();
   private draftVersions = new Map<string, number>();
+  private closingDrafts = new Map<string, QueuedDraft>();
   private draftOperations = new Map<string, { token: symbol; kind: "send" | "steer" | "btw" }>();
   private transcriptVersions = new Map<string, number>();
   private transcriptReads = new Map<string, { navigation?: number }>();
@@ -324,6 +334,7 @@ export class AppManager {
       historyTruncated: this.state.historyTruncated,
       nextOrdinal: this.nextOrdinal,
       queuedEdits: this.state.queuedEdits,
+      queuedDrafts: this.savedQueuedDrafts(),
       recent: this.recent,
     };
     const data = JSON.stringify(
@@ -366,6 +377,11 @@ export class AppManager {
     this.writes = write;
     return write;
   }
+  /** Until a sent edit is queued, storage keeps it as an open edit. */
+  private savedQueuedDrafts = () => ({
+    ...Object.fromEntries(this.closingDrafts),
+    ...this.state.queuedDrafts,
+  });
   // Draft checkpoints avoid serializing transcripts on each keypress. A full durable
   // cache checkpoint has a newer revision, so a send/clear cannot revive an old draft.
   private persistDrafts(): Promise<void> {
@@ -378,6 +394,7 @@ export class AppManager {
       origin,
       revision,
       drafts: withoutEmptyUnstarted(this.state).drafts,
+      queuedDrafts: this.savedQueuedDrafts(),
     });
     const write = this.writes
       .catch(() => {})
@@ -411,7 +428,12 @@ export class AppManager {
           !Array.isArray(saved.drafts) &&
           Object.values(saved.drafts).every((value) => typeof value === "string")
         )
-          payload = { ...payload, drafts: saved.drafts, draftRevision: saved.revision };
+          payload = {
+            ...payload,
+            drafts: saved.drafts,
+            queuedDrafts: saved.queuedDrafts,
+            draftRevision: saved.revision,
+          };
       } catch {
         this.update({ error: "A saved draft checkpoint could not be read." });
       }
@@ -615,6 +637,7 @@ export class AppManager {
       ...interruptUnstarted(withoutEmptyUnstarted({ chats, drafts: c.drafts ?? {} })),
       outbox: c.outbox ?? [],
       queuedEdits: c.queuedEdits ?? [],
+      queuedDrafts: savedQueuedDrafts(c.queuedDrafts),
       historyTruncated: !!c.historyTruncated,
       activeSessionId: null,
     });
@@ -849,6 +872,8 @@ export class AppManager {
       Object.values(this.state.drafts).some((x) => x.length > 0) ||
       this.state.outbox.length > 0 ||
       this.state.queuedEdits.length > 0 ||
+      this.closingDrafts.size > 0 ||
+      Object.values(this.state.queuedDrafts).some((x) => x.text !== x.original) ||
       Object.values(this.state.chats).some(
         (chat) =>
           !!chat.draftAttachments?.length ||
@@ -1391,10 +1416,16 @@ export class AppManager {
         },
       };
       delete chats[alias];
+      const queuedDrafts = { ...this.state.queuedDrafts };
+      if (queuedDrafts[alias]) {
+        queuedDrafts[canonicalId] ??= queuedDrafts[alias];
+        delete queuedDrafts[alias];
+      }
       this.recent = [...new Set(this.recent.map((x) => (x === alias ? canonicalId : x)))];
       this.update({
         drafts,
         chats,
+        queuedDrafts,
         outbox: this.state.outbox.map((x) =>
           x.session_id === alias ? { ...x, session_id: canonicalId } : x,
         ),
@@ -1537,18 +1568,28 @@ export class AppManager {
               ...(attachments ? { attachments } : {}),
             });
           } else {
-            const { session_id, submission_id, admission_id, text } = current.item;
-            await client.request("prompt.replace_queued", {
+            const { session_id, submission_id, admission_id, text, attachments } = current.item;
+            const receipt = await client.request("prompt.replace_queued", {
               session_id,
               submission_id,
               admission_id,
               text,
+              ...(attachments ? { attachments } : {}),
             });
             if (this.client !== client || this.endpointEpoch !== epoch) return;
             const key = `edit:${submission_id}`,
               version = this.version(key);
+            const chat = this.state.chats[session_id];
             this.update({
               queuedEdits: this.state.queuedEdits.filter((x) => x.submission_id !== submission_id),
+              ...(chat
+                ? {
+                    chats: {
+                      ...this.state.chats,
+                      [session_id]: withAcceptedEdit(chat, current.item, receipt),
+                    },
+                  }
+                : {}),
             });
             try {
               await this.persist();
@@ -1609,10 +1650,7 @@ export class AppManager {
             this.update({
               queuedEdits: this.state.queuedEdits.map((x) =>
                 x.submission_id === selected.item.submission_id
-                  ? {
-                      ...x,
-                      error: "The gateway rejected this edit. Copy it to the draft or discard it.",
-                    }
+                  ? { ...x, ...queuedEditRefusal(error) }
                   : x,
               ),
             });
@@ -2593,9 +2631,11 @@ export class AppManager {
     this.recent = this.recent.filter((x) => x !== sessionId);
     const before = this.state.chats[sessionId] ?? emptyChat();
     const drafts = { ...this.state.drafts };
+    const queuedDrafts = { ...this.state.queuedDrafts };
     const chat = discardDraft ? { ...before, draftAttachments: [], draftAlternatives: [] } : before;
     if (discardDraft) {
       delete drafts[sessionId];
+      delete queuedDrafts[sessionId];
       this.draftVersions.set(sessionId, (this.draftVersions.get(sessionId) ?? 0) + 1);
       this.version(`attachments:${sessionId}`);
     }
@@ -2605,6 +2645,7 @@ export class AppManager {
         !!chat.draftAttachments?.length ||
         this.state.outbox.some((x) => x.session_id === sessionId) ||
         this.state.queuedEdits.some((x) => x.session_id === sessionId) ||
+        !!queuedDrafts[sessionId] ||
         !!chat.localMessages.length ||
         !!chat.draftAlternatives?.length);
     const chats = { ...this.state.chats };
@@ -2624,7 +2665,10 @@ export class AppManager {
             : x,
         ),
       };
-    else delete chats[sessionId];
+    else {
+      delete chats[sessionId];
+      delete queuedDrafts[sessionId];
+    }
     const existing = this.state.sessions.find((x) => x.id === sessionId);
     const sessions = this.state.sessions.filter((x) => x.id !== sessionId);
     if (hasRecovery)
@@ -2638,6 +2682,7 @@ export class AppManager {
     this.update({
       chats,
       sessions,
+      queuedDrafts,
       ...(discardDraft ? { drafts } : {}),
       ...(hasRecovery
         ? {
@@ -3261,6 +3306,89 @@ export class AppManager {
     this.request("prompt.steer_queued", { session_id: sessionId, admission_id: admissionId });
   replaceQueued = (sessionId: string, admissionId: string, text: string) =>
     this.queueForEndpoint(() => this.replaceQueuedWork(sessionId, admissionId, text));
+  /** Open a queued message in the composer. An edit that is already open is kept. */
+  beginQueuedDraft = (sessionId: string, admissionId: string, original: string) => {
+    if (!admissionId || this.state.queuedDrafts[sessionId]) return;
+    this.setQueuedDraft(sessionId, { admission_id: admissionId, original, text: original });
+  };
+  editQueuedDraft = (sessionId: string, text: string) => {
+    const draft = this.state.queuedDrafts[sessionId];
+    if (draft && draft.text !== text) this.setQueuedDraft(sessionId, { ...draft, text });
+  };
+  discardQueuedDraft = (sessionId: string) => this.setQueuedDraft(sessionId, null);
+  /** Replace the queued message with the edited text. */
+  submitQueuedDraft = (sessionId: string) =>
+    this.finishQueuedDraft(sessionId, (draft) =>
+      this.replaceQueuedWork(sessionId, draft.admission_id, draft.text),
+    );
+  /**
+   * Send the edited text as another message, when the owner chooses that because the original has
+   * left the queue. Images are not sent again: they went with the original.
+   */
+  sendQueuedDraftAsNew = (sessionId: string) =>
+    this.finishQueuedDraft(
+      sessionId,
+      (draft) => this.sendWork(sessionId, draft.text, undefined, true),
+      true,
+    );
+  /**
+   * Close the edit before anything is awaited, so that a second tap finds nothing to send. The save
+   * inside `work` stores the queued message and drops the open edit together.
+   */
+  private async finishQueuedDraft(
+    sessionId: string,
+    work: (draft: QueuedDraft) => Promise<unknown>,
+    evenUnchanged = false,
+  ) {
+    const draft = this.state.queuedDrafts[sessionId];
+    if (!draft) return;
+    if (!draft.text.trim()) throw new Error("Enter a message, or cancel the edit.");
+    if (draft.text === draft.original && !evenUnchanged) return this.discardQueuedDraft(sessionId);
+    const epoch = this.endpointEpoch;
+    const { [sessionId]: _closed, ...queuedDrafts } = this.state.queuedDrafts;
+    this.closingDrafts.set(sessionId, draft);
+    this.update({ queuedDrafts });
+    try {
+      await this.queueForEndpoint(() => {
+        this.closingDrafts.delete(sessionId);
+        return work(draft);
+      });
+    } catch (error) {
+      this.closingDrafts.delete(sessionId);
+      if (this.endpointEpoch === epoch && !this.state.queuedDrafts[sessionId])
+        this.setQueuedDraft(sessionId, draft);
+      throw error;
+    }
+  }
+  private setQueuedDraft(sessionId: string, draft: QueuedDraft | null) {
+    const queuedDrafts = { ...this.state.queuedDrafts };
+    if (draft) queuedDrafts[sessionId] = draft;
+    else if (queuedDrafts[sessionId]) delete queuedDrafts[sessionId];
+    else return;
+    this.update({ queuedDrafts });
+    void this.checkpointWarning("draft", this.persistDrafts(), "Could not save your draft.").catch(
+      () => {},
+    );
+  }
+  /** Send a refused edit as another message. Its save also removes the refused edit. */
+  sendQueuedEditAsNew = (submissionId: string) =>
+    this.queueForEndpoint(async () => {
+      const old = this.state.queuedEdits.find((x) => x.submission_id === submissionId);
+      if (!old?.error) return;
+      this.version(`edit:${submissionId}`);
+      this.update({
+        queuedEdits: this.state.queuedEdits.filter((x) => x.submission_id !== submissionId),
+      });
+      try {
+        await this.sendWork(old.session_id, old.text, undefined, true);
+      } catch (error) {
+        this.update({ queuedEdits: restorePosition(this.state.queuedEdits, old) });
+        try {
+          await this.persist();
+        } catch {}
+        throw error;
+      }
+    });
   discardOutbox = (submissionId: string) =>
     this.queueForEndpoint(() => this.discardOutboxWork(submissionId));
   retryOutbox = (submissionId: string) =>
@@ -3275,19 +3403,34 @@ export class AppManager {
       this.state.chats[sessionId]?.localRecovery
     )
       throw new Error("This session is unavailable.");
+    if (!text.trim()) throw new Error("Enter a message, or cancel the edit.");
+    const images = this.state.chats[sessionId]?.localMessages?.find(
+      (x) => x.admission_id === admissionId,
+    )?.attachments;
     const edit: QueuedEdit = {
       session_id: sessionId,
       admission_id: admissionId,
       submission_id: id(),
       text,
       enqueue_order: this.nextOrdinal++,
+      ...(images?.length ? { attachments: images } : {}),
     };
-    this.update({ queuedEdits: [...this.state.queuedEdits, edit] });
+    // A newer edit of the same message takes the place of one that the gateway refused.
+    const superseded = this.state.queuedEdits.filter(
+      (x) => x.error && x.session_id === sessionId && x.admission_id === admissionId,
+    );
+    for (const old of superseded) this.version(`edit:${old.submission_id}`);
+    this.update({
+      queuedEdits: [...this.state.queuedEdits.filter((x) => !superseded.includes(x)), edit],
+    });
     try {
       await this.persist();
     } catch (error) {
       this.update({
-        queuedEdits: this.state.queuedEdits.filter((x) => x.submission_id !== edit.submission_id),
+        queuedEdits: superseded.reduce(
+          (list, old) => restorePosition(list, old),
+          this.state.queuedEdits.filter((x) => x.submission_id !== edit.submission_id),
+        ),
       });
       try {
         await this.persist();
@@ -3442,7 +3585,7 @@ export class AppManager {
       this.state.chats[old.session_id]?.localRecovery
     )
       throw new Error("This session is unavailable.");
-    const { error: _error, ...pending } = old;
+    const { error: _error, reason: _reason, ...pending } = old;
     this.update({
       queuedEdits: this.state.queuedEdits.map((x) =>
         x.submission_id === submissionId ? pending : x,
