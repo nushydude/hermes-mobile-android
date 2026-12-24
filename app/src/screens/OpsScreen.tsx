@@ -21,6 +21,7 @@ import {
   formatRoomMemberDisplay,
   formatSessionLabel,
 } from "../components/opsHelpers";
+import { CommandRiskFor } from "../components/CommandRisk";
 import { Sheet } from "../components/Sheet";
 import { Button, Card } from "../components/UI";
 import { appManager, useAppStore } from "../state";
@@ -1370,6 +1371,7 @@ function RoomsTab({
                           : "(missing)"}
                       </Text>
                       {preview && <Text style={styles.previewText}>{preview}</Text>}
+                      {approvable && <CommandRiskFor command={preview} />}
                       {item.description && item.description !== preview && (
                         <Text style={styles.description}>{item.description}</Text>
                       )}

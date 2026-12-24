@@ -1,4 +1,4 @@
-import { expect, test as base } from "@playwright/test";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
 
 const test = base.extend<{ offlineOnly: void }>({
   offlineOnly: [
@@ -919,4 +919,25 @@ test("renders Since you left briefing at 320px with partial coverage and explici
   await sheet.getByRole("button", { name: "Mark reviewed" }).click();
   await expect(sheet.getByText(/^Since .+ · 2 of 3 sessions checked$/)).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Clear history" })).toBeEnabled();
+});
+
+test("every approval has a risk line in Chat and in the Inbox", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.goto("/?scenario=approvals");
+  const lines = [
+    "Runs a script from the internet · Deletes files that Git does not track (git clean)",
+    "Not rated. Read the whole command before you allow it.",
+    "Not rated. Hermes did not send a command to check.",
+  ];
+  const expectLines = async (root: Page | Locator) => {
+    for (const line of lines) await expect(root.getByText(line, { exact: true })).toBeVisible();
+    await expect(root.getByText("HIGH RISK", { exact: true })).toHaveCount(1);
+  };
+
+  await page.getByRole("button", { name: /Open attention inbox/ }).click();
+  await expectLines(page.getByRole("dialog"));
+  await page.getByRole("button", { name: "Open chat for Design review" }).first().click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expectLines(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });

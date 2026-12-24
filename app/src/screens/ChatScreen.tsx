@@ -89,7 +89,7 @@ import { TaskTray } from "../components/TaskTray";
 import { TaskRequestFences } from "../components/taskRequestFence";
 import { taskStore } from "../state/taskStore";
 import { fleetStore } from "../state/fleetStore";
-import { classifyCommandRisk } from "../components/approvalRisk";
+import { CommandRisk, useCommandRisk } from "../components/CommandRisk";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { chatStatus, formatUsage, localMessageStatusLabel } from "../components/status";
@@ -809,7 +809,7 @@ function Prompt({
     promptId = String(p.prompt_id ?? p.id ?? ""),
     clarify = !!p.question || String(p.kind ?? p.type).includes("clarify");
   const choices = Array.isArray(p.choices) ? p.choices : [];
-  const risk = !clarify && p.command ? classifyCommandRisk(String(p.command)) : null;
+  const risk = useCommandRisk(p.command);
   useEffect(() => {
     if (!clarify && promptId) {
       fleetStore.markApprovalReceived(id, promptId, endpointEpoch);
@@ -818,50 +818,15 @@ function Prompt({
   return (
     <Card
       style={{
-        borderColor: risk?.level === "high" ? colors.danger : colors.warning,
+        borderColor: !clarify && risk.level === "high" ? colors.danger : colors.warning,
         borderWidth: 1,
         backgroundColor: colors.warningSurface,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-        <Text style={{ color: colors.warning, fontWeight: "700" }}>
-          {clarify ? "Question from Hermes" : "Approval needed"}
-        </Text>
-        {risk && risk.level !== "low" && (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 8,
-              paddingVertical: 2,
-              borderRadius: 999,
-              borderWidth: 1,
-              backgroundColor: risk.level === "high" ? "#4D262B" : colors.warningSurface,
-              borderColor: risk.level === "high" ? colors.danger : colors.warning,
-            }}
-          >
-            <Ionicons
-              name="warning-outline"
-              size={12}
-              color={risk.level === "high" ? colors.danger : colors.warning}
-            />
-            <Text
-              style={{
-                fontSize: 11,
-                fontWeight: "700",
-                letterSpacing: 0.4,
-                color: risk.level === "high" ? colors.danger : colors.warning,
-              }}
-            >
-              {risk.level === "high" ? "HIGH RISK" : "MEDIUM RISK"}
-            </Text>
-          </View>
-        )}
-      </View>
-      {risk && risk.level !== "low" && risk.reasons.length > 0 && (
-        <Text style={[ui.muted, { fontSize: 12 }]}>{risk.reasons.join(" · ")}</Text>
-      )}
+      <Text style={{ color: colors.warning, fontWeight: "700" }}>
+        {clarify ? "Question from Hermes" : "Approval needed"}
+      </Text>
+      {!clarify && <CommandRisk risk={risk} />}
       <Text selectable style={ui.text}>
         {text(p.question ?? p.description ?? p.command) || "Action requires your response."}
       </Text>

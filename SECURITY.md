@@ -22,7 +22,8 @@ Only the current development line receives fixes.
   app-level database encryption. Secure the device and its backups accordingly.
 - Local notification previews can contain chat titles, response text and
   clarification questions. Android controls lock-screen and watch visibility.
-  Approval alerts can deny a request but not approve it.
+  Approval alerts can deny a request but not approve it. The risk line on an approval is a hint from
+  known patterns: read the command, and treat "Not rated" as unknown, not as safe.
 - Voice recordings/transcripts and speech generation use your configured Hermes
   gateway and its speech providers. Their privacy and retention settings apply.
 - The optional PC notification hook sends generic alerts and session links through

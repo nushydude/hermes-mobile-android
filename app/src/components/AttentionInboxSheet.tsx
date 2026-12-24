@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
-import { classifyCommandRisk } from "./approvalRisk";
+import { CommandRisk, useCommandRisk } from "./CommandRisk";
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
 
@@ -62,7 +62,6 @@ interface NormalizedChoice {
 }
 
 const DANGER_SURFACE = "#331E21";
-const DANGER_BADGE_BG = "#4D262B";
 const MONO_FONT = Platform.select({
   ios: "Menlo",
   android: "monospace",
@@ -149,7 +148,7 @@ function AttentionItemCard({
   );
   const effectiveApprovalChoices =
     parsedChoices.length > 0 ? parsedChoices : [...DEFAULT_APPROVAL_CHOICES];
-  const risk = item.command ? classifyCommandRisk(item.command) : null;
+  const risk = useCommandRisk(item.command);
 
   const isStale = item.stale === true;
   const isAuthoritative =
@@ -233,7 +232,7 @@ function AttentionItemCard({
   return (
     <Card
       style={
-        risk?.level === "high"
+        isApproval && risk.level === "high"
           ? styles.itemCardHighRisk
           : isApproval
             ? styles.itemCardApproval
@@ -311,42 +310,17 @@ function AttentionItemCard({
 
           {item.command ? (
             <View style={styles.commandBox}>
-              {risk && risk.level !== "low" ? (
-                <View style={styles.riskRow}>
-                  <View
-                    style={[
-                      styles.riskBadge,
-                      risk.level === "high" ? styles.riskBadgeHigh : styles.riskBadgeMedium,
-                    ]}
-                  >
-                    <Ionicons
-                      name="warning-outline"
-                      size={12}
-                      color={risk.level === "high" ? colors.danger : colors.warning}
-                    />
-                    <Text
-                      style={[
-                        styles.riskBadgeText,
-                        risk.level === "high"
-                          ? styles.riskBadgeTextHigh
-                          : styles.riskBadgeTextMedium,
-                      ]}
-                    >
-                      {risk.level === "high" ? "HIGH RISK" : "MEDIUM RISK"}
-                    </Text>
-                  </View>
-                  {risk.reasons.length > 0 ? (
-                    <Text style={styles.riskReasons}>{risk.reasons.join(" · ")}</Text>
-                  ) : null}
-                </View>
-              ) : null}
+              <CommandRisk risk={risk} />
               <Text selectable style={styles.commandText}>
                 {item.command}
               </Text>
             </View>
-          ) : !item.description ? (
-            <Text style={ui.text}>Command approval requested.</Text>
-          ) : null}
+          ) : (
+            <>
+              {!item.description ? <Text style={ui.text}>Command approval requested.</Text> : null}
+              <CommandRisk risk={risk} />
+            </>
+          )}
 
           <View style={styles.choicesWrap}>
             {effectiveApprovalChoices.map((choice) => (
@@ -784,46 +758,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 11,
     gap: 8,
-  },
-  riskRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: 6,
-  },
-  riskBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  riskBadgeHigh: {
-    backgroundColor: DANGER_BADGE_BG,
-    borderColor: colors.danger,
-  },
-  riskBadgeMedium: {
-    backgroundColor: colors.warningSurface,
-    borderColor: colors.warning,
-  },
-  riskBadgeText: {
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.4,
-  },
-  riskBadgeTextHigh: {
-    color: colors.danger,
-  },
-  riskBadgeTextMedium: {
-    color: colors.warning,
-  },
-  riskReasons: {
-    flex: 1,
-    minWidth: 120,
-    color: colors.muted,
-    fontSize: 12,
   },
   commandText: {
     color: colors.text,
