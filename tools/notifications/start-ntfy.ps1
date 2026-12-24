@@ -1,9 +1,43 @@
+# Start the private notification server and report success only when it is listening.
+param(
+    # The defaults are the private runtime of this checkout. Tests pass their own.
+    [string]$Executable,
+    [string]$Runtime,
+    [int]$Port = 9130,
+    [int]$ReadySeconds = 15
+)
 $ErrorActionPreference = 'Stop'
 $notifyRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$notifyExe = Join-Path $notifyRoot '.toolchain/ntfy/ntfy_2.38.0_windows_amd64/ntfy.exe'
-$notifyRuntime = Join-Path $notifyRoot '.artifacts/notifications'
-if (-not (Test-Path -LiteralPath (Join-Path $notifyRuntime 'server.yml'))) { throw 'Prepare the private notification runtime first.' }
-if (Get-NetTCPConnection -State Listen -LocalPort 9130 -ErrorAction SilentlyContinue) { throw 'Port 9130 is already occupied; no process was changed.' }
-$notifyProcess = Start-Process -FilePath $notifyExe -ArgumentList @('serve','--config',('"'+(Join-Path $notifyRuntime 'server.yml')+'"')) -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $notifyRuntime 'server-stdout.log') -RedirectStandardError (Join-Path $notifyRuntime 'server-stderr.log')
-$notifyProcess.Id | Set-Content -LiteralPath (Join-Path $notifyRuntime 'server.pid')
-Write-Output 'Started the private loopback notification server.'
+if (-not $Executable) { $Executable = Join-Path $notifyRoot '.toolchain/ntfy/ntfy_2.38.0_windows_amd64/ntfy.exe' }
+if (-not $Runtime) { $Runtime = Join-Path $notifyRoot '.artifacts/notifications' }
+$notifyConfig = Join-Path $Runtime 'server.yml'
+$notifyPid = Join-Path $Runtime 'server.pid'
+$notifyErrors = Join-Path $Runtime 'server-stderr.log'
+if (-not (Test-Path -LiteralPath $notifyConfig)) { throw 'Prepare the private notification runtime first.' }
+
+function Get-NotifyOwner { @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue).OwningProcess }
+
+if (Get-NotifyOwner) { throw "Port $Port is already occupied; no process was changed." }
+# Nothing listens, so a PID left by an earlier server is out of date.
+if (Test-Path -LiteralPath $notifyPid) { Remove-Item -LiteralPath $notifyPid }
+
+$notifyProcess = Start-Process -FilePath $Executable -ArgumentList @('serve', '--config', ('"' + $notifyConfig + '"')) -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $Runtime 'server-stdout.log') -RedirectStandardError $notifyErrors
+$notifyReady = $false
+try {
+    $notifyDeadline = (Get-Date).AddSeconds($ReadySeconds)
+    while (-not $notifyReady) {
+        if ($notifyProcess.HasExited) { throw "The notification server stopped while starting. See $notifyErrors" }
+        $notifyOwner = Get-NotifyOwner
+        if ($notifyOwner -contains $notifyProcess.Id) {
+            $notifyProcess.Id | Set-Content -LiteralPath $notifyPid
+            $notifyReady = $true
+        }
+        elseif ($notifyOwner) { throw "Another program took port $Port while the notification server was starting. That program was not changed." }
+        elseif ((Get-Date) -ge $notifyDeadline) { throw "The notification server did not listen on port $Port within $ReadySeconds seconds. See $notifyErrors" }
+        else { Start-Sleep -Milliseconds 250 }
+    }
+}
+finally {
+    if (-not $notifyReady -and -not $notifyProcess.HasExited) { $notifyProcess.Kill() }
+}
+Write-Output 'The private loopback notification server is listening.'

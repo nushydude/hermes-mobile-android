@@ -25,9 +25,13 @@ the session ID. Keep the publisher configuration and read-only subscription URL 
 default generated server config grants anonymous read access on the generated topic.
 
 Hooks enqueue without network or config I/O. The bounded queue drops new events when full.
-The daemon worker reads current configuration for each delivery and makes one attempt with a
-three-second timeout. It disables proxies and redirects and silently drops failures. Shutdown
-does not wait for delivery. Bounded state evictions and process boundaries can prevent
+The daemon worker reads current configuration for each delivery, with a three-second timeout. It
+tries a high-priority alert again after 2, 10 and 30 seconds if the server cannot be reached or
+answers 429 or 5xx. The sequence ID stays the same, so a repeat replaces an alert that did arrive, although
+the phone can sound again. A failure event without an ID gets a random sequence ID for this. A
+request that was answered meanwhile is not sent. Other alerts, clears and other refusals get one
+attempt. The worker disables proxies and redirects and silently drops failures. Shutdown does not
+wait for delivery. Bounded state evictions and process boundaries can prevent
 deduplication or resolution clears. Requests dropped before enqueue never create a clear.
 
 For a request, a deterministic, opaque sequence ID is sent as `X-Sequence-ID`; on resolution the worker sends `PUT /<topic>/<sequence_id>/clear`. The current [ntfy publishing documentation](https://docs.ntfy.sh/publish/#clearing-notifications) specifies this emits `message_clear` to mark read and dismiss Android notifications. Merely reusing a message ID updates a notification; it does not by itself establish cancellation. The provisioned server version, Android client, offline/reconnect behavior, click handling, and authentication on clear remain unverified. No cancellation is claimed until exercised. A compatible clear endpoint is required; older installations may leave a delivered alert visible. The separate in-app Tier 1 notification handling is independent.

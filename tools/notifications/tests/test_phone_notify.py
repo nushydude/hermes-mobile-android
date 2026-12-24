@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
 path = pathlib.Path(__file__).parents[1] / "plugin" / "phone-notify" / "__init__.py"
@@ -272,9 +273,11 @@ class Tests(unittest.TestCase):
         n.session_end(session_id="sess-shared", turn_id="turn-secret-42", completed=True)
         n.human_request(session_id="sess-shared", request_id="req-secret-99", kind="approval", prompt="secret")
         n.cron_failed()
+        n.cron_failed()
+        n.subagent_failed()
         items = [n.queue.get_nowait() for _ in range(n.queue.qsize())]
         reqs = self._capture_send({"publish_url": "http://127.0.0.1:9130", "topic": "a"}, items)
-        self.assertEqual(len(reqs), 3)
+        self.assertEqual(len(reqs), 5)
         end_seq = reqs[0].get_header("X-sequence-id")
         req_seq = reqs[1].get_header("X-sequence-id")
         self.assertNotEqual(end_seq, req_seq)
@@ -284,7 +287,83 @@ class Tests(unittest.TestCase):
             self.assertNotIn("turn-secret-42", raw_headers)
             self.assertNotIn("req-secret-99", raw_headers)
             self.assertNotIn("secret", raw_headers)
-        self.assertIsNone(reqs[2].get_header("X-sequence-id"))
+        # Failures without an ID stay separate alerts, and each keeps one ID for its retries.
+        random_ids = [req.get_header("X-sequence-id") for req in reqs[2:]]
+        self.assertEqual(len(set(random_ids)), 3)
+        for value, prefix in zip(random_ids, ("cron", "cron", "subagent")):
+            self.assertRegex(value, f"^{prefix}-[0-9a-f]{{32}}$")
         self.assertEqual(reqs[2].get_header("Tags"), "warning")
+
+
+class RetryTests(unittest.TestCase):
+    """The worker thread against a local server that answers with the given statuses, then 200."""
+
+    def start(self, statuses, delays=(0, 0, 0)):
+        received = []
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                status = statuses.pop(0) if statuses else 200
+                received.append((self.command, self.headers.get("X-Sequence-ID"), status))
+                if status is None:
+                    self.close_connection = True  # no answer at all
+                    return
+                self.send_response(status)
+                self.end_headers()
+            do_POST = do_PUT = answer
+            def log_message(self, *args): pass
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        serving = threading.Thread(target=server.serve_forever)
+        serving.start()
+        self.addCleanup(serving.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        config = pathlib.Path(folder.name) / "config.json"
+        config.write_text(json.dumps({"publish_url": f"http://127.0.0.1:{server.server_port}", "topic": "a"}))
+        patcher = patch.object(plugin, "_RETRY_DELAYS", delays)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        n = plugin.Notifier(config)
+        self.addCleanup(n.thread.join, 5)
+        self.addCleanup(n.close)
+        return n, received
+
+    def settle(self, n, received, count):
+        deadline = time.monotonic() + 5
+        while (len(received) < count or n.retries or n.queue.unfinished_tasks) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.5)  # long enough for one more, unwanted, try
+
+    def test_urgent_alert_arrives_once_after_two_refusals(self):
+        n, received = self.start([None, 503])
+        n.human_request(session_id="s", request_id="r", kind="approval")
+        self.settle(n, received, 3)
+        seq = plugin.Notifier._request_sequence("s", "r")
+        self.assertEqual(received, [("POST", seq, None), ("POST", seq, 503), ("POST", seq, 200)])
+
+    def test_urgent_alert_is_given_up_after_a_few_tries(self):
+        n, received = self.start([503] * 20)
+        n.human_request(session_id="s", request_id="r", kind="approval")
+        self.settle(n, received, 4)
+        self.assertEqual(len(received), 1 + len(plugin._RETRY_DELAYS))
+
+    def test_refused_credentials_and_ordinary_alerts_are_not_retried(self):
+        n, received = self.start([403, 503])
+        n.human_request(session_id="s", request_id="r", kind="approval")
+        n.session_end(session_id="s", turn_id="t", interrupted=True)
+        self.settle(n, received, 2)
+        self.assertEqual([status for _, _, status in received], [403, 503])
+
+    def test_answered_request_does_not_alert_later(self):
+        n, received = self.start([503], delays=(1,))
+        n.human_request(session_id="s", request_id="r", kind="approval")
+        deadline = time.monotonic() + 5
+        while not n.retries and time.monotonic() < deadline: time.sleep(0.01)
+        n.human_resolved(session_id="s", request_id="r")
+        self.settle(n, received, 2)
+        self.assertEqual([(method, status) for method, _, status in received], [("POST", 503), ("PUT", 200)])
+
 
 if __name__ == "__main__": unittest.main()

@@ -4,14 +4,19 @@ import json
 import os
 import queue
 import re
+import secrets
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 _DEFAULT_CONFIG = Path(os.environ.get("HERMES_HOME") or (Path(os.environ["LOCALAPPDATA"]) / "hermes" if os.environ.get("LOCALAPPDATA") else Path.home() / ".hermes")) / "plugins" / "phone-notify" / "config.json"
 _LIMIT = 256
+# Seconds before each further try of a high-priority alert that the server did not take.
+_RETRY_DELAYS = (2, 10, 30)
 _TOPIC = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -61,6 +66,8 @@ class Notifier:
         self.lock = threading.Lock()
         self.seen = OrderedDict()
         self.pending = OrderedDict()
+        self.answered = OrderedDict()
+        self.retries = []  # (due, later delays, item); used by the worker thread only
         self.stopped = threading.Event()
         self.thread = None
         if start:
@@ -118,8 +125,10 @@ class Notifier:
             return
         with self.lock:
             seq = self.pending.get((sid, rid))
-            if seq and self._enqueue(("clear", sid, seq, "")):
-                self.pending.pop((sid, rid), None)
+            if seq:
+                self._remember(self.answered, seq)
+                if self._enqueue(("clear", sid, seq, "")):
+                    self.pending.pop((sid, rid), None)
 
     def post_llm(self, **kw):
         sid, tid = kw.get("session_id"), kw.get("turn_id")
@@ -166,7 +175,7 @@ class Notifier:
         sid = raw_sid if self._identity(raw_sid) else None
         raw_jid = kw.get("run_id") or kw.get("job_id") or kw.get("id")
         jid = raw_jid if self._identity(raw_jid) else None
-        seq = None
+        seq = "cron-" + secrets.token_hex(16)  # without an ID, only the retries share it
         tags = "warning"
         if jid is not None:
             cron_hash = self._correlation_digest(sid or "", "cron", jid)
@@ -184,14 +193,14 @@ class Notifier:
                 if self._enqueue(("publish", sid, seq, meta, "Hermes scheduled job failed")):
                     self._remember(self.seen, key)
             else:
-                self._enqueue(("publish", None, None, meta, "Hermes scheduled job failed"))
+                self._enqueue(("publish", None, seq, meta, "Hermes scheduled job failed"))
 
     def subagent_failed(self, **kw):
         raw_sid = kw.get("session_id")
         sid = raw_sid if self._identity(raw_sid) else None
         raw_tid = kw.get("task_id") or kw.get("subagent_id") or kw.get("id")
         tid = raw_tid if self._identity(raw_tid) else None
-        seq = None
+        seq = "subagent-" + secrets.token_hex(16)  # without an ID, only the retries share it
         tags = "warning"
         if tid is not None:
             sub_hash = self._correlation_digest(sid or "", "subagent", tid)
@@ -209,56 +218,90 @@ class Notifier:
                 if self._enqueue(("publish", sid, seq, meta, "Hermes background task failed")):
                     self._remember(self.seen, key)
             else:
-                self._enqueue(("publish", None, None, meta, "Hermes background task failed"))
+                self._enqueue(("publish", None, seq, meta, "Hermes background task failed"))
+
+    def _request(self, item):
+        """The HTTP request for an item, or None without a valid configuration."""
+        config = _valid_config(json.loads(self.path.read_text(encoding="utf-8-sig")))
+        if not config:
+            return None
+        url, token, include_title = config
+        if len(item) == 4:
+            action, sid, seq, body = item
+            meta = None
+        else:
+            action, sid, seq, meta, body = item
+        title = "Hermes"
+        if include_title and isinstance(meta, dict):
+            safe_title = _sanitize_title(meta.get("title"))
+            if safe_title:
+                title = f"Hermes - {safe_title}"
+        click = "hermesmobile://session/" + quote(sid, safe="") if sid else "hermesmobile://ops"
+        headers = {"Title": title, "Click": click}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        if action == "clear":
+            return Request(url + "/" + seq + "/clear", method="PUT", headers=headers)
+        if seq:
+            headers["X-Sequence-ID"] = seq
+        if isinstance(meta, dict):
+            if meta.get("priority"):
+                headers["Priority"] = meta["priority"]
+            if meta.get("tags"):
+                headers["Tags"] = meta["tags"]
+        return Request(url, data=body.encode("utf-8"), method="POST", headers=headers)
+
+    @staticmethod
+    def _open(request):
+        # Refuse redirects so an authentication header cannot leave the intended host.
+        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=3) as response:
+            response.read(1024)
 
     def _send(self, item):
+        """Try once. True means that the server did not take the item but may do so later."""
+        # Configuration, network failures and hook payloads must never enter logs.
         try:
-            config = _valid_config(json.loads(self.path.read_text(encoding="utf-8-sig")))
-            if not config:
-                return
-            url, token, include_title = config
-            if len(item) == 4:
-                action, sid, seq, body = item
-                meta = None
-            else:
-                action, sid, seq, meta, body = item
-            title = "Hermes"
-            if include_title and isinstance(meta, dict):
-                safe_title = _sanitize_title(meta.get("title"))
-                if safe_title:
-                    title = f"Hermes - {safe_title}"
-            click = "hermesmobile://session/" + quote(sid, safe="") if sid else "hermesmobile://ops"
-            headers = {"Title": title, "Click": click}
-            if token:
-                headers["Authorization"] = "Bearer " + token
-            if action == "clear":
-                request = Request(url + "/" + seq + "/clear", method="PUT", headers=headers)
-            else:
-                if seq:
-                    headers["X-Sequence-ID"] = seq
-                if isinstance(meta, dict):
-                    if meta.get("priority"):
-                        headers["Priority"] = meta["priority"]
-                    if meta.get("tags"):
-                        headers["Tags"] = meta["tags"]
-                request = Request(url, data=body.encode("utf-8"), method="POST", headers=headers)
-            # Refuse redirects so an authentication header cannot leave the intended host.
-            with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=3) as response:
-                response.read(1024)
+            request = self._request(item)
         except Exception:
-            # Configuration, network failures and hook payloads must never enter logs.
-            pass
+            return False
+        if request is None:
+            return False
+        try:
+            self._open(request)
+            return False
+        except HTTPError as error:
+            error.close()
+            return error.code == 429 or error.code >= 500
+        except Exception:
+            return True
+
+    def _attempt(self, item, delays):
+        if item[0] == "publish":
+            with self.lock:
+                if item[2] in self.answered:
+                    return  # answered while it waited, so it must not alert now
+        try:
+            again = self.sender(item)
+        except Exception:
+            return
+        urgent = item[0] == "publish" and len(item) == 5 and item[3].get("priority") == "high"
+        # The sequence ID stays the same, so an alert that did arrive is replaced, not repeated.
+        if again is True and urgent and delays and len(self.retries) < _LIMIT:
+            self.retries.append((time.monotonic() + delays[0], delays[1:], item))
 
     def _run(self):
         while not self.stopped.is_set():
+            # One retry per round, so that a slow server cannot hold up new events.
+            due = next((entry for entry in self.retries if entry[0] <= time.monotonic()), None)
+            if due:
+                self.retries.remove(due)
+                self._attempt(due[2], due[1])
             try:
                 item = self.queue.get(timeout=0.2)
             except queue.Empty:
                 continue
             try:
-                self.sender(item)  # one attempt; no unbounded retry or backoff
-            except Exception:
-                pass
+                self._attempt(item, _RETRY_DELAYS)
             finally:
                 self.queue.task_done()
 
