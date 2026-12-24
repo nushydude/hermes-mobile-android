@@ -4,10 +4,9 @@ import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
@@ -16,31 +15,35 @@ import kotlinx.coroutines.runBlocking
 import java.util.concurrent.TimeUnit
 
 internal object AutomaticReadingSync {
-  /** Keeps the periodic and manual workers from uploading the same batch concurrently. */
+  /** Keeps a replaced worker that is still finishing and its successor from uploading the same batch. */
   val transportLock = Any()
   private const val periodic = "automatic-readings-periodic-v2"
-  private const val immediate = "automatic-readings-immediate-v2"
   const val GENERATION = "generation"
   private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-  fun schedule(context: Context) {
+  /**
+   * Uploads every 15 minutes. After failures the wait for the next attempt grows to hours, so [now]
+   * starts again at once, unless an upload is running.
+   */
+  fun schedule(context: Context, now: Boolean = false) {
     val generation = AutomaticReadingStore(context).generation() ?: return
     val work = PeriodicWorkRequestBuilder<AutomaticReadingWorker>(15, TimeUnit.MINUTES)
       .setConstraints(network)
       .setInputData(workDataOf(GENERATION to generation))
       .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-    WorkManager.getInstance(context).enqueueUniquePeriodicWork("$periodic-$generation", ExistingPeriodicWorkPolicy.KEEP, work)
+    val manager = WorkManager.getInstance(context)
+    val name = "$periodic-$generation"
+    val restart = now && manager.getWorkInfosForUniqueWork(name).get(5, TimeUnit.SECONDS)
+      .none { it.state == WorkInfo.State.RUNNING }
+    manager.enqueueUniquePeriodicWork(
+      name, if (restart) ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE else ExistingPeriodicWorkPolicy.KEEP, work,
+    )
   }
   fun retry(context: Context) {
-    val generation = AutomaticReadingStore(context).retry() ?: return
-    val work = OneTimeWorkRequestBuilder<AutomaticReadingWorker>().setConstraints(network)
-      .setInputData(workDataOf(GENERATION to generation))
-      .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-    WorkManager.getInstance(context).enqueueUniqueWork("$immediate-$generation", ExistingWorkPolicy.KEEP, work)
+    AutomaticReadingStore(context).retry() ?: return
+    schedule(context, now = true)
   }
   fun cancel(context: Context, generation: Long) {
-    val manager = WorkManager.getInstance(context)
-    manager.cancelUniqueWork("$periodic-$generation")
-    manager.cancelUniqueWork("$immediate-$generation")
+    WorkManager.getInstance(context).cancelUniqueWork("$periodic-$generation")
   }
 }
 

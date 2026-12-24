@@ -6,6 +6,7 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
@@ -44,7 +45,7 @@ private class AndroidEnrollmentStores(private val context: Context) : Enrollment
 }
 
 internal object PlaceVisitSync {
-  private const val workName = "place-visits-sync-v1"
+  internal const val workName = "place-visits-sync-v1"
   private const val prefix = "/api/place-visits/v1"
   private val tokenPattern = Regex("pv1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
   internal fun validToken(token: String) = tokenPattern.matches(token)
@@ -153,24 +154,28 @@ internal object PlaceVisitSync {
   }
 
   private val schedulerLock = Any()
-  private val scheduler = java.util.concurrent.Executors.newSingleThreadExecutor()
+  internal val scheduler = java.util.concurrent.Executors.newSingleThreadExecutor()
   private var schedulerActive = false
   private var schedulerDirty = false
+  private var schedulerNow = false
 
   // Coalesce callers on one background thread. Never hold the store lock while waiting on WorkManager.
-  fun schedule(context: Context) {
+  // After failures the wait for the next attempt grows to hours; [now] starts again at once.
+  fun schedule(context: Context, now: Boolean = false) {
     val app = context.applicationContext
     synchronized(schedulerLock) {
       schedulerDirty = true
+      if (now) schedulerNow = true
       if (schedulerActive) return
       schedulerActive = true
       scheduler.execute {
         while (true) {
-          synchronized(schedulerLock) {
+          val restart = synchronized(schedulerLock) {
             if (!schedulerDirty) { schedulerActive = false; return@execute }
             schedulerDirty = false
+            schedulerNow.also { schedulerNow = false }
           }
-          try { enqueueIfNeeded(app) } catch (_: Exception) {
+          try { enqueueIfNeeded(app, restart) } catch (_: Exception) {
             // The outbox remains durable; another change or app-open recovery can retry.
           }
         }
@@ -178,7 +183,7 @@ internal object PlaceVisitSync {
     }
   }
 
-  private fun enqueueIfNeeded(context: Context) {
+  internal fun enqueueIfNeeded(context: Context, now: Boolean) {
     val pending = synchronized(PlaceVisitLock.lock) {
       val store = PlaceVisitStore(context)
       store.status()["recovery"] !in setOf("pair_again", "sync_rejected") &&
@@ -187,15 +192,21 @@ internal object PlaceVisitSync {
     if (!pending) return
     val manager = WorkManager.getInstance(context)
     val states = manager.getWorkInfosForUniqueWork(workName).get(5, TimeUnit.SECONDS).map { it.state }
-    if (!needsSuccessor(states)) return
+    val policy = when {
+      needsSuccessor(states) -> ExistingWorkPolicy.APPEND_OR_REPLACE
+      // An upload that starts after the states were read is replaced while it finishes. Its batch may
+      // then be sent twice, which the wire contract allows.
+      now && WorkInfo.State.RUNNING !in states -> ExistingWorkPolicy.REPLACE
+      else -> return
+    }
     val request = OneTimeWorkRequestBuilder<PlaceVisitSyncWorker>()
       .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
       .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-    manager.enqueueUniqueWork(workName, ExistingWorkPolicy.APPEND_OR_REPLACE, request).result.get(5, TimeUnit.SECONDS)
+    manager.enqueueUniqueWork(workName, policy, request).result.get(5, TimeUnit.SECONDS)
   }
 
-  internal fun needsSuccessor(states: List<androidx.work.WorkInfo.State>) =
-    states.none { it == androidx.work.WorkInfo.State.ENQUEUED || it == androidx.work.WorkInfo.State.BLOCKED }
+  internal fun needsSuccessor(states: List<WorkInfo.State>) =
+    states.none { it == WorkInfo.State.ENQUEUED || it == WorkInfo.State.BLOCKED }
 
   internal enum class Outcome { ACK, RETRY, PAIR_AGAIN, REJECTED }
   internal fun outcome(status: Int, validAck: Boolean): Outcome = when {

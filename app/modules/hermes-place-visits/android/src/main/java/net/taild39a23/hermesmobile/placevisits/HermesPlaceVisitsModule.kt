@@ -29,11 +29,17 @@ class HermesPlaceVisitsModule : Module() {
         val context = appContext.reactContext ?: return@launch
         if (CredentialStore.read(context) is CredentialReadResult.Present) {
           try { withTimeout(7_000) { PlaceVisitCapture.reconcile(context) } } catch (_: Exception) { /* Retry on the next foreground. */ }
-          PlaceVisitSync.schedule(context)
+          PlaceVisitSync.schedule(context, now = true)
         }
         try { withTimeout(7_000) { AutomaticReadingCapture.reconcile(context) } } catch (_: Exception) { }
-        runCatching { AutomaticReadingSync.schedule(context) }
+        runCatching { AutomaticReadingSync.schedule(context, now = true) }
       }
+    }
+    // The app calls this when the VPN returns.
+    AsyncFunction("resumeUploads") Coroutine { ->
+      val context = context()
+      PlaceVisitSync.schedule(context, now = true)
+      withContext(Dispatchers.IO) { AutomaticReadingSync.schedule(context, now = true) }
     }
     AsyncFunction("automaticStatus") Coroutine { ->
       val context = context()
@@ -105,7 +111,7 @@ class HermesPlaceVisitsModule : Module() {
       val context = context()
       if (CredentialStore.read(context) is CredentialReadResult.Unavailable) throw IllegalStateException("credential_unavailable")
       check(AutomaticReadingStore(context).generation() != null) { "not_paired" }
-      AutomaticReadingSync.retry(context)
+      withContext(Dispatchers.IO) { AutomaticReadingSync.retry(context) }
     }
     AsyncFunction("retrySync") Coroutine { ->
       val context = context()
@@ -114,7 +120,7 @@ class HermesPlaceVisitsModule : Module() {
         is CredentialReadResult.Absent -> throw IllegalStateException("not_paired")
         is CredentialReadResult.Unavailable -> throw IllegalStateException("credential_unavailable")
       }
-      PlaceVisitStore(context).retrySync(); PlaceVisitSync.schedule(context)
+      PlaceVisitStore(context).retrySync(); PlaceVisitSync.schedule(context, now = true)
     }
     AsyncFunction("status") Coroutine { ->
       val context = context(); val store = PlaceVisitStore(context)
@@ -135,7 +141,7 @@ class HermesPlaceVisitsModule : Module() {
       if (saved["recording"] == true && reason == null) {
         try { withContext(Dispatchers.IO) { PlaceVisitCapture.register(context,generation) { generation = it } }?.let { store.resumed(it) } } catch (_: Exception) { store.interrupted(generation)?.let { PlaceVisitCapture.removeIfGeneration(context,it) }; reason = "geofence_unavailable" }
       }
-      if ((saved["pendingCount"] as Int) > 0 && readResult is CredentialReadResult.Present) PlaceVisitSync.schedule(context)
+      if ((saved["pendingCount"] as Int) > 0 && readResult is CredentialReadResult.Present) PlaceVisitSync.schedule(context, now = true)
       synchronized(PlaceVisitLock.lock) {
         val latest = store.status(); val currentRead = CredentialStore.read(context)
         val current = (currentRead as? CredentialReadResult.Present)?.credential

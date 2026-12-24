@@ -52,6 +52,7 @@ vi.mock("../../app/src/notifications", () => ({
   reconcileSnapshot: async () => {},
 }));
 vi.mock("../../app/src/state/vpnStatus", () => ({ vpnStatus: null }));
+vi.mock("../../app/src/components/placeVisitsNative", () => ({ placeVisitsNative: null }));
 vi.mock("@hermes-mobile/protocol", () => {
   class JsonRpcGatewayError extends Error {}
   // Mirrors the ordering of the real CanonicalClient (packages/hermes-protocol/src/client.ts):

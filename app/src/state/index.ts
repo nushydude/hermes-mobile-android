@@ -38,6 +38,7 @@ import { limitedText } from "./voiceHttp";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
 import { canDenyFromAlert } from "../notificationCore";
 import { isQuestionPrompt } from "../components/agentRequest";
+import { placeVisitsNative } from "../components/placeVisitsNative";
 import { buildVersion } from "../buildVersion";
 import { vpnStatus } from "./vpnStatus";
 
@@ -618,6 +619,8 @@ export class AppManager {
       const restored = active === true && (lastKnownVpn === false || routeChanged);
       if (active !== null) lastKnownVpn = active;
       if (this.state.vpnActive !== active) this.update({ vpnActive: active });
+      // Location uploads go to the PC too, and may be waiting hours for their next attempt.
+      if (restored) void placeVisitsNative?.resumeUploads?.().catch(() => {});
       if (restored && this.state.gatewayUsesTailscale)
         void this.client?.reconnectNow({ networkChanged: true }).catch(() => {});
     };

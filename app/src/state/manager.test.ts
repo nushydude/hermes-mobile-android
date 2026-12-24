@@ -28,7 +28,11 @@ const mocks = vi.hoisted(() => ({
   renameHook: null as null | (() => Promise<Record<string, unknown>>),
   vpnSnapshot: null as boolean | null,
   secureAlerts: [] as string[],
+  resumeUploads: vi.fn(async () => {}),
   vpnListener: null as null | ((event: { active: boolean | null; routeChanged?: boolean }) => void),
+}));
+vi.mock("../components/placeVisitsNative", () => ({
+  placeVisitsNative: { resumeUploads: mocks.resumeUploads },
 }));
 vi.mock("./vpnStatus", () => ({
   vpnStatus: {
@@ -411,10 +415,12 @@ describe("connection lifecycle", () => {
     mocks.secure.set("hermes.baseUrl", "https://gateway.example.ts.net");
     mocks.secure.set("hermes.token", "secret");
     mocks.vpnSnapshot = false;
+    mocks.resumeUploads.mockClear();
     const manager = new AppManager();
     try {
       await manager.initialize();
       expect(manager.getState()).toMatchObject({ vpnActive: false, gatewayUsesTailscale: true });
+      expect(mocks.resumeUploads).not.toHaveBeenCalled();
       const client = mocks.clients[0];
       mocks.vpnListener?.({ active: null });
       mocks.vpnListener?.({ active: true });
@@ -427,6 +433,7 @@ describe("connection lifecycle", () => {
         [{ networkChanged: true }],
         [{ networkChanged: true }],
       ]);
+      expect(mocks.resumeUploads).toHaveBeenCalledTimes(2);
       // Only Retry may repeat a request that the gateway rejected.
       client.reconnectNow.mockClear();
       client.opts.onState("auth-failed");

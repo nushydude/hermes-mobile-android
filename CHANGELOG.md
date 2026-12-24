@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Location uploads resume when you are back (BL-025):** Tapping Retry, opening the app, or the VPN returning now starts a waiting upload at once. Before, an upload that had failed all night could wait for hours, and neither Retry nor opening the app shortened that. Checking the sync status does the same. An upload that is running is left alone.
 - **A busy PC no longer keeps the phone reloading the chat list (BL-027):** The gateway announces each change of any chat, and the app then read both lists and saved every cached chat. It now reads the list at most once in two seconds and saves only the list. A single change still shows at once.
 - **Photos no longer slow down every save (BL-026):** The app rewrote the bytes of every photo in recent chats each time it saved anything: 8.4 million characters for one two-character message in the audit's test with four photos. Photos now stay in memory only. A chat opened without a connection shows a label where the photo is, and the photo returns once the chat is opened while connected.
 - **A dropped connection no longer stops location sync (BL-022):** When the PC goes to sleep during the TLS handshake, try the upload again later. Before, that counted as a certificate problem and stopped both location uploads until you tapped Retry. A bad certificate or host name still stops them.

@@ -46,6 +46,7 @@ export type PlaceVisitsNativeModule = {
   setAutomaticRecording?(enabled: boolean): Promise<void>;
   retryAutomaticCapture?(): Promise<void>;
   retryAutomaticUpload?(): Promise<void>;
+  resumeUploads?(): Promise<void>;
 };
 
 export const placeVisitsNative =

@@ -41,8 +41,9 @@ These values are synthetic. `capturedAt` is UTC Unix milliseconds. Validate UUID
   updates every two minutes with batch delivery allowed up to ten minutes. Android controls actual
   delivery.
 - The backup-excluded queue prunes readings older than 72 hours on store activity and keeps at most
-  2,160 readings. WorkManager requests periodic work every 15 minutes without a network
-  constraint so it can prune offline. A manual upload retry requires connectivity. A batch
+  2,160 readings. WorkManager runs one periodic upload every 15 minutes while the phone has a
+  connection. After failures it waits longer, from 30 seconds up to 5 hours. Retry, opening the app
+  or the VPN returning starts it at once, unless an upload is running. A batch
   holds up to 32 rows. An exact success acknowledgement clears those rows.
 - Transient transport failures, 429 and 5xx retry. A certificate or host name
   error stops upload and surfaces recovery. A 401 invalidates the matching enrollment. A 403 or 404
