@@ -299,6 +299,14 @@ gateway returns here is not yet observed.
   snapshot. During reconnect, `not_found` still removes the session without a second request.
 - A lost, timed-out or malformed reply still recycles the socket, because a subscription may exist
   that the client cannot name.
+- Two IDs that are open can turn out to be one session, for example after the gateway merged them
+  while the phone was offline. The client keeps the session that already has the resolved ID, makes
+  the other ID an alias for it, and releases the second subscription. It then subscribes the kept
+  session again, in case the gateway holds one subscription per connection. If that is refused, the
+  kept session is reported as refused, so its chat offers a retry. Whether a live gateway returns a
+  second subscription here is not yet observed. A gateway that holds several per connection would
+  keep the kept session's earlier one until the socket closes. Sequenced events are still delivered
+  once, but events without a sequence number could arrive more than once.
 
 ## Adversarial recovery verification — 16 November 2026
 

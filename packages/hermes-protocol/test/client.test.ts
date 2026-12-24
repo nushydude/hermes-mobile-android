@@ -19,6 +19,30 @@ const refuse =
     return true;
   };
 
+/** A gateway where "tip" is now part of "owner" and each connection has one subscription to it. */
+const mergedSessions = (server: FakeServer) => {
+  let latest = 0;
+  let socketWithIt: FakeSocket | undefined;
+  const answer = (socket: FakeSocket, frame: Frame): boolean => {
+    const reply = (body: Frame) => queueMicrotask(() => socket.frame({ id: frame.id, ...body }));
+    if (frame.method === "session.resume" && ["owner", "tip"].includes(frame.params.session_id)) {
+      socketWithIt = socket;
+      const result = { ...snapshot("owner"), subscription_id: `sub-${++latest}` };
+      return (reply({ result }), true);
+    }
+    if (frame.method !== "session.detach" || frame.params.session_id !== "owner") return false;
+    const current = socketWithIt === socket && frame.params.subscription_id === `sub-${latest}`;
+    if (current) socketWithIt = undefined;
+    reply(current ? { result: {} } : { error: { code: 4001, message: "unknown subscription" } });
+    return true;
+  };
+  return {
+    start: () => (server.custom = answer),
+    /** The live subscription, or null when the client would silently receive nothing. */
+    live: () => (socketWithIt === server.socket ? `sub-${latest}` : null),
+  };
+};
+
 describe("canonical client transport", () => {
   it("offers a ticket for every dial, checks authority and advertises the correct capabilities", async () => {
     const server = new FakeServer();
@@ -913,6 +937,171 @@ describe("sessions and durable events", () => {
     expect(events.filter((event) => event.session_id).map((event) => event.payload.text)).toEqual([
       "early",
     ]);
+    client.close();
+  });
+
+  it("opens an old ID whose owner is already open without disturbing the owner", async () => {
+    const server = new FakeServer();
+    const events: Frame[] = [];
+    const client = make(server, { onEvent: (event) => events.push(event) });
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    await client.openSession("owner");
+    expect((await client.openSession("tip")).session_id).toBe("owner");
+    expect(client.getSession("tip")).toBe(client.getSession("owner"));
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    server.event("message.delta", { turn_id: "t", segment: 0, offset: 0, text: "a" }, 1, "owner");
+    expect(events.filter((event) => event.session_id)).toHaveLength(1);
+    await client.submit({ session_id: "tip", text: "hello" });
+    expect(server.calls.findLast((call) => call.method === "prompt.submit")?.params).toMatchObject({
+      session_id: "owner",
+    });
+    expect(client.connectionState).toBe("ready");
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it("keeps the shared subscription when both IDs return the same one", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const { subscription_id: shared } = await client.openSession("owner");
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume" || frame.params.session_id !== "tip") return false;
+      const result = { ...snapshot("owner"), subscription_id: shared };
+      queueMicrotask(() => socket.frame({ id: frame.id, result }));
+      return true;
+    };
+    expect((await client.openSession("tip")).session_id).toBe("owner");
+    expect(server.calls.some((call) => call.method === "session.detach")).toBe(false);
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it.each([
+    ["refused", 1],
+    ["lost", 2],
+  ])("still subscribes the owner when the duplicate's release is %s", async (kind, tickets) => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    await client.openSession("owner");
+    const answer = server.custom!;
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.detach") return answer(socket, frame);
+      if (kind === "refused")
+        queueMicrotask(() => socket.frame({ id: frame.id, error: { code: 4001, message: "no" } }));
+      return true;
+    };
+    await client.openSession("tip").catch(() => {});
+    await until(() => client.connectionState === "ready" && server.tickets === tickets);
+    expect(client.getSession("tip")?.session_id).toBe("owner");
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    client.close();
+  });
+
+  it.each([
+    ["owner", "tip"],
+    ["tip", "owner"],
+  ])("opens %s and %s at the same time when both are one session", async (...ids) => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    const opened = await Promise.all(ids.map((id) => client.openSession(id)));
+    expect(opened.map((result) => result.session_id)).toEqual(["owner", "owner"]);
+    expect(client.getSession("tip")?.subscription_id).toBe(gateway.live());
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it.each([
+    ["owner", "tip", "other"],
+    ["tip", "owner", "other"],
+  ])("reconnects %s, %s and %s after the first two became one session", async (...ids) => {
+    const server = new FakeServer();
+    const events: Frame[] = [];
+    const client = make(server, { onEvent: (event) => events.push(event) });
+    await client.connect();
+    for (const id of ids) await client.openSession(id);
+    const gateway = mergedSessions(server);
+    gateway.start();
+    server.socket.close();
+    await until(() => client.connectionState === "ready" && server.tickets === 2);
+    expect(client.getSession("tip")?.session_id).toBe("owner");
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    for (const id of ["owner", "other"])
+      server.event("message.delta", { turn_id: "t", segment: 0, offset: 0, text: id }, 1, id);
+    expect(events.filter((event) => event.session_id).map((event) => event.payload.text)).toEqual([
+      "owner",
+      "other",
+    ]);
+    await sleep(40);
+    expect(server.tickets).toBe(2);
+    client.close();
+  });
+
+  it("returns the current state when a refresh finds the merge", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const { subscription_id: shared } = await client.openSession("owner");
+    await client.openSession("tip");
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume") return false;
+      const result = { ...snapshot("owner", 1, 2), subscription_id: shared };
+      queueMicrotask(() => socket.frame({ id: frame.id, result }));
+      return true;
+    };
+    expect((await client.refreshSession("tip")).last_sequence).toBe(2);
+    expect(client.getSession("tip")?.session_id).toBe("owner");
+    client.close();
+  });
+
+  it("reports the owner when it cannot subscribe again after a merge", async () => {
+    const server = new FakeServer();
+    const refused: string[] = [];
+    const client = make(server, { onSessionRefused: (id) => refused.push(id) });
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    await client.openSession("owner");
+    const answer = server.custom!;
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume" || frame.params.session_id !== "owner")
+        return answer(socket, frame);
+      queueMicrotask(() =>
+        socket.frame({ id: frame.id, error: { code: -32603, message: "busy" } }),
+      );
+      return true;
+    };
+    await expect(client.openSession("tip")).rejects.toThrow("busy");
+    expect(refused).toEqual(["owner"]);
+    expect(client.connectionState).toBe("ready");
+    server.custom = answer;
+    await client.openSession("owner");
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    client.close();
+  });
+
+  it("recovers when a rebuild shows that two open sessions became one", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    for (const id of ["owner", "tip"]) await client.openSession(id);
+    const gateway = mergedSessions(server);
+    gateway.start();
+    server.socket.event({ type: "session.replay_gap", session_id: "tip", payload: {} });
+    await until(() => client.connectionState === "ready" && server.tickets === 2);
+    expect(client.getSession("tip")?.session_id).toBe("owner");
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    await sleep(40);
+    expect(server.tickets).toBe(2);
     client.close();
   });
 

@@ -113,6 +113,15 @@ class SessionDetachedError extends Error {
     super("Session was detached");
   }
 }
+/** Two IDs that are open here turned out to be one session. */
+class SessionMergedError extends Error {
+  constructor(
+    readonly owner: SessionState,
+    readonly snapshot: Snapshot,
+  ) {
+    super("Resolved session is already open");
+  }
+}
 /** An initial acquisition was refused because the requested session is unavailable. */
 export class SessionUnavailableError extends Error {
   constructor() {
@@ -366,9 +375,13 @@ export class CanonicalClient {
       )
         throw new Error("Invalid runtime description");
       this.descriptor = description;
+      const released = new Set<SessionState>();
       await Promise.all(
-        [...this.sessions.values()].map((session) => this.recoverSession(session, generation)),
+        [...this.sessions.values()].map((session) =>
+          this.recoverSession(session, generation, released),
+        ),
       );
+      for (const owner of released) await this.recoverSession(owner, generation, released);
       if (!this.desired || generation !== this.generation || this.socket !== socket)
         throw new Error("Connection cancelled");
       this.openedAt = Date.now();
@@ -661,6 +674,33 @@ export class CanonicalClient {
     return ids;
   }
 
+  /** A stored ID resolved to a session that is already open. Keep that owner, and make this ID an
+   * alias for it. Returns whether the owner has to subscribe again: the gateway may keep one
+   * subscription per connection, so releasing the second one can also end the first. */
+  private async absorb(
+    session: SessionState,
+    { owner, snapshot }: SessionMergedError,
+    generation: number,
+  ): Promise<boolean> {
+    this.sessions.delete(session.id);
+    session.cancelled = true;
+    session.hold = null;
+    for (const [alias, target] of this.aliases)
+      if (target === session.id) this.aliases.set(alias, owner.id);
+    this.aliases.set(session.id, owner.id);
+    this.routeUnboundEvents();
+    // An owner that is still opening subscribes with its own resume.
+    if (!this.isSubscribed(owner) || owner.snapshot?.subscription_id === snapshot.subscription_id)
+      return false;
+    owner.subscriptionGeneration = undefined;
+    try {
+      await this.releaseSnapshot(session, snapshot, generation);
+    } catch (error) {
+      if (!(error instanceof JsonRpcGatewayError)) throw error;
+    }
+    return true;
+  }
+
   /** The gateway answered, and refused this session. Nothing was acquired, so the
    * socket and every other session stay usable. Keep the cursor: a later open or
    * reconnect asks again and continues from the last delivered event. */
@@ -755,6 +795,29 @@ export class CanonicalClient {
       session.cursor = Math.max(session.cursor, snapshot.last_sequence);
       return snapshot;
     } catch (error) {
+      if (error instanceof SessionMergedError) {
+        const { owner } = error;
+        const released = await this.absorb(session, error, socketGeneration).catch((failure) => {
+          // The release may have ended the owner's subscription too. Start over.
+          if (socketGeneration === this.generation && this.channel.connected) this.retireSocket();
+          throw failure;
+        });
+        try {
+          // The caller asked for the current state, and the owner's snapshot can be older.
+          return await this.refreshSession(owner.id);
+        } catch (failure) {
+          // Releasing the duplicate ended the owner's subscription, so its chat must offer Retry.
+          if (
+            released &&
+            failure instanceof JsonRpcGatewayError &&
+            this.sessions.get(owner.id) === owner &&
+            socketGeneration === this.generation &&
+            !this.isSubscribed(owner)
+          )
+            this.opts.onSessionRefused?.(owner.id);
+          throw failure;
+        }
+      }
       if (resumeRefused) {
         // A refused refresh leaves the earlier subscription live, so deliver
         // what it sent meanwhile. Otherwise there is no subscription to keep.
@@ -912,7 +975,7 @@ export class CanonicalClient {
     if (snapshot.session_id !== session.id) {
       const previous = session.id;
       const other = this.sessions.get(snapshot.session_id);
-      if (other && other !== session) throw new Error("Resolved session is already open");
+      if (other && other !== session) throw new SessionMergedError(other, snapshot);
       this.sessions.delete(previous);
       for (const [alias, target] of this.aliases)
         if (target === previous) this.aliases.set(alias, snapshot.session_id);
@@ -936,7 +999,12 @@ export class CanonicalClient {
     this.opts.onSnapshot?.(session.id, snapshot, reason);
   }
 
-  private async recoverSession(session: SessionState, generation: number): Promise<void> {
+  /** Adds to `released` each session that must be recovered again after another merged into it. */
+  private async recoverSession(
+    session: SessionState,
+    generation: number,
+    released: Set<SessionState>,
+  ): Promise<void> {
     if (session.cancelled) return;
     session.hold = [];
     let rebuild = !session.replayEpoch;
@@ -982,6 +1050,10 @@ export class CanonicalClient {
       if (generation !== this.generation) throw error;
       session.hold = null;
       if (error instanceof SessionDetachedError) return;
+      if (error instanceof SessionMergedError) {
+        if (await this.absorb(session, error, generation)) released.add(error.owner);
+        return;
+      }
       // A refusal is the gateway's answer about this session alone, so it must
       // not keep the others disconnected. Lost, malformed and timed-out replies
       // still fail the dial and follow the normal reconnect policy.
@@ -1176,6 +1248,11 @@ export class CanonicalClient {
       this.flushHold(session);
     } catch (error) {
       if (error instanceof SessionDetachedError) return;
+      if (error instanceof SessionMergedError) {
+        // The owner has to be subscribed again. A reconnect does that for every session.
+        if (await this.absorb(session, error, this.generation)) throw error;
+        return;
+      }
       if (!(error instanceof JsonRpcGatewayError) || isMissingSession(error)) throw error;
       if (session.cancelled) return;
       // The gap cannot be filled. Staying subscribed would continue a transcript

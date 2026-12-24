@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Merged chats no longer block the connection (BL-085):** When two open chats turn out to be one on the gateway, keep one and treat the other ID as an alias. Before, every reconnect failed until the app restarted.
 - **One refused chat no longer disconnects the rest (BL-008):** When the gateway refuses to open or resume a chat, keep the connection and every other chat, show **Retry loading history** on the refused one, and leave its queued messages waiting instead of marking them rejected. Lost or malformed replies still reconnect.
 - **Password and secret prompts say who is asking (BL-009):** Show the chat and the command, variable or site. Overlapping requests now wait in order instead of the second rejecting the first. **Decline** replaces **Cancel** and sends the gateway's declined answer, and **Submit** needs a value.
 - **Approval alerts no longer approve (BL-010):** Replace **Allow once** with **Review**, which opens the chat at the request, because the alert hides the command. **Deny** stays. Remove the code path that approved from an alert, so a button left by an older version sends nothing. Amends [ADR 0005](docs/adr/0005-notifications.md). Phone check pending.
