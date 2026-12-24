@@ -215,6 +215,10 @@ an update failure. The owner requested to perform device behaviour testing perso
 - Local notifications while backgrounded/locked, deep links and channel/watch settings. On an approval alert,
   **Review** opens the chat at the request and **Deny** denies it. Check both with the app open on another
   chat, in the background and closed. Android may ask for an unlock before either action.
+- A password, secret or code request while the app is in the background: one alert that names only the chat,
+  opens the request, and disappears after an answer or when the agent stops waiting. Repeat with the app
+  open when the request arrives, then lock the phone. If the connection drops while a request waits, record
+  whether the gateway asks again and alerts a second time.
 - Password, secret and 2FA requests: the prompt names the chat and command, the keyboard opens without hiding
   **Submit**, Back declines, and TalkBack reads a second request when it replaces the first. Decline a
   `sudo` request and record whether the waiting command on the PC stops, fails or asks again.

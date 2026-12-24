@@ -261,4 +261,16 @@ describe("formatMonitorPulse", () => {
     );
     expect(idleAnon.body).toBe("Connected and idle");
   });
+
+  it("counts waiting password, secret and code requests", () => {
+    const pulse = formatMonitorPulse({
+      connection: "ready",
+      sessions: [],
+      chats: { s: makeChat({ prompts: [{ prompt_id: "p1" }] }) },
+      secureRequest: { id: 1, method: "sudo", params: { command: "rm -r /srv" } },
+      secureWaiting: 1,
+    });
+    expect(pulse.title).toBe("Hermes · 3 needs you");
+    expect(pulse.body).not.toContain("rm -r");
+  });
 });

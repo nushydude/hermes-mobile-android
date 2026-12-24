@@ -21,6 +21,8 @@ import { notificationText, notificationLiteral } from "./notificationText";
 import { monitorStatus } from "./components/monitorStatus";
 import { formatMonitorPulse } from "./components/monitorPulse";
 import { missionControlNative } from "./components/missionControlNative";
+import { secureRequestChat } from "./components/secureRequest";
+import type { SecureRequest } from "./types";
 import {
   checkNtfyConnection,
   initializeNtfy,
@@ -58,6 +60,7 @@ const urgentChannel = "hermes-urgent";
 const eventsChannel = "hermes-events";
 const tasksChannel = "hermes-tasks";
 const serviceChannel = "hermes-monitor";
+const SECURE_ALERT = "secure:";
 const idFor = (origin: string, session: string, prompt: string) =>
   `prompt:${encodeURIComponent(JSON.stringify([origin, session, prompt]))}`;
 let runnerResolve: (() => void) | null = null;
@@ -680,6 +683,7 @@ function reconcileService() {
 }
 export function registerNotifications() {
   wireNtfy();
+  void enqueue(clearOldSecureAlerts).catch(() => {});
   notifee.registerForegroundService(
     () =>
       new Promise<void>((resolve) => {
@@ -902,6 +906,60 @@ async function notifyEventNow(origin: string, event: any) {
   });
   recordCrossPathKeys(recentGatewayCrossKeys, corrKeys);
   remember(key);
+}
+/**
+ * Alert once when an agent waits for a password, secret or code and the app is in the background, or
+ * goes there before the request is answered. Call the result once the request is answered or
+ * withdrawn. The alert names the chat and nothing else from the request, because the lock screen can
+ * show it.
+ */
+export function alertSecureRequest(origin: string, request: SecureRequest): () => void {
+  const id = `${SECURE_ALERT}${request.id}`;
+  let waiting = true;
+  let shown = false;
+  const due = () =>
+    waiting &&
+    !shown &&
+    AppState.currentState !== "active" &&
+    appManager.getConfiguredOrigin() === origin;
+  const show = async () => {
+    if (!due()) return;
+    await channels();
+    if (!due()) return;
+    const copy = notificationText(
+      "secure.request",
+      {},
+      secureRequestChat(request, appManager.getState()),
+    );
+    const session = request.params.session_id;
+    await notifee.displayNotification({
+      id,
+      title: notificationLiteral(copy.title),
+      body: notificationLiteral(copy.body),
+      // Opening the app is enough: the request covers every screen.
+      data: typeof session === "string" && session ? { url: sessionUrl(session), origin } : {},
+      android: {
+        channelId: urgentChannel,
+        pressAction: { id: "default" },
+        visibility: AndroidVisibility.PRIVATE,
+      },
+    });
+    shown = true;
+  };
+  const alertIfAway = () => void enqueue(show).catch(() => {});
+  const appState = AppState.addEventListener("change", alertIfAway);
+  alertIfAway();
+  return () => {
+    waiting = false;
+    appState.remove();
+    void enqueue(() => notifee.cancelNotification(id)).catch(() => {});
+  };
+}
+/** A request ends with its process, so an alert from an earlier one has nothing left to answer. */
+async function clearOldSecureAlerts() {
+  for (const { notification } of await notifee.getDisplayedNotifications())
+    if (notification?.id?.startsWith(SECURE_ALERT))
+      await notifee.cancelNotification(notification.id);
 }
 export async function requestNotificationPermission() {
   return notifee.requestPermission();

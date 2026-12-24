@@ -29,6 +29,7 @@ export type _NotificationsParity = AssertAssignable<
     registerNotifications: typeof NativeNotifications.registerNotifications;
     setupNotifications: typeof NativeNotifications.setupNotifications;
     notifyEvent: (...args: Parameters<typeof NativeNotifications.notifyEvent>) => Promise<void>;
+    alertSecureRequest: typeof NativeNotifications.alertSecureRequest;
     reconcileSnapshot: (
       ...args: Parameters<typeof NativeNotifications.reconcileSnapshot>
     ) => Promise<void>;

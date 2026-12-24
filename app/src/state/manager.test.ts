@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   receiptResult: {} as any,
   renameHook: null as null | (() => Promise<Record<string, unknown>>),
   vpnSnapshot: null as boolean | null,
+  secureAlerts: [] as string[],
   vpnListener: null as null | ((event: { active: boolean | null; routeChanged?: boolean }) => void),
 }));
 vi.mock("./vpnStatus", () => ({
@@ -170,6 +171,12 @@ vi.mock("@hermes-mobile/protocol", () => {
 vi.mock("../notifications", () => ({
   notifyEvent: vi.fn(async () => {}),
   reconcileSnapshot: vi.fn(async () => {}),
+  alertSecureRequest: (origin: string, request: any) => {
+    mocks.secureAlerts.push(`${origin} ${request.id}`);
+    return () => {
+      mocks.secureAlerts.splice(mocks.secureAlerts.indexOf(`${origin} ${request.id}`), 1);
+    };
+  },
 }));
 import { AppManager, MAX_AUTO_CONFIRM_PAGES } from "./index";
 import { conversationDiagnostics } from "./conversationDiagnostics";
@@ -322,6 +329,7 @@ beforeEach(() => {
   mocks.readHook = null;
   mocks.ackReceipt = {};
   mocks.receiptResult = {};
+  mocks.secureAlerts = [];
 });
 describe("durable outbox", () => {
   it("survives restart offline, retries the same ID, and removes it on receipt", async () => {
@@ -3848,6 +3856,7 @@ it("answers overlapping secure requests in order and withdraws only the aborted 
   ];
   const [a, b, c, d] = ["a", "b", "c", "d"].map(ask);
   expect(shown()).toEqual(["a", 3]);
+  expect(mocks.secureAlerts).toEqual([1, 2, 3, 4].map((id) => `https://old.example ${id}`));
   // A withdrawn request that is still waiting must not disturb the one being typed into.
   const typing = manager.getState().secureRequest;
   b.abort.abort();
@@ -3856,6 +3865,7 @@ it("answers overlapping secure requests in order and withdraws only the aborted 
   expect(shown()).toEqual(["a", 2]);
   manager.answerSecret(typing!, "for a");
   await expect(a.answer).resolves.toBe("for a");
+  expect(mocks.secureAlerts).toEqual(["https://old.example 3", "https://old.example 4"]);
   expect(shown()).toEqual(["c", 1]);
   c.abort.abort();
   await expect(c.answer).rejects.toThrow("cancelled");
@@ -3863,6 +3873,7 @@ it("answers overlapping secure requests in order and withdraws only the aborted 
   const rejected = expect(d.answer).rejects.toThrow("disposed");
   manager.dispose();
   await rejected;
+  expect(mocks.secureAlerts).toEqual([]);
 });
 
 it("clears only its latest recovered draft warning", async () => {

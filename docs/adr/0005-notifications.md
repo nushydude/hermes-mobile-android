@@ -73,6 +73,13 @@ The app has no code path that approves from an alert. An **Allow once** button l
 an older version sends nothing and asks the owner to open the app. The alternative, keeping **Allow
 once** behind a setting that is off by default, was not selected.
 
+Password, secret and code requests raise one urgent alert while the app is in the background. It names
+the chat but not the kind of request, command, variable or site, and has no action buttons. It is
+removed when the request is answered or withdrawn, and at the next start if Android ended the process
+first. An open app shows the request itself, and the alert follows if the owner leaves or the screen
+turns off before answering. That also alerts an owner who switches to a password manager, which was
+preferred to an agent waiting unseen.
+
 ## Evidence
 
 [NOTIFICATIONS.md](../../NOTIFICATIONS.md) and the [hook contract](../../tools/notifications/HOOK_CONTRACT.md)

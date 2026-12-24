@@ -72,6 +72,7 @@ vi.mock("@hermes-mobile/protocol", () => ({
 vi.mock("../notifications", () => ({
   notifyEvent: vi.fn(async () => {}),
   reconcileSnapshot: vi.fn(async () => {}),
+  alertSecureRequest: () => () => {},
 }));
 import { AppManager } from "./index";
 import { conversationDiagnostics } from "./conversationDiagnostics";

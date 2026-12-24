@@ -75,7 +75,8 @@ function formatAnonymousCounts(urgentCount: number, runningCount: number): strin
 }
 
 export function formatMonitorPulse(
-  state: Pick<AppState, "connection" | "sessions" | "chats">,
+  state: Pick<AppState, "connection" | "sessions" | "chats"> &
+    Partial<Pick<AppState, "secureRequest" | "secureWaiting">>,
   options?: MonitorPulseOptions,
 ): MonitorPulse {
   const showTitles = options?.showTitles !== false;
@@ -88,7 +89,8 @@ export function formatMonitorPulse(
   }
   const runningCount = runningIds.size;
 
-  let chatUrgentCount = 0;
+  // A password, secret or code request also waits for the owner.
+  let chatUrgentCount = state.secureRequest ? 1 + (state.secureWaiting ?? 0) : 0;
   for (const chat of Object.values(state.chats)) {
     if (Array.isArray(chat?.prompts)) chatUrgentCount += chat.prompts.length;
   }

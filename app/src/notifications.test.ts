@@ -26,6 +26,7 @@ const m = vi.hoisted(() => ({
   mode: "off",
   change: undefined as undefined | (() => void),
   appChange: undefined as undefined | ((state: string) => void),
+  appListeners: new Set<(state: string) => void>(),
   checkNtfy: vi.fn(),
   runner: undefined as any,
   bg: undefined as any,
@@ -87,7 +88,8 @@ vi.mock("react-native", () => ({
     currentState: "active",
     addEventListener: (_n: string, fn: any) => {
       m.appChange = fn;
-      return { remove() {} };
+      m.appListeners.add(fn);
+      return { remove: () => m.appListeners.delete(fn) };
     },
   },
   Linking: {
@@ -145,6 +147,7 @@ vi.mock("./ntfyClient", () => ({
 }));
 import { AppState } from "react-native";
 import {
+  alertSecureRequest,
   getMonitorStatus,
   notifyEvent,
   reconcileSnapshot,
@@ -374,6 +377,128 @@ describe("native notification adapter", () => {
     await notifyEvent(m.origin, { ...complete, session_id: "other", seq: 3 });
     expect(m.display.mock.calls[2][0].id).not.toBe(first.id);
   });
+  describe("password, secret and code requests", () => {
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const request = (id: number, session_id: unknown = "s") => ({
+      id,
+      method: "sudo" as const,
+      params: { session_id, command: "rm -r /srv", env_var: "DEPLOY_KEY", site: "bank.test" },
+    });
+    const appState = async (state: string) => {
+      (AppState as any).currentState = state;
+      for (const listener of m.appListeners) listener(state);
+      await settled();
+    };
+    beforeEach(() => {
+      m.appListeners.clear();
+      (AppState as any).currentState = "background";
+      m.state.sessions = [{ id: "s", title: "Server <update>" }];
+      return () => {
+        (AppState as any).currentState = "active";
+      };
+    });
+
+    it("alerts once with the chat only, and clears when the request ends", async () => {
+      const clear = alertSecureRequest(m.origin, request(1));
+      await settled();
+      expect(m.display).toHaveBeenCalledTimes(1);
+      const alert = m.display.mock.calls[0][0];
+      expect(alert).toMatchObject({
+        title: "Server &lt;update&gt; · Input needed",
+        data: { url: "hermesmobile://session/s", origin: m.origin },
+        android: { channelId: "hermes-urgent", visibility: 0 },
+      });
+      expect(alert.android.actions).toBeUndefined();
+      expect(JSON.stringify(alert)).not.toMatch(/rm -r|DEPLOY_KEY|bank|sudo/);
+      clear();
+      await settled();
+      expect(m.shown.size).toBe(0);
+      expect(m.display).toHaveBeenCalledTimes(1);
+    });
+
+    it("alerts once if the owner leaves before answering", async () => {
+      (AppState as any).currentState = "active";
+      const clear = alertSecureRequest(m.origin, request(1));
+      const other = alertSecureRequest(m.origin, request(2));
+      other();
+      await appState("active");
+      expect(m.display).not.toHaveBeenCalled();
+      await appState("background");
+      expect([...m.shown.keys()]).toEqual(["secure:1"]);
+      await appState("active");
+      await appState("background");
+      expect(m.display).toHaveBeenCalledTimes(1);
+      clear();
+      await appState("active");
+      await appState("background");
+      expect(m.shown.size).toBe(0);
+      expect(m.display).toHaveBeenCalledTimes(1);
+      expect(m.appListeners.size).toBe(0);
+    });
+
+    it("tries again when Android refused to show the alert", async () => {
+      m.failDisplay = true;
+      const clear = alertSecureRequest(m.origin, request(1));
+      await settled();
+      expect(m.shown.size).toBe(0);
+      m.failDisplay = false;
+      await appState("background");
+      expect([...m.shown.keys()]).toEqual(["secure:1"]);
+      clear();
+      await settled();
+    });
+
+    it("keeps one alert for each waiting request, whatever else happens in the chat", async () => {
+      const first = alertSecureRequest(m.origin, request(1));
+      const second = alertSecureRequest(m.origin, request(2));
+      await reconcileSnapshot(m.origin, "s", { prompts: [] });
+      expect([...m.shown.keys()]).toEqual(["secure:1", "secure:2"]);
+      first();
+      await settled();
+      expect([...m.shown.keys()]).toEqual(["secure:2"]);
+      second();
+      await settled();
+      expect(m.shown.size).toBe(0);
+    });
+
+    it("stays quiet when the app is open, the request has ended or the gateway changed", async () => {
+      (AppState as any).currentState = "active";
+      alertSecureRequest(m.origin, request(1));
+      await settled();
+      (AppState as any).currentState = "background";
+      alertSecureRequest("https://other.test", request(2));
+      alertSecureRequest(m.origin, request(3))();
+      await settled();
+      // The request can also end while Android creates the channels.
+      let release!: () => void;
+      m.gate = new Promise((resolve) => (release = resolve));
+      const clear = alertSecureRequest(m.origin, request(4));
+      await settled();
+      clear();
+      release();
+      await settled();
+      expect(m.display).not.toHaveBeenCalled();
+    });
+
+    it("opens the app for a request that names no chat", async () => {
+      alertSecureRequest(m.origin, request(1, null));
+      await settled();
+      expect(m.display.mock.calls[0][0]).toMatchObject({
+        title: "A chat that is not in your list · Input needed",
+        data: {},
+        android: { pressAction: { id: "default" } },
+      });
+    });
+
+    it("removes alerts that an earlier app process left behind", async () => {
+      m.shown.set("secure:7", { id: "secure:7" });
+      m.shown.set("turn:x", { id: "turn:x" });
+      registerNotifications();
+      await settled();
+      expect([...m.shown.keys()]).toEqual(["turn:x"]);
+    });
+  });
+
   it("does not display for the visible chat", async () => {
     m.state.activeSessionId = "s";
     await notifyEvent("https://example.test", event);

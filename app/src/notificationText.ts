@@ -64,6 +64,9 @@ export function notificationText(
   if (type === "approval.request") {
     status = "Approval needed";
     detail = "Hermes needs your permission before continuing. Open this chat to review.";
+  } else if (type === "secure.request") {
+    status = "Input needed";
+    detail = "Hermes needs a password, secret or code. Open the app to see what it is for.";
   } else if (type === "clarify.request") {
     status = "Your answer is needed";
     detail =

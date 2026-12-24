@@ -24,7 +24,7 @@ import {
   userSubmissionId,
 } from "./reducer";
 import { ImageReads } from "./imageReads";
-import { notifyEvent, reconcileSnapshot } from "../notifications";
+import { alertSecureRequest, notifyEvent, reconcileSnapshot } from "../notifications";
 import { limitedText } from "./voiceHttp";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
 import { canDenyFromAlert } from "../notificationCore";
@@ -1233,12 +1233,14 @@ export class AppManager {
             return;
           }
           const request = { id: ++this.secretId, method, params };
+          const clearAlert = alertSecureRequest(credentials.origin, request);
           const onAbort = () => this.settleSecret(request, new Error("Request cancelled"));
           signal.addEventListener("abort", onAbort, { once: true });
           this.secrets.push({
             request,
             settle: (answer) => {
               signal.removeEventListener("abort", onAbort);
+              clearAlert();
               if (typeof answer === "string") resolve(answer);
               else reject(answer);
             },
