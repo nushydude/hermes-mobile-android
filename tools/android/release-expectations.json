@@ -1,0 +1,36 @@
+{
+  "permissions": {
+    "android.permission.ACCESS_BACKGROUND_LOCATION": "Place Visits records with the app closed",
+    "android.permission.ACCESS_COARSE_LOCATION": "Place Visits",
+    "android.permission.ACCESS_FINE_LOCATION": "Place Visits",
+    "android.permission.ACCESS_NETWORK_STATE": "Notices when the VPN or network returns",
+    "android.permission.ACCESS_NOTIFICATION_POLICY": "Added by Notifee and not used; see BL-055",
+    "android.permission.ACCESS_WIFI_STATE": "Added by NetInfo",
+    "android.permission.BROADCAST_CLOSE_SYSTEM_DIALOGS (up to SDK 30)": "Added by Notifee",
+    "android.permission.CAMERA": "Scans the setup QR code and takes photos to send",
+    "android.permission.FOREGROUND_SERVICE": "Keeps voice and alert services running",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK": "Plays spoken replies in the background",
+    "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING": "Stays connected for alerts",
+    "android.permission.INTERNET": "Connects to the gateway",
+    "android.permission.MODIFY_AUDIO_SETTINGS": "Voice recording and playback",
+    "android.permission.POST_NOTIFICATIONS": "Shows alerts",
+    "android.permission.READ_EXTERNAL_STORAGE (up to SDK 32)": "Added by the Expo file and image modules for Android 12 and older; see BL-055",
+    "android.permission.RECEIVE_BOOT_COMPLETED": "Resumes Place Visits and notifications after a restart",
+    "android.permission.RECORD_AUDIO": "Records voice messages",
+    "android.permission.SCHEDULE_EXACT_ALARM": "Added by Notifee and not used; see BL-055",
+    "android.permission.SYSTEM_ALERT_WINDOW": "Added by the Expo template and not used; see BL-055",
+    "android.permission.USE_BIOMETRIC": "Added by SecureStore",
+    "android.permission.USE_FINGERPRINT": "Added by SecureStore",
+    "android.permission.VIBRATE": "Haptic feedback and alerts",
+    "android.permission.WAKE_LOCK": "Finishes background work",
+    "android.permission.WRITE_EXTERNAL_STORAGE (up to SDK 32)": "Added by the Expo file and image modules for Android 12 and older; see BL-055",
+    "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE": "Added by expo-application",
+    "net.taild39a23.hermesmobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION": "Added by AndroidX to keep receivers private"
+  },
+  "constructors": {
+    "androidx.work.impl.WorkDatabase_Impl": "()V",
+    "app.notifee.core.database.NotifeeCoreDatabase_Impl": "()V",
+    "net.taild39a23.hermesmobile.placevisits.AutomaticReadingWorker": "(Landroid/content/Context;Landroidx/work/WorkerParameters;)V",
+    "net.taild39a23.hermesmobile.placevisits.PlaceVisitSyncWorker": "(Landroid/content/Context;Landroidx/work/WorkerParameters;)V"
+  }
+}

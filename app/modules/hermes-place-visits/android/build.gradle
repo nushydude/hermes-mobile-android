@@ -7,14 +7,29 @@ group = 'net.taild39a23.hermesmobile.placevisits'
 version = '1.0.0'
 
 expoModule { v2 true }
+
+// Robolectric runs the database and worker tests on the JVM against a real Android runtime.
+// Gradle fetches that runtime, so it is pinned, cached, and available to offline runs.
+// The version must match the SDK in src/test/resources/robolectric.properties.
+configurations { robolectricRuntime { transitive = false } }
+def robolectricRuntimeDir = layout.buildDirectory.dir('robolectric-runtime')
+def copyRobolectricRuntime = tasks.register('copyRobolectricRuntime', Sync) {
+  from configurations.robolectricRuntime
+  into robolectricRuntimeDir
+}
+
 android {
   namespace 'net.taild39a23.hermesmobile.placevisits'
-  defaultConfig { testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
+  testOptions.unitTests.all {
+    dependsOn copyRobolectricRuntime
+    systemProperty 'robolectric.offline', 'true'
+    systemProperty 'robolectric.dependency.dir', robolectricRuntimeDir.get().asFile.path
+  }
 }
 dependencies {
   implementation 'com.google.android.gms:play-services-location:21.3.0'
   implementation 'androidx.work:work-runtime-ktx:2.10.0'
   testImplementation 'junit:junit:4.13.2'
-  androidTestImplementation 'androidx.test:runner:1.6.2'
-  androidTestImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.robolectric:robolectric:4.18.1'
+  robolectricRuntime 'org.robolectric:android-all-instrumented:14-robolectric-10818077-i7'
 }

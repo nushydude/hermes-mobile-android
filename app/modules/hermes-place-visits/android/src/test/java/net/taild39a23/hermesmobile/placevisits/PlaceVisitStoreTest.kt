@@ -2,22 +2,31 @@ package net.taild39a23.hermesmobile.placevisits
 
 import android.database.sqlite.SQLiteDatabase
 import android.content.ContextWrapper
-import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
 import org.junit.Assert.*
 import org.json.JSONObject
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.io.File
 
-/** Synthetic device tests. These require a dedicated test app and never request location. */
+/** Synthetic places in a real SQLite database. */
+@RunWith(RobolectricTestRunner::class)
 class PlaceVisitStoreTest {
-  private val context by lazy { object : ContextWrapper(InstrumentationRegistry.getInstrumentation().context) {
+  private val context by lazy { object : ContextWrapper(RuntimeEnvironment.getApplication()) {
     override fun getNoBackupFilesDir(): File = File(super.getNoBackupFilesDir(), "place-visit-tests").apply { mkdirs() }
   } }
   private fun file() = File(context.noBackupFilesDir, "place-visits-v1.db")
-  @Before fun setUp() { file().delete() }
-  @After fun tearDown() { file().delete() }
+  @Before fun setUp() {
+    CredentialStore.setBackendForTest(TestCredentialBackend())
+    file().delete()
+  }
+  @After fun tearDown() {
+    file().delete()
+    CredentialStore.setBackendForTest(null)
+  }
 
   @Test fun testDuplicateDwellPauseAndLateExitAreFenced() {
     val store = PlaceVisitStore(context)

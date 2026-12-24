@@ -2,19 +2,23 @@ package net.taild39a23.hermesmobile.placevisits
 
 import android.content.ContextWrapper
 import android.location.Location
-import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.io.File
 
-/** Synthetic readings and isolated app-private storage. */
+/** Synthetic readings in a real SQLite database. */
+@RunWith(RobolectricTestRunner::class)
 class AutomaticReadingStoreTest {
-  private val context by lazy { object : ContextWrapper(InstrumentationRegistry.getInstrumentation().context) {
+  private val context by lazy { object : ContextWrapper(RuntimeEnvironment.getApplication()) {
     override fun getNoBackupFilesDir(): File = File(super.getNoBackupFilesDir(), "automatic-reading-tests").apply { mkdirs() }
   } }
   private val credential = CredentialStore.Credential("https://example.ts.net", "pv1_" + "a".repeat(42) + "A")
+  private val backend = TestCredentialBackend()
   private fun file() = File(context.noBackupFilesDir, "automatic-readings-v2.db")
   private fun reading(time: Long) = Location("synthetic").apply {
     latitude = -33.0
@@ -23,12 +27,14 @@ class AutomaticReadingStoreTest {
     this.time = time
   }
   @Before fun setUp() {
+    CredentialStore.setBackendForTest(backend)
     file().delete()
     CredentialStore.save(context, credential.origin, credential.token)
   }
   @After fun tearDown() {
     file().delete()
     CredentialStore.clear(context)
+    CredentialStore.setBackendForTest(null)
   }
 
   @Test fun opensTheQueueAtStartupWithRecordingOff() {
@@ -151,7 +157,7 @@ class AutomaticReadingStoreTest {
     try {
       // Corrupt file bytes to simulate a transient Keystore/IO read failure on cold cache.
       credFile.writeBytes(byteArrayOf(1, 2, 3, 4))
-      CredentialStore.setBackendForTest(null)
+      CredentialStore.setBackendForTest(backend)
       assertTrue(CredentialStore.read(context) is CredentialReadResult.Unavailable)
       assertEquals(AutomaticBatchResult.Unavailable, store.batchResult(generation))
       assertNull(store.generation())
@@ -159,7 +165,7 @@ class AutomaticReadingStoreTest {
       assertEquals(1, store.status()["pendingCount"])
     } finally {
       credFile.writeBytes(backupBytes)
-      CredentialStore.setBackendForTest(null)
+      CredentialStore.setBackendForTest(backend)
     }
 
     assertEquals(CredentialReadResult.Present(credential), CredentialStore.read(context))

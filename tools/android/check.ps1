@@ -1,6 +1,8 @@
 param(
     [switch]$SkipPrebuild,
     [switch]$Offline,
+    # Builds the shrunk arm64 release APK and checks its contents instead of running the JVM tests.
+    [switch]$Release,
     [ValidatePattern('^emulator-[0-9]{4,5}$')][string]$EmulatorSerial
 )
 $ErrorActionPreference = 'Stop'
@@ -13,6 +15,7 @@ $androidRoot = Join-Path $appRoot 'android'
 $localJava = Join-Path $workspaceRoot '.toolchain/java'
 $localSdk = Join-Path $workspaceRoot '.toolchain/android-sdk'
 
+$modules = 'hermes-connectivity', 'hermes-sharing', 'hermes-mission-control', 'hermes-place-visits'
 $previousExpoOffline = $env:EXPO_OFFLINE
 $previousPreviewKeystore = $env:HERMES_PREVIEW_KEYSTORE
 $checksPassed = $false
@@ -38,11 +41,14 @@ try {
     }
 
     $gradleArgs = @(
-        ':hermes-connectivity:testDebugUnitTest',
-        ':hermes-sharing:testDebugUnitTest',
-        ':hermes-mission-control:testDebugUnitTest',
-        ':hermes-place-visits:testDebugUnitTest',
-        ':hermes-place-visits:compileDebugAndroidTestKotlin',
+        if ($Release) {
+            ':app:assembleRelease'
+            '-PreactNativeArchitectures=arm64-v8a'
+            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g'
+            '--max-workers=4'
+        } else {
+            $modules | ForEach-Object { ":${_}:testDebugUnitTest" }
+        }
         '--console=plain',
         '--no-daemon',
         '-Pkotlin.compiler.execution.strategy=in-process'
@@ -53,8 +59,37 @@ try {
         $env:HERMES_PREVIEW_KEYSTORE = $null
         & $wrapper @gradleArgs
         if ($LASTEXITCODE -ne 0) { throw 'Android verification failed.' }
-        $checksPassed = $true
     } finally { Pop-Location }
+
+    if ($Release) {
+        $apk = Join-Path $androidRoot 'app/build/outputs/apk/release/app-release.apk'
+        $buildTools = Get-ChildItem -LiteralPath (Join-Path ($env:ANDROID_HOME ?? $env:ANDROID_SDK_ROOT) 'build-tools') -Directory |
+            Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object { [version]$_.Name } | Select-Object -Last 1
+        if (-not $buildTools) { throw 'Android build tools not found.' }
+        $dexRoot = Join-Path $workspaceRoot ".artifacts/release-check-$([guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $dexRoot | Out-Null
+        try {
+            $archive = [IO.Compression.ZipFile]::OpenRead($apk)
+            try {
+                $archive.Entries | Where-Object { $_.FullName -match '^classes\d*\.dex$' } | ForEach-Object {
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($_, (Join-Path $dexRoot $_.Name))
+                }
+            } finally { $archive.Dispose() }
+            & node (Join-Path $PSScriptRoot 'release-check.mjs') $apk $dexRoot $buildTools.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'The release APK does not match the approved contents.' }
+        } finally { Remove-Item -LiteralPath $dexRoot -Recurse }
+    } else {
+        foreach ($module in $modules) {
+            $suites = @(Get-ChildItem -Path (Join-Path $appRoot "modules/$module/android/build/test-results/testDebugUnitTest/TEST-*.xml") |
+                ForEach-Object { ([xml](Get-Content -LiteralPath $_.FullName -Raw)).testsuite })
+            $tests = ($suites | Measure-Object -Property tests -Sum).Sum
+            $skipped = ($suites | Measure-Object -Property skipped -Sum).Sum
+            if (-not $tests) { throw "No test results found for $module." }
+            Write-Output "${module}: $tests tests, $skipped skipped"
+            $suites | ForEach-Object { Write-Output "  $($_.name.Split('.')[-1]): $($_.tests)" }
+        }
+    }
+    $checksPassed = $true
 } finally {
     Pop-Location
     $env:EXPO_OFFLINE = $previousExpoOffline

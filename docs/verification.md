@@ -16,6 +16,8 @@ npm run test:offline
 The aggregate runs cleanup-script tests, type and format checks, host suites and the benchmark.
 It then builds and tests the Web export, bundles Android JavaScript and runs native Android checks.
 The [CI workflow](../.github/workflows/ci.yml) splits these steps across host, browser and Android jobs.
+CI also checks the release APK on `main`, on manual runs, and on pull requests that change native
+configuration, local modules or dependencies.
 The checks use synthetic data. Initial provisioning may download dependencies, browsers and SDK tools.
 
 | Command | What it verifies |
@@ -29,8 +31,9 @@ The checks use synthetic data. Initial provisioning may download dependencies, b
 | `npm run build:web` | Export the browser fixture to `.artifacts/web`. |
 | `npm run test:web` | Build the site into `.artifacts/web`, serve it on loopback and exercise the shared Home, Chat and Settings screens. Failure traces and screenshots are in `.artifacts/web-test-results`. |
 | `npm run build:android:bundle` | Export the Android JavaScript bundle and assets into `.artifacts/bundle`. |
-| `npm run test:android` | Generate or refresh the Android project, run the Connectivity, Sharing and Place Visits JVM suites and compile the Place Visits instrumentation sources. |
+| `npm run test:android` | Generate or refresh the Android project and run the JVM suites of the four local modules. The Place Visits database tests use Robolectric with a real SQLite database. The end of the output counts the tests in each class. |
 | `npm run test:android -- -Offline` | Run the same Android tasks with cached tooling and dependencies. Add `-SkipPrebuild` to leave the generated Android project unchanged; the run stops if that project is out of date. |
+| `npm run test:android:release` | Build the shrunk arm64 release APK without the Preview key. Fail when its permissions differ from [`release-expectations.json`](../tools/android/release-expectations.json), or when shrinking removed a constructor that a library calls by name. |
 | `npm run android:preview` | Package a standalone arm64 Android Preview APK on Windows. See [signing](development.md#signing-and-update-identity) before building for an existing install. |
 
 Android checks and APK builds use a single-use Gradle JVM and compile Kotlin in-process so
@@ -105,6 +108,17 @@ Dependency/bootstrap tools may need network access independently of the test tra
 
 Use `npm run test:android` for the Sharing JVM tests. Use a handset to verify
 intent delivery and URI grant lifetime.
+
+## Release contents
+
+`npm run test:android:release` takes several minutes and needs the NDK. The APK is signed with a
+development key, so do not install it over the Preview app. To accept a new permission, add it to
+[`release-expectations.json`](../tools/android/release-expectations.json) with the reason the app
+needs it. Add a class to `constructors` when a library creates it by name.
+
+The check reads the APK. It does not start the app, so a release still needs the
+[APK checks](#apk-checks) and a phone. The Android Keystore, geofences and scheduled work also
+need a phone.
 
 ## Performance capture
 
@@ -183,13 +197,12 @@ verified teardown. Credential scans should output match counts only. Keep local 
 
 ## Place visits pilot
 
-`npm run test:android` runs the Place Visits JVM suites and compiles the instrumentation sources.
-Run the instrumentation tests separately on Android.
+`npm run test:android` runs the Place Visits tests, including the databases, with synthetic data.
 
-On an authorized staging handset, the module's instrumentation tests exercise a private synthetic
-store. The owner's pilot separately checks Android permission changes, real arrival and exit,
-offline catch-up, pause, reboot, Doze, force-stop recovery, and battery use with recording off and
-on. Its staging Dashboard uses a temporary store and the versioned pairing and ingest paths.
+On an authorized staging handset, the owner's pilot checks credential storage in the Android
+Keystore, Android permission changes, real arrival and exit, offline catch-up, pause, reboot, Doze,
+force-stop recovery, and battery use with recording off and on. Its staging Dashboard uses a temporary
+store and the versioned pairing and ingest paths.
 See the [agreed pilot and release order](plans/2026-11-27-place-visits.md).
 
 ## Installation
