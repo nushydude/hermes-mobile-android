@@ -5669,6 +5669,24 @@ it("keeps image bytes out of the saved chats and shows them again after a reload
   second.dispose();
 });
 
+it.each(["state", "sessions:", "drafts:"])("starts again after reading %s failed", async (key) => {
+  const saved = { sessions: [{ id: "s", title: "Saved" }], drafts: { s: "text" } };
+  mocks.rows = new Map([["state", JSON.stringify(saved)]]);
+  const manager = new AppManager();
+  mocks.readHook = async (read) => {
+    if (read === key) throw new Error("disk I/O error");
+  };
+  const first = manager.initialize();
+  expect(manager.initialize()).toBe(first);
+  await expect(first).rejects.toThrow("disk I/O error");
+  expect(mocks.rows).toEqual(new Map([["state", JSON.stringify(saved)]]));
+  mocks.readHook = null;
+  await manager.initialize();
+  expect(manager.getState().drafts.s).toBe("text");
+  expect(manager.getState().error).toBeNull();
+  manager.dispose();
+});
+
 describe("chat list changes", () => {
   const changed = { type: "sessions.changed", payload: {} };
   async function connected() {

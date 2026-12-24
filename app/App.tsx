@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Text, View } from "react-native";
-import { ui } from "./src/components/UI";
+import { Button, ui } from "./src/components/UI";
+import { ErrorBoundary, LEAVE_CHAT } from "./src/components/ErrorBoundary";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { appManager, useAppStore } from "./src/state";
@@ -13,6 +14,18 @@ import { ChatScreen } from "./src/screens/ChatScreen";
 import { SecureRequestModal } from "./src/components/SecureRequestModal";
 import { IncomingShareSheet } from "./src/sharing/IncomingShareSheet";
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
+        <StatusBar style="light" />
+        <ErrorBoundary name="Hermes Mobile">
+          <Screens />
+        </ErrorBoundary>
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}
+function Screens() {
   const state = useAppStore((s) => ({
     credentialsConfigured: s.credentialsConfigured,
     activeSessionId: s.activeSessionId,
@@ -20,61 +33,77 @@ export default function App() {
   }));
   const [setup, setSetup] = useState(false);
   const [initialized, setInitialized] = useState(false);
-  const [initError, setInitError] = useState<string | null>(null);
+  const [initFailed, setInitFailed] = useState(false);
   useEffect(() => {
     startConnectionGrace();
   }, []);
   useEffect(() => setupNotifications(), []);
-  useEffect(() => {
-    void appManager
-      .initialize()
-      .catch(() => setInitError("Unable to open local storage. Restart the app and try again."))
-      .finally(() => setInitialized(true));
-  }, []);
+  const initialize = () => {
+    setInitFailed(false);
+    void appManager.initialize().then(
+      () => setInitialized(true),
+      () => setInitFailed(true),
+    );
+  };
+  useEffect(initialize, []);
+  const leaveSetup = state.credentialsConfigured ? () => setSetup(false) : undefined;
   return (
-    <SafeAreaProvider>
-      <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
-        <StatusBar style="light" />
-        {initError ? (
-          <View style={{ padding: 24, gap: 12 }}>
-            <Text style={ui.heading}>Could not start</Text>
-            <Text style={ui.text}>{initError}</Text>
-          </View>
-        ) : !initialized ? (
+    <>
+      {initFailed ? (
+        <View accessibilityLiveRegion="polite" style={{ padding: 24, gap: 12 }}>
+          <Text accessibilityRole="header" style={ui.heading}>
+            Could not start
+          </Text>
+          <Text style={ui.text}>
+            The app could not open its storage on this phone. Check that the phone has free space,
+            then try again. If it keeps failing, restart the app.
+          </Text>
+          <Button label="Try again" onPress={initialize} />
+        </View>
+      ) : !initialized ? (
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: colors.bg,
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 12,
+          }}
+        >
+          <ActivityIndicator size="small" color={colors.accent} />
+          <Text style={ui.muted}>Loading Hermes…</Text>
+        </View>
+      ) : !state.credentialsConfigured || setup ? (
+        <ErrorBoundary
+          name="Setup"
+          leave={leaveSetup && { label: "Back to chats", onPress: leaveSetup }}
+        >
+          <SetupScreen onDone={() => setSetup(false)} onCancel={leaveSetup} />
+        </ErrorBoundary>
+      ) : (
+        <>
           <View
-            style={{
-              flex: 1,
-              backgroundColor: colors.bg,
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 12,
-            }}
+            importantForAccessibility={state.activeSessionId ? "no-hide-descendants" : "auto"}
+            aria-hidden={!!state.activeSessionId}
+            style={{ flex: 1, display: state.activeSessionId ? "none" : "flex" }}
           >
-            <ActivityIndicator size="small" color={colors.accent} />
-            <Text style={ui.muted}>Loading Hermes…</Text>
-          </View>
-        ) : !state.credentialsConfigured || setup ? (
-          <SetupScreen
-            onDone={() => setSetup(false)}
-            onCancel={state.credentialsConfigured ? () => setSetup(false) : undefined}
-          />
-        ) : (
-          <>
-            <View
-              importantForAccessibility={state.activeSessionId ? "no-hide-descendants" : "auto"}
-              aria-hidden={!!state.activeSessionId}
-              style={{ flex: 1, display: state.activeSessionId ? "none" : "flex" }}
-            >
+            <ErrorBoundary name="Home">
               <HomeScreen onSetup={() => setSetup(true)} />
-            </View>
-            {state.activeSessionId ? <ChatScreen onSetup={() => setSetup(true)} /> : null}
-          </>
-        )}
+            </ErrorBoundary>
+          </View>
+          {state.activeSessionId ? (
+            <ErrorBoundary name="This chat" leave={LEAVE_CHAT} resetKey={state.activeSessionId}>
+              <ChatScreen onSetup={() => setSetup(true)} />
+            </ErrorBoundary>
+          ) : null}
+        </>
+      )}
+      <ErrorBoundary name="Sharing">
         <IncomingShareSheet
           enabled={initialized && state.credentialsConfigured && !setup && !state.secureRequested}
         />
-        <SecureRequestModal />
-      </SafeAreaView>
-    </SafeAreaProvider>
+      </ErrorBoundary>
+      <SecureRequestModal />
+    </>
   );
 }

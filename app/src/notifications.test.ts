@@ -24,6 +24,7 @@ const m = vi.hoisted(() => ({
     sessions: [] as Array<{ id: string; title: string }>,
   },
   mode: "off",
+  modeKnown: true,
   change: undefined as undefined | (() => void),
   appChange: undefined as undefined | ((state: string) => void),
   appListeners: new Set<(state: string) => void>(),
@@ -140,6 +141,7 @@ vi.mock("./state/fleetStore", () => ({
 }));
 vi.mock("./preferences", () => ({
   getMonitorMode: () => m.mode,
+  isMonitorModeKnown: () => m.modeKnown,
   subscribeMonitorMode: () => () => {},
 }));
 vi.mock("./ntfyClient", () => ({
@@ -653,6 +655,15 @@ describe("native notification adapter", () => {
       m.display.mock.calls.filter(([n]) => n.id === "hermes-monitor").length,
     ).toBeGreaterThanOrEqual(2);
     m.stop.mockClear();
+    // Storage that cannot be read makes the mode look off. That is not the owner's choice.
+    m.mode = "off";
+    m.modeKnown = false;
+    m.change?.();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.stop).not.toHaveBeenCalled();
+    m.modeKnown = true;
+    m.mode = "always";
+    m.change?.();
     vi.useFakeTimers();
     m.mode = "whileturnruns";
     m.change?.();

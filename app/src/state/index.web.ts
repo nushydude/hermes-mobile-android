@@ -310,6 +310,34 @@ if (scenario === "streaming") {
     },
   };
 }
+if (scenario === "broken-chat") {
+  const throwing = (when: () => boolean, value: unknown) => ({
+    enumerable: true,
+    get() {
+      if (when()) throw new Error("Synthetic rendering error");
+      return value;
+    },
+  });
+  const message = { role: "assistant", text: "Here is the plan.", row_id: 2 };
+  // Only the row itself reads this, once activity is shown.
+  Object.defineProperty(
+    message,
+    "reasoning",
+    throwing(() => true, ""),
+  );
+  const design = {
+    ...emptyChat(),
+    messages: [
+      { role: "user", text: "Show me the plan.", row_id: 1 },
+      message,
+      { role: "assistant", text: "Here is the summary.", row_id: 3 },
+    ],
+  };
+  // The page repairs the screen by setting this.
+  const broken = () => !(globalThis as any).hermesFixtureRepaired;
+  Object.defineProperty(design, "todos", throwing(broken, []));
+  state = { ...state, chats: { ...state.chats, design } };
+}
 if (scenario === "saved-images") {
   const bytes =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=";

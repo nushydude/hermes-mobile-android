@@ -66,6 +66,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | `/?scenario=not-started` | A new chat that failed to start: Home row, Retry and Discard. |
 | `/?scenario=token-rejected` | A rejected token: Retry and connection setup on Home and in a chat. |
 | `/?scenario=approvals` | Approvals with each risk level and a question, answered from Chat or the Inbox. |
+| `/?scenario=broken-chat` | A chat whose screen fails until `hermesFixtureRepaired` is set, and one message that always fails. |
 | `/?scenario=queued-edit` | Two queued messages to edit, cancel or replace. The page event `hermes-fixture-queue-start` starts the first one. |
 | `/?scenario=recovery` | Local work outside the loaded session inventory. |
 | `/?scenario=streaming` | A reply that streams in. The page event `hermes-fixture-delta` adds text, and `hermesFixtureRenders()` counts renders. |

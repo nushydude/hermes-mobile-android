@@ -13,6 +13,7 @@ import { appManager, useAppStore } from "../state";
 import type { SecureRequest } from "../types";
 import { colors } from "../theme";
 import { describeSecureRequest, secureRequestChat } from "./secureRequest";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { Button, Card, ui } from "./UI";
 
 const mono = Platform.select({ ios: "Menlo", default: "monospace" });
@@ -35,16 +36,19 @@ export function SecureRequestModal() {
     return () => clearTimeout(timer);
   }, [request]);
   if (!request) return null;
+  const answer = (value: string | null) => {
+    setAnswered(request.id);
+    if (value === null) appManager.declineSecret(request);
+    else appManager.answerSecret(request, value);
+  };
   return (
-    <SecurePrompt
-      request={request}
-      afterWithdrawal={!!last?.afterWithdrawal}
-      onAnswer={(value) => {
-        setAnswered(request.id);
-        if (value === null) appManager.declineSecret(request);
-        else appManager.answerSecret(request, value);
-      }}
-    />
+    <ErrorBoundary
+      name="A password or code request"
+      resetKey={request.id}
+      leave={{ label: "Decline", onPress: () => answer(null) }}
+    >
+      <SecurePrompt request={request} afterWithdrawal={!!last?.afterWithdrawal} onAnswer={answer} />
+    </ErrorBoundary>
   );
 }
 

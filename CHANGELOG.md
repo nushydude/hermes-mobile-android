@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **A storage or display error no longer means starting over (BL-031):** If the phone's storage cannot be opened, the start screen offers **Try again**, and settings use their defaults until they can be read. If a screen or a single message cannot be shown, only that part is replaced by a notice with a way back. Before, one such error closed the whole app.
 - **Home says when it is still loading (BL-051):** An empty list said "No sessions yet" before Hermes had answered. It now says that it is loading, waiting for the connection, or could not load.
 - **Home no longer redraws while you type in a chat (BL-030):** Home stays loaded under an open chat and followed every keystroke there. It now reads your drafts when it shows again.
 - **Typing and streaming no longer redraw the whole chat (BL-028):** The message field with its buttons is now a component of its own, and the reply that streams in reads its own text. A keystroke or a new piece of a reply used to run the whole chat screen, with its header, list and sheets. A browser test counts renders to keep it that way. Frame times on a phone are not measured.

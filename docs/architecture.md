@@ -88,6 +88,11 @@ Sent user images render when transcript content contains supported inline image 
 
 Chat and location databases are app-private and unencrypted by application code. Gateway credentials use SecureStore. Origin scoping separates saved work across gateway endpoints. The gateway serves one profile.
 
+If the chat database cannot be opened, the start screen offers **Try again**. Settings open their own
+database on first use and keep their defaults while it cannot be read. Each screen,
+the share sheet, a password request and each chat row have an error boundary, so a rendering error
+replaces only that part with a notice.
+
 ## Voice
 
 Voice is foreground, half-duplex and continuity-first: capture -> gateway complete-file STT ->

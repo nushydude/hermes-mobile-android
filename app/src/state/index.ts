@@ -511,8 +511,13 @@ export class AppManager {
   }
   initialize = (): Promise<void> => {
     if (this.initPromise) return this.initPromise;
-    this.initPromise = this.init();
-    return this.initPromise;
+    const flight = this.init().catch((error) => {
+      // Storage can fail once, for example while the phone is full. The next call tries again.
+      if (this.initPromise === flight) this.initPromise = null;
+      throw error;
+    });
+    this.initPromise = flight;
+    return flight;
   };
   private async init() {
     this.db = await SQLite.openDatabaseAsync("hermes-mobile.db");
@@ -574,11 +579,11 @@ export class AppManager {
         "state",
       );
     if (!invalidConfig) {
+      let saved: any = {};
       try {
-        let c: any = {};
         if (row) {
           const parsed = JSON.parse(row.value);
-          c =
+          saved =
             parsed.version === 1 && parsed.payload
               ? parsed.origin === credentials?.origin
                 ? parsed.payload
@@ -587,7 +592,13 @@ export class AppManager {
                 ? parsed
                 : {};
         }
-        this.restoreCache(await this.withCheckpoints(c, credentials?.origin ?? ""));
+      } catch {
+        this.update({ error: "Local cache could not be read." });
+      }
+      // A failed read stops here: starting without the saved work would write over it.
+      saved = await this.withCheckpoints(saved, credentials?.origin ?? "");
+      try {
+        this.restoreCache(saved);
         conversationDiagnostics.sample("cache_restore_ms", restoreTimer);
       } catch {
         this.update({ error: "Local cache could not be read." });

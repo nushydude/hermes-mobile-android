@@ -6,6 +6,8 @@ const test = base.extend<{ offlineOnly: void }>({
       const problems: string[] = [];
       page.on("pageerror", (error) => problems.push(error.stack ?? error.message));
       page.on("console", (message) => {
+        // The `broken-chat` fixture throws this on purpose.
+        if (message.text().includes("Synthetic rendering error")) return;
         if (message.type() === "error") problems.push(message.text());
       });
       await context.route("**/*", (route) => {
@@ -1062,6 +1064,24 @@ test("says that chats are loading until Hermes has answered", async ({ page }) =
   await expect(page.getByRole("button", { name: /Open Design review/ })).toBeVisible();
   await page.getByRole("textbox", { name: "Search sessions" }).fill("nothing like this");
   await expect(page.getByText("No chats match this filter.")).toBeVisible();
+});
+
+test("a chat that cannot be drawn offers a way back, and one bad message stays alone", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=broken-chat");
+  const open = page.getByRole("button", { name: /Open Design review/ });
+  await open.click();
+  await expect(page.getByText("This chat stopped working")).toBeVisible();
+  await page.getByRole("button", { name: "Back to chats" }).click();
+  await page.getByRole("button", { name: /Open Travel planning/ }).click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await open.click();
+  await page.evaluate(() => ((globalThis as any).hermesFixtureRepaired = true));
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Here is the summary.")).toBeVisible();
+  await expect(page.getByText(/^This message could not be shown/)).toHaveCount(1);
 });
 
 test("shows a label for images that are not saved on the phone", async ({ page }) => {

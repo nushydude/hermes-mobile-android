@@ -64,6 +64,7 @@ import {
 import { subscribeDeepLinkAction } from "../notifications";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { connectionMessage, showHomeError } from "../components/status";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 
 let missionSnapshotEpochSeq = 0;
 function nextMissionSnapshotEpoch(): number {
@@ -131,6 +132,11 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
     [],
   );
   const overlayOpen = !!settings || ops;
+  const leaveSettings = useMemo(
+    () => ({ label: "Back to chats", onPress: () => setSettings(false) }),
+    [],
+  );
+  const leaveOps = useMemo(() => ({ label: "Back to chats", onPress: () => setOps(false) }), []);
   return (
     <>
       <View
@@ -149,16 +155,22 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
         />
       </View>
       {settings && homeVisible && (
-        <SettingsScreen
-          initialTab={settings}
-          onBack={() => setSettings(false)}
-          onSetup={() => {
-            setSettings(false);
-            onSetup();
-          }}
-        />
+        <ErrorBoundary name="Settings" leave={leaveSettings}>
+          <SettingsScreen
+            initialTab={settings}
+            onBack={leaveSettings.onPress}
+            onSetup={() => {
+              setSettings(false);
+              onSetup();
+            }}
+          />
+        </ErrorBoundary>
       )}
-      {ops && homeVisible && <OpsScreen onBack={() => setOps(false)} />}
+      {ops && homeVisible && (
+        <ErrorBoundary name="Ops" leave={leaveOps}>
+          <OpsScreen onBack={leaveOps.onPress} />
+        </ErrorBoundary>
+      )}
     </>
   );
 }
@@ -176,6 +188,13 @@ function useHomeDrafts() {
   return useMemo(() => draftsWithOpenEdits(drafts, edits), [drafts, edits]);
 }
 
+const saveReviewed = (save: () => void) => {
+  try {
+    save();
+  } catch (error) {
+    Alert.alert("Could not save", error instanceof Error ? error.message : String(error));
+  }
+};
 function HomeContent({
   visible,
   attentionOpen,
@@ -1468,11 +1487,11 @@ function HomeContent({
         }
         onMarkReviewed={() => {
           if (appManager.getEndpointEpoch() !== endpointEpoch) return;
-          markSinceYouLeftReviewed(configuredOrigin, Date.now());
+          saveReviewed(() => markSinceYouLeftReviewed(configuredOrigin, Date.now()));
         }}
         onClearHistory={() => {
           if (appManager.getEndpointEpoch() !== endpointEpoch) return;
-          clearSinceYouLeftHistory(configuredOrigin);
+          saveReviewed(() => clearSinceYouLeftHistory(configuredOrigin));
         }}
       />
       <Sheet

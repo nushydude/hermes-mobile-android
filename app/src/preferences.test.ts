@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const storage = vi.hoisted(() => ({
   map: new Map<string, string>(),
   get value(): string | undefined {
@@ -21,9 +21,13 @@ const storage = vi.hoisted(() => ({
     }
   },
 }));
+const disk = vi.hoisted(() => ({ fails: false, opened: 0 }));
 vi.mock("expo-sqlite", () => ({
   openDatabaseSync: () => ({
-    execSync: vi.fn(),
+    execSync: () => {
+      disk.opened++;
+      if (disk.fails) throw new Error("disk I/O error");
+    },
     getFirstSync: (_sql: string, key: string) => {
       const value = storage.map.get(key);
       return value === undefined ? null : { value };
@@ -53,6 +57,76 @@ describe("activity preference", () => {
     vi.resetModules();
     preferences = await import("./preferences");
     expect(preferences.useShowActivity()).toBe(false);
+  });
+});
+
+describe("storage that cannot be opened", () => {
+  let now = 0;
+  beforeEach(() => {
+    storage.value = undefined;
+    vi.resetModules();
+    disk.fails = true;
+    disk.opened = 0;
+    now = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+  });
+  afterEach(() => {
+    disk.fails = false;
+    vi.restoreAllMocks();
+  });
+
+  it("starts with defaults and reads the saved values once storage works again", async () => {
+    storage.map.set("monitor_mode", "always");
+    storage.map.set("since_you_left_reviewed_v1", '{"https://a.test":5}');
+    const preferences = await import("./preferences");
+    expect(disk.opened).toBe(0); // importing opens nothing
+    expect(preferences.getMonitorMode()).toBe("off");
+    expect(preferences.getSinceYouLeftLastReviewedAt("https://a.test")).toBeNull();
+    expect(disk.opened).toBe(1); // and a failure is not tried again for every setting
+    disk.fails = false;
+    now += 5_000;
+    expect(preferences.getMonitorMode()).toBe("always");
+    expect(preferences.getSinceYouLeftLastReviewedAt("https://a.test")).toBe(5);
+  });
+
+  it("refuses a change that it cannot save, and saves as soon as storage works", async () => {
+    const preferences = await import("./preferences");
+    expect(preferences.getMonitorMode()).toBe("off");
+    expect(preferences.isMonitorModeKnown()).toBe(false);
+    expect(() => preferences.setMonitorMode("always")).toThrow();
+    expect(preferences.getMonitorMode()).toBe("off");
+    disk.fails = false; // no wait: only reads hold back after a failure
+    preferences.setMonitorMode("always");
+    expect(preferences.getMonitorMode()).toBe("always");
+    expect(preferences.isMonitorModeKnown()).toBe(true);
+    expect(storage.map.get("monitor_mode")).toBe("always");
+  });
+
+  it("does not replace review times that could not be read", async () => {
+    storage.map.set("since_you_left_reviewed_v1", '{"https://a.test":5}');
+    const preferences = await import("./preferences");
+    expect(preferences.getSinceYouLeftLastReviewedAt("https://a.test")).toBeNull();
+    expect(() => preferences.markSinceYouLeftReviewed("https://b.test", 9)).toThrow("be read");
+    disk.fails = false;
+    now += 5_000;
+    preferences.markSinceYouLeftReviewed("https://b.test", 9);
+    expect(JSON.parse(storage.map.get("since_you_left_reviewed_v1")!)).toEqual({
+      "https://a.test": 5,
+      "https://b.test": 9,
+    });
+  });
+
+  it("does not replace favourites that could not be read", async () => {
+    const choice = { provider: "p", model: "m" };
+    storage.map.set("model_favourites", JSON.stringify([JSON.stringify(["p", "saved"])]));
+    const favourites = await import("./modelFavourites");
+    expect(favourites.useModelFavourites()).toEqual([]);
+    expect(favourites.useModelFavourites()).toBe(favourites.useModelFavourites());
+    expect(() => favourites.toggleModelFavourite(choice)).toThrow("could not be read");
+    disk.fails = false;
+    now += 5_000;
+    favourites.toggleModelFavourite(choice);
+    expect(JSON.parse(storage.map.get("model_favourites")!)).toHaveLength(2);
   });
 });
 

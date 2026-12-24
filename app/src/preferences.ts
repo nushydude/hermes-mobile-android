@@ -1,50 +1,72 @@
 import { useSyncExternalStore } from "react";
 import { readPreference, writePreference } from "./preferenceDatabase";
 
-const row = readPreference("show_activity");
-let showActivity = row === "1";
-const listeners = new Set<() => void>();
-
-export function setShowActivity(value: boolean) {
-  writePreference("show_activity", value ? "1" : "0");
-  showActivity = value;
-  listeners.forEach((listener) => listener());
-}
-export function useShowActivity() {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+/**
+ * One saved setting, read when it is first used. While storage cannot be read it has its default
+ * value, and it is read again later.
+ */
+export function preference<T>(
+  key: string,
+  parse: (saved: string | undefined) => T,
+  format: (value: T) => string,
+) {
+  const listeners = new Set<() => void>();
+  let value: { current: T } | null = null;
+  let known = false;
+  const get = () => {
+    if (known) return value!.current;
+    const saved = readPreference(key);
+    known = saved !== null;
+    if (known || !value) value = { current: parse(saved ?? undefined) };
+    return value.current;
+  };
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  return {
+    get,
+    subscribe,
+    /** Whether the saved value was read or replaced, so that `get` is not just the default. */
+    isKnown: () => {
+      get();
+      return known;
     },
-    () => showActivity,
-    () => false,
-  );
-}
-
-export type MonitorMode = "off" | "whileturnruns" | "always";
-const monitorRow = readPreference("monitor_mode");
-let monitorMode: MonitorMode =
-  monitorRow === "always" || monitorRow === "whileturnruns" ? monitorRow : "off";
-const monitorListeners = new Set<() => void>();
-export function getMonitorMode() {
-  return monitorMode;
-}
-export function subscribeMonitorMode(listener: () => void) {
-  monitorListeners.add(listener);
-  return () => {
-    monitorListeners.delete(listener);
+    /** Throws and changes nothing when the value could not be saved. */
+    set(next: T) {
+      writePreference(key, format(next));
+      value = { current: next };
+      known = true;
+      listeners.forEach((listener) => listener());
+    },
+    use: () => useSyncExternalStore(subscribe, get, () => parse(undefined)),
   };
 }
-export function setMonitorMode(value: MonitorMode) {
-  writePreference("monitor_mode", value);
-  monitorMode = value;
-  monitorListeners.forEach((listener) => listener());
-}
-export function useMonitorMode() {
-  return useSyncExternalStore(subscribeMonitorMode, getMonitorMode, () => "off" as MonitorMode);
-}
+const flag = (key: string) =>
+  preference(
+    key,
+    (saved) => saved === "1",
+    (value) => (value ? "1" : "0"),
+  );
+
+const showActivity = flag("show_activity");
+export const setShowActivity = showActivity.set;
+export const useShowActivity = showActivity.use;
+
+export type MonitorMode = "off" | "whileturnruns" | "always";
+const monitorMode = preference<MonitorMode>(
+  "monitor_mode",
+  (saved) => (saved === "always" || saved === "whileturnruns" ? saved : "off"),
+  (value) => value,
+);
+export const getMonitorMode = monitorMode.get;
+export const subscribeMonitorMode = monitorMode.subscribe;
+/** False while storage cannot be read. The mode then reads as off, whatever the owner chose. */
+export const isMonitorModeKnown = monitorMode.isKnown;
+export const setMonitorMode = monitorMode.set;
+export const useMonitorMode = monitorMode.use;
 
 // Only the opt-in choice is stored; the timings themselves stay in memory.
 export function getCollectTimings() {
@@ -55,95 +77,34 @@ export function setCollectTimings(value: boolean) {
 }
 
 // Unset retains the pre-existing behavior: voice replies spoken, typed replies silent.
-const speakRow = readPreference("speak_replies");
-let speakReplies: boolean | null = speakRow === "1" ? true : speakRow === "0" ? false : null;
-const speakListeners = new Set<() => void>();
-export function getSpeakReplies() {
-  return speakReplies;
-}
-export function subscribeSpeakReplies(listener: () => void) {
-  speakListeners.add(listener);
-  return () => {
-    speakListeners.delete(listener);
-  };
-}
-export function setSpeakReplies(value: boolean) {
-  writePreference("speak_replies", value ? "1" : "0");
-  speakReplies = value;
-  speakListeners.forEach((listener) => listener());
-}
-export function useSpeakReplies() {
-  return useSyncExternalStore(subscribeSpeakReplies, getSpeakReplies, () => null);
-}
+const speakReplies = preference<boolean | null>(
+  "speak_replies",
+  (saved) => (saved === "1" ? true : saved === "0" ? false : null),
+  (value) => (value ? "1" : "0"),
+);
+export const getSpeakReplies = speakReplies.get;
+export const subscribeSpeakReplies = speakReplies.subscribe;
+export const setSpeakReplies: (value: boolean) => void = speakReplies.set;
+export const useSpeakReplies = speakReplies.use;
 
-const backgroundAudioRow = readPreference("background_audio");
-let backgroundAudio = backgroundAudioRow === "1";
-const backgroundAudioListeners = new Set<() => void>();
-export function getBackgroundAudio() {
-  return backgroundAudio;
-}
-export function subscribeBackgroundAudio(listener: () => void) {
-  backgroundAudioListeners.add(listener);
-  return () => {
-    backgroundAudioListeners.delete(listener);
-  };
-}
-export function setBackgroundAudio(value: boolean) {
-  writePreference("background_audio", value ? "1" : "0");
-  backgroundAudio = value;
-  backgroundAudioListeners.forEach((listener) => listener());
-}
-export function useBackgroundAudio() {
-  return useSyncExternalStore(subscribeBackgroundAudio, getBackgroundAudio, () => false);
-}
+const backgroundAudio = flag("background_audio");
+export const getBackgroundAudio = backgroundAudio.get;
+export const subscribeBackgroundAudio = backgroundAudio.subscribe;
+export const setBackgroundAudio = backgroundAudio.set;
+export const useBackgroundAudio = backgroundAudio.use;
 
-const placeBriefingTriggersRow = readPreference("place_briefing_triggers");
-let placeBriefingTriggers = placeBriefingTriggersRow === "1";
-const placeBriefingTriggersListeners = new Set<() => void>();
-export function getPlaceBriefingTriggers() {
-  return placeBriefingTriggers;
-}
-export function subscribePlaceBriefingTriggers(listener: () => void) {
-  placeBriefingTriggersListeners.add(listener);
-  return () => {
-    placeBriefingTriggersListeners.delete(listener);
-  };
-}
-export function setPlaceBriefingTriggers(value: boolean) {
-  writePreference("place_briefing_triggers", value ? "1" : "0");
-  placeBriefingTriggers = value;
-  placeBriefingTriggersListeners.forEach((listener) => listener());
-}
-export function usePlaceBriefingTriggers() {
-  return useSyncExternalStore(
-    subscribePlaceBriefingTriggers,
-    getPlaceBriefingTriggers,
-    () => false,
-  );
-}
+const placeBriefingTriggers = flag("place_briefing_triggers");
+export const getPlaceBriefingTriggers = placeBriefingTriggers.get;
+export const subscribePlaceBriefingTriggers = placeBriefingTriggers.subscribe;
+export const setPlaceBriefingTriggers = placeBriefingTriggers.set;
+export const usePlaceBriefingTriggers = placeBriefingTriggers.use;
 
-const widgetShowTitlesRow = readPreference("widget_show_titles");
-let widgetShowTitles = widgetShowTitlesRow === "1";
-const widgetShowTitlesListeners = new Set<() => void>();
-export function getWidgetShowTitles() {
-  return widgetShowTitles;
-}
-export function subscribeWidgetShowTitles(listener: () => void) {
-  widgetShowTitlesListeners.add(listener);
-  return () => {
-    widgetShowTitlesListeners.delete(listener);
-  };
-}
-export function setWidgetShowTitles(value: boolean) {
-  writePreference("widget_show_titles", value ? "1" : "0");
-  widgetShowTitles = value;
-  widgetShowTitlesListeners.forEach((listener) => listener());
-}
-export function useWidgetShowTitles() {
-  return useSyncExternalStore(subscribeWidgetShowTitles, getWidgetShowTitles, () => false);
-}
+const widgetShowTitles = flag("widget_show_titles");
+export const getWidgetShowTitles = widgetShowTitles.get;
+export const subscribeWidgetShowTitles = widgetShowTitles.subscribe;
+export const setWidgetShowTitles = widgetShowTitles.set;
+export const useWidgetShowTitles = widgetShowTitles.use;
 
-const SINCE_YOU_LEFT_PREF_KEY = "since_you_left_reviewed_v1";
 const MAX_REVIEWED_ORIGINS = 32;
 
 function parseReviewedMap(raw: string | undefined): Record<string, number> {
@@ -165,30 +126,28 @@ function parseReviewedMap(raw: string | undefined): Record<string, number> {
   }
 }
 
-let reviewedByOrigin: Record<string, number> = parseReviewedMap(
-  readPreference(SINCE_YOU_LEFT_PREF_KEY),
-);
-const sinceYouLeftListeners = new Set<() => void>();
+const reviewed = preference("since_you_left_reviewed_v1", parseReviewedMap, JSON.stringify);
+export const subscribeSinceYouLeft = reviewed.subscribe;
 
 function normalizeOriginKey(origin: string): string {
   return typeof origin === "string" ? origin.trim() : "";
 }
 
 function persistReviewedMap(next: Record<string, number>) {
+  // Saving would drop the other gateways.
+  if (!reviewed.isKnown()) throw new Error("The phone's storage could not be read.");
   const entries = Object.entries(next);
   if (entries.length > MAX_REVIEWED_ORIGINS) {
     entries.sort((a, b) => b[1] - a[1]);
     next = Object.fromEntries(entries.slice(0, MAX_REVIEWED_ORIGINS));
   }
-  reviewedByOrigin = next;
-  writePreference(SINCE_YOU_LEFT_PREF_KEY, JSON.stringify(next));
-  sinceYouLeftListeners.forEach((listener) => listener());
+  reviewed.set(next);
 }
 
 export function getSinceYouLeftLastReviewedAt(origin: string): number | null {
   const key = normalizeOriginKey(origin);
   if (!key) return null;
-  const value = reviewedByOrigin[key];
+  const value = reviewed.get()[key];
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
 
@@ -200,7 +159,7 @@ export function markSinceYouLeftReviewed(origin: string, timestamp: number = Dat
       : Date.now();
   if (!key) return ts;
   persistReviewedMap({
-    ...reviewedByOrigin,
+    ...reviewed.get(),
     [key]: ts,
   });
   return ts;
@@ -208,17 +167,10 @@ export function markSinceYouLeftReviewed(origin: string, timestamp: number = Dat
 
 export function clearSinceYouLeftHistory(origin: string): void {
   const key = normalizeOriginKey(origin);
-  if (!key || !(key in reviewedByOrigin)) return;
-  const next = { ...reviewedByOrigin };
+  if (!key || !(key in reviewed.get())) return;
+  const next = { ...reviewed.get() };
   delete next[key];
   persistReviewedMap(next);
-}
-
-export function subscribeSinceYouLeft(listener: () => void) {
-  sinceYouLeftListeners.add(listener);
-  return () => {
-    sinceYouLeftListeners.delete(listener);
-  };
 }
 
 export function useSinceYouLeftLastReviewedAt(origin: string): number | null {

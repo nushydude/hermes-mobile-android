@@ -2,6 +2,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { SecureRequestModal } from "./src/components/SecureRequestModal";
+import { ErrorBoundary, LEAVE_CHAT } from "./src/components/ErrorBoundary";
 import { useAppStore } from "./src/state";
 import { colors } from "./src/theme";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
@@ -34,9 +35,15 @@ export default function App() {
               aria-hidden={!!active}
               style={{ flex: 1, display: active ? "none" : "flex" }}
             >
-              <HomeScreen onSetup={explainSetup} />
+              <ErrorBoundary name="Home">
+                <HomeScreen onSetup={explainSetup} />
+              </ErrorBoundary>
             </View>
-            {active ? <ChatScreen onSetup={explainSetup} /> : null}
+            {active ? (
+              <ErrorBoundary name="This chat" leave={LEAVE_CHAT} resetKey={active}>
+                <ChatScreen onSetup={explainSetup} />
+              </ErrorBoundary>
+            ) : null}
           </>
         )}
         <SecureRequestModal />

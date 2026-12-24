@@ -16,7 +16,7 @@ import {
   sessionUrl,
   taskTerminalKey,
 } from "./notificationCore";
-import { getMonitorMode, subscribeMonitorMode } from "./preferences";
+import { getMonitorMode, isMonitorModeKnown, subscribeMonitorMode } from "./preferences";
 import { notificationText, notificationLiteral } from "./notificationText";
 import { monitorStatus } from "./components/monitorStatus";
 import { formatMonitorPulse } from "./components/monitorPulse";
@@ -653,7 +653,10 @@ function reconcileService() {
     clearedMissionSnapshot = false;
   }
   const mode = getMonitorMode();
-  if (mode === "off") return stopService();
+  if (mode === "off") {
+    if (isMonitorModeKnown()) stopService();
+    return;
+  }
   const pulse = formatMonitorPulse(state);
   const nextPulseKey = `${pulse.title}\0${pulse.body}`;
   const busy = pulse.runningCount > 0 || pulse.urgentCount > 0;

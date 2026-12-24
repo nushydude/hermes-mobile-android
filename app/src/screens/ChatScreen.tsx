@@ -55,6 +55,7 @@ import {
 } from "../state";
 import { historyRowKey } from "../state/reducer";
 import { colors } from "../theme";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { Button, Card, ui } from "../components/UI";
 import { extractImages, extractUserImages, isUnsavedImage } from "../components/images";
 import {
@@ -208,6 +209,15 @@ const SAFE_MARKDOWN_IMAGE_PROPS: Record<string, unknown> = {
   defaultImageHandler: "",
 };
 
+const unreadableRow = (kind: string) => (
+  <Text style={[ui.muted, { padding: 8 }]}>
+    {kind === "prompt"
+      ? "Hermes is waiting for an answer that this app could not show. Answer it on your PC."
+      : kind === "local"
+        ? "This message could not be shown. It is kept on this phone."
+        : "This message could not be shown. It is still in the chat on your PC."}
+  </Text>
+);
 const MarkdownInlineImage = memo(function MarkdownInlineImage({
   uri,
   alt,
@@ -456,23 +466,25 @@ const StreamingMessage = memo(function StreamingMessage({
           <Ionicons name="sparkles" size={14} color={colors.accent} />
           <Text style={{ color: colors.accent, fontWeight: "700", fontSize: 12 }}>Hermes</Text>
         </View>
-        {settled.map((block, index) => (
-          <MarkdownBlock
-            key={index}
-            content={block}
-            searchQuery={searchQuery}
-            revealedImageUrls={revealedImageUrls}
-            onRevealImage={onRevealImage}
-          />
-        ))}
-        {!!tail && (
-          <MarkdownBlock
-            content={tail}
-            searchQuery={searchQuery}
-            revealedImageUrls={revealedImageUrls}
-            onRevealImage={onRevealImage}
-          />
-        )}
+        <ErrorBoundary name="Message" fallback={unreadableRow("live")} resetKey={liveText}>
+          {settled.map((block, index) => (
+            <MarkdownBlock
+              key={index}
+              content={block}
+              searchQuery={searchQuery}
+              revealedImageUrls={revealedImageUrls}
+              onRevealImage={onRevealImage}
+            />
+          ))}
+          {!!tail && (
+            <MarkdownBlock
+              content={tail}
+              searchQuery={searchQuery}
+              revealedImageUrls={revealedImageUrls}
+              onRevealImage={onRevealImage}
+            />
+          )}
+        </ErrorBoundary>
         <View
           style={{
             flexDirection: "row",
@@ -1592,35 +1604,42 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   const renderTimelineItem = useCallback(
     ({ item }: { item: TimelineItem }) => {
       conversationDiagnostics.countRender("timeline_item");
-      return item === STREAMING_ITEM ? (
-        <StreamingMessage
-          sessionId={id}
-          onActions={onActions}
-          searchQuery={findOpen ? findQuery : ""}
-          focused={findOpen && !!findQuery.trim() && item.key === findKey}
-        />
-      ) : item.kind === "message" ? (
-        <Message
-          value={item.value}
-          sessionId={id}
-          showActivity={showActivity}
-          onReadReply={onReadReply}
-          onActions={onActions}
-          searchQuery={findOpen ? findQuery : ""}
-          focused={findOpen && !!findQuery.trim() && item.key === findKey}
-        />
-      ) : item.kind === "local" ? (
-        <LocalMessage
-          value={item.value}
-          sessionId={id}
-          onActions={onActions}
-          searchQuery={findOpen ? findQuery : ""}
-          focused={findOpen && !!findQuery.trim() && item.key === findKey}
-        />
-      ) : item.kind === "prompt" ? (
-        <Prompt value={item.value} id={id} endpointEpoch={endpointEpoch} />
-      ) : (
-        <Activity value={item.value} sessionId={id} />
+      const row =
+        item === STREAMING_ITEM ? (
+          <StreamingMessage
+            sessionId={id}
+            onActions={onActions}
+            searchQuery={findOpen ? findQuery : ""}
+            focused={findOpen && !!findQuery.trim() && item.key === findKey}
+          />
+        ) : item.kind === "message" ? (
+          <Message
+            value={item.value}
+            sessionId={id}
+            showActivity={showActivity}
+            onReadReply={onReadReply}
+            onActions={onActions}
+            searchQuery={findOpen ? findQuery : ""}
+            focused={findOpen && !!findQuery.trim() && item.key === findKey}
+          />
+        ) : item.kind === "local" ? (
+          <LocalMessage
+            value={item.value}
+            sessionId={id}
+            onActions={onActions}
+            searchQuery={findOpen ? findQuery : ""}
+            focused={findOpen && !!findQuery.trim() && item.key === findKey}
+          />
+        ) : item.kind === "prompt" ? (
+          <Prompt value={item.value} id={id} endpointEpoch={endpointEpoch} />
+        ) : (
+          <Activity value={item.value} sessionId={id} />
+        );
+      // One row that cannot be drawn must not take the whole chat with it.
+      return (
+        <ErrorBoundary name="Message" fallback={unreadableRow(item.kind)} resetKey={item.value}>
+          {row}
+        </ErrorBoundary>
       );
     },
     [id, endpointEpoch, showActivity, onReadReply, onActions, findOpen, findQuery, findKey],
