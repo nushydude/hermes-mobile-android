@@ -1,34 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
-import { CommandRisk, useCommandRisk } from "./CommandRisk";
+import type { AgentRequest } from "./agentRequest";
+import { useCommandRisk } from "./CommandRisk";
+import { RequestAnswer, type LockClarifyOutcome } from "./RequestAnswer";
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
 
-export interface AttentionItem {
+export interface AttentionItem extends AgentRequest {
   sessionId: string;
   sessionTitle: string;
   promptId: string;
-  kind: "approval" | "clarify";
-  command?: string;
-  description?: string;
-  question?: string;
-  choices?: unknown[];
-  multiSelect?: boolean;
-  questions?: Array<{ id?: string; question: string; choices?: unknown[]; locked?: boolean }>;
   executionGeneration?: number;
   origin?: string;
   source?: "canonical" | "legacy";
   verified?: boolean;
   stale?: boolean;
   lastCheckedAt?: number | null;
-}
-
-export interface LockClarifyOutcome {
-  locked: boolean;
-  expired: boolean;
-  remaining?: number;
 }
 
 export interface AttentionInboxSheetProps {
@@ -56,46 +45,7 @@ export interface AttentionInboxSheetProps {
   onApprovalViewed?: (sessionId: string, promptId: string) => void;
 }
 
-interface NormalizedChoice {
-  value: string;
-  label: string;
-}
-
 const DANGER_SURFACE = "#331E21";
-const MONO_FONT = Platform.select({
-  ios: "Menlo",
-  android: "monospace",
-  default: "monospace",
-});
-
-const DEFAULT_APPROVAL_CHOICES: readonly NormalizedChoice[] = [
-  { value: "once", label: "Allow once" },
-  { value: "deny", label: "Deny" },
-];
-
-function normalizeChoices(raw?: unknown[]): NormalizedChoice[] {
-  if (!Array.isArray(raw)) return [];
-  const result: NormalizedChoice[] = [];
-  for (const choice of raw) {
-    if (typeof choice === "string") {
-      const trimmed = choice.trim();
-      if (trimmed) result.push({ value: trimmed, label: trimmed });
-      continue;
-    }
-    if (choice && typeof choice === "object") {
-      const record = choice as Record<string, unknown>;
-      const value = String(record.value ?? record.id ?? record.label ?? "").trim();
-      const label = String(record.label ?? value).trim();
-      if (value) result.push({ value, label: label || value });
-    }
-  }
-  return result;
-}
-
-function isDenyChoice(choice: NormalizedChoice): boolean {
-  const token = `${choice.value} ${choice.label}`.toLowerCase();
-  return token.includes("deny") || token.includes("reject") || token.includes("cancel");
-}
 
 function hasValidGeneration(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -120,113 +70,27 @@ function AttentionItemCard({
   ) => Promise<LockClarifyOutcome | void>;
   onRevalidateItem?: (item: AttentionItem) => Promise<void>;
 }) {
-  const [answer, setAnswer] = useState("");
-  const [selectedChoices, setSelectedChoices] = useState<string[]>([]);
-  const [batchAnswers, setBatchAnswers] = useState<Record<string, string>>({});
-  const [locallyLockedIds, setLocallyLockedIds] = useState<string[]>([]);
-  const [lockFeedback, setLockFeedback] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
+  const [checking, setChecking] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  useEffect(() => {
-    setAnswer("");
-    setSelectedChoices([]);
-    setBatchAnswers({});
-    setLocallyLockedIds([]);
-    setLockFeedback(null);
-    setErrorText(null);
-  }, [item.sessionId, item.promptId, item.executionGeneration]);
-
   const isApproval = item.kind === "approval";
-  const isBatchClarify = !isApproval && Array.isArray(item.questions) && item.questions.length > 1;
-  const singleQuestion = !isApproval && !isBatchClarify ? item.questions?.[0] : undefined;
-  const singleQuestionText =
-    item.question || singleQuestion?.question || item.description || "Hermes needs your input.";
-  const parsedChoices = normalizeChoices(
-    item.choices && item.choices.length > 0 ? item.choices : singleQuestion?.choices,
-  );
-  const effectiveApprovalChoices =
-    parsedChoices.length > 0 ? parsedChoices : [...DEFAULT_APPROVAL_CHOICES];
   const risk = useCommandRisk(item.command);
 
   const isStale = item.stale === true;
   const isAuthoritative =
     !isStale && item.verified === true && hasValidGeneration(item.executionGeneration);
-  const actionsDisabled = busy || !isAuthoritative;
 
-  const runAction = async (fn: () => Promise<void>) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
+  const handleRevalidate = async () => {
+    if (!onRevalidateItem || checking) return;
+    setChecking(true);
     setErrorText(null);
-    setLockFeedback(null);
     try {
-      await fn();
+      await onRevalidateItem(item);
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : String(err));
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      setChecking(false);
     }
-  };
-
-  const handleApprovalChoice = (value: string) => {
-    if (!isAuthoritative) return;
-    void runAction(() => onRespondApproval(item, value));
-  };
-
-  const handleClarifyChoice = (value: string) => {
-    if (!isAuthoritative) return;
-    if (item.multiSelect) {
-      setSelectedChoices((prev) =>
-        prev.includes(value) ? prev.filter((x) => x !== value) : [...prev, value],
-      );
-      return;
-    }
-    void runAction(() => onRespondClarify(item, value));
-  };
-
-  const handleClarifySubmit = () => {
-    if (!isAuthoritative) return;
-    const payload = item.multiSelect
-      ? [...selectedChoices, answer.trim()].filter(Boolean).join(", ")
-      : answer.trim();
-    if (!payload) return;
-    void runAction(() => onRespondClarify(item, payload));
-  };
-
-  const handleLockQuestion = (questionId: string, questionAnswer: string) => {
-    if (!onLockClarify || !isAuthoritative) return;
-    const trimmed = questionAnswer.trim();
-    if (!trimmed) return;
-    void runAction(async () => {
-      const outcome = await onLockClarify(item, questionId, trimmed);
-      if (!outcome) return;
-      if (outcome.expired) {
-        setErrorText("This question prompt has expired and could not be locked.");
-        return;
-      }
-      if (outcome.locked) {
-        setLocallyLockedIds((prev) => (prev.includes(questionId) ? prev : [...prev, questionId]));
-        if (typeof outcome.remaining === "number") {
-          setLockFeedback(
-            outcome.remaining > 0
-              ? `Answer locked · ${outcome.remaining} ${outcome.remaining === 1 ? "question" : "questions"} remaining`
-              : "All questions locked.",
-          );
-        } else {
-          setLockFeedback("Answer locked.");
-        }
-        return;
-      }
-      setErrorText("Could not lock answer. Revalidate or open chat.");
-    });
-  };
-
-  const handleRevalidate = () => {
-    if (!onRevalidateItem) return;
-    void runAction(() => onRevalidateItem(item));
   };
 
   return (
@@ -284,184 +148,32 @@ function AttentionItemCard({
           <View style={styles.verificationActions}>
             {onRevalidateItem ? (
               <Button
-                label={busy ? "Revalidating…" : "Revalidate"}
+                label={checking ? "Revalidating…" : "Revalidate"}
                 secondary
-                disabled={busy}
-                onPress={handleRevalidate}
+                disabled={checking}
+                onPress={() => void handleRevalidate()}
               />
             ) : null}
             <Button
               label="Open chat"
               secondary
-              disabled={busy}
+              disabled={checking}
               onPress={() => onJumpToSession(item.sessionId)}
             />
           </View>
         </View>
       ) : null}
 
-      {isApproval ? (
-        <>
-          {item.description ? (
-            <Text selectable style={ui.text}>
-              {item.description}
-            </Text>
-          ) : null}
-
-          {item.command ? (
-            <View style={styles.commandBox}>
-              <CommandRisk risk={risk} />
-              <Text selectable style={styles.commandText}>
-                {item.command}
-              </Text>
-            </View>
-          ) : (
-            <>
-              {!item.description ? <Text style={ui.text}>Command approval requested.</Text> : null}
-              <CommandRisk risk={risk} />
-            </>
-          )}
-
-          <View style={styles.choicesWrap}>
-            {effectiveApprovalChoices.map((choice) => (
-              <Button
-                key={choice.value}
-                label={choice.label}
-                secondary={isDenyChoice(choice)}
-                disabled={actionsDisabled}
-                onPress={() => handleApprovalChoice(choice.value)}
-              />
-            ))}
-          </View>
-        </>
-      ) : isBatchClarify && item.questions ? (
-        <View style={styles.batchList}>
-          {item.questions.map((sub, idx) => {
-            const qId = sub.id ?? String(idx);
-            const subChoices = normalizeChoices(sub.choices);
-            const value = batchAnswers[qId] ?? "";
-            const isLocked = !!sub.locked || locallyLockedIds.includes(qId);
-
-            return (
-              <View key={qId} style={styles.batchQuestionBox}>
-                <View style={styles.batchQuestionHeader}>
-                  <Text style={styles.batchQuestionIndex}>Q{idx + 1}</Text>
-                  <Text selectable style={styles.batchQuestionText}>
-                    {sub.question}
-                  </Text>
-                  {isLocked ? (
-                    <View style={styles.lockedBadge}>
-                      <Ionicons name="lock-closed" size={11} color={colors.accent} />
-                      <Text style={styles.lockedBadgeText}>Locked</Text>
-                    </View>
-                  ) : null}
-                </View>
-
-                {subChoices.length > 0 && !isLocked ? (
-                  <View style={styles.choicesWrap}>
-                    {subChoices.map((choice) => (
-                      <Button
-                        key={choice.value}
-                        label={choice.label}
-                        secondary={value !== choice.value}
-                        disabled={actionsDisabled}
-                        onPress={() =>
-                          setBatchAnswers((prev) => ({ ...prev, [qId]: choice.value }))
-                        }
-                      />
-                    ))}
-                  </View>
-                ) : null}
-
-                {!isLocked ? (
-                  <View style={styles.batchInputRow}>
-                    <TextInput
-                      accessibilityLabel={`Answer for question ${idx + 1}`}
-                      value={value}
-                      onChangeText={(text) => setBatchAnswers((prev) => ({ ...prev, [qId]: text }))}
-                      placeholder="Your answer"
-                      placeholderTextColor={colors.muted}
-                      editable={!actionsDisabled}
-                      style={[ui.input, styles.batchInput]}
-                    />
-                    {onLockClarify ? (
-                      <Button
-                        label="Lock"
-                        secondary
-                        disabled={actionsDisabled || !value.trim()}
-                        onPress={() => handleLockQuestion(qId, value)}
-                      />
-                    ) : null}
-                  </View>
-                ) : null}
-              </View>
-            );
-          })}
-
-          <Button
-            label="Submit answers"
-            disabled={
-              actionsDisabled || Object.values(batchAnswers).every((entry) => !entry.trim())
-            }
-            onPress={() => {
-              if (!isAuthoritative) return;
-              const combined = item
-                .questions!.map((sub, idx) => {
-                  const qId = sub.id ?? String(idx);
-                  const val = (batchAnswers[qId] ?? "").trim();
-                  return val ? `${sub.question}: ${val}` : "";
-                })
-                .filter(Boolean)
-                .join("\n");
-              if (!combined) return;
-              void runAction(() => onRespondClarify(item, combined));
-            }}
-          />
-        </View>
-      ) : (
-        <>
-          <Text selectable style={ui.text}>
-            {singleQuestionText}
-          </Text>
-
-          {parsedChoices.length > 0 ? (
-            <View style={styles.choicesWrap}>
-              {parsedChoices.map((choice) => {
-                const isSelected = selectedChoices.includes(choice.value);
-                return (
-                  <Button
-                    key={choice.value}
-                    label={`${isSelected ? "✓ " : ""}${choice.label}`}
-                    secondary={!isSelected}
-                    disabled={actionsDisabled}
-                    onPress={() => handleClarifyChoice(choice.value)}
-                  />
-                );
-              })}
-            </View>
-          ) : null}
-
-          <TextInput
-            accessibilityLabel="Your answer"
-            value={answer}
-            onChangeText={setAnswer}
-            placeholder="Type your answer"
-            placeholderTextColor={colors.muted}
-            editable={!actionsDisabled}
-            style={ui.input}
-          />
-          <Button
-            label="Answer"
-            disabled={
-              actionsDisabled ||
-              (item.multiSelect ? selectedChoices.length === 0 && !answer.trim() : !answer.trim())
-            }
-            onPress={handleClarifySubmit}
-          />
-        </>
-      )}
-
-      {lockFeedback ? <Text style={styles.lockFeedbackText}>{lockFeedback}</Text> : null}
+      <RequestAnswer
+        // A new request, or the same one in a later run, starts without the earlier answer.
+        key={`${item.sessionId}:${item.promptId}:${item.executionGeneration}`}
+        request={item}
+        risk={risk}
+        disabled={checking || !isAuthoritative}
+        onApprove={(choice) => onRespondApproval(item, choice)}
+        onAnswer={(answer) => onRespondClarify(item, answer)}
+        onLock={onLockClarify && ((questionId, answer) => onLockClarify(item, questionId, answer))}
+      />
 
       {errorText ? (
         <Text accessibilityRole="alert" style={styles.errorText}>
@@ -750,79 +462,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 8,
-  },
-  commandBox: {
-    backgroundColor: colors.bg,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 11,
-    gap: 8,
-  },
-  commandText: {
-    color: colors.text,
-    fontFamily: MONO_FONT,
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  choicesWrap: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  batchList: {
-    gap: 10,
-  },
-  batchQuestionBox: {
-    backgroundColor: colors.bg,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 10,
-    gap: 8,
-  },
-  batchQuestionHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  batchQuestionIndex: {
-    color: colors.lavender,
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  batchQuestionText: {
-    flex: 1,
-    color: colors.text,
-    fontSize: 13.5,
-    fontWeight: "600",
-  },
-  lockedBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-    backgroundColor: colors.accentSurface,
-  },
-  lockedBadgeText: {
-    color: colors.accent,
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  batchInputRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  batchInput: {
-    flex: 1,
-  },
-  lockFeedbackText: {
-    color: colors.accent,
-    fontSize: 12.5,
-    fontWeight: "600",
   },
   errorText: {
     color: colors.danger,

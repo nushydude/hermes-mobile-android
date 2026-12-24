@@ -28,6 +28,7 @@ import { alertSecureRequest, notifyEvent, reconcileSnapshot } from "../notificat
 import { limitedText } from "./voiceHttp";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
 import { canDenyFromAlert } from "../notificationCore";
+import { isQuestionPrompt } from "../components/agentRequest";
 import { buildVersion } from "../buildVersion";
 import { vpnStatus } from "./vpnStatus";
 
@@ -133,13 +134,6 @@ function extractPromptChoices(choices: unknown): string[] {
           : "",
     )
     .filter((v) => v.length > 0);
-}
-function isClarifyPromptRecord(prompt: Record<string, unknown>): boolean {
-  return (
-    Boolean(prompt.question) ||
-    Array.isArray(prompt.questions) ||
-    String(prompt.kind ?? prompt.type ?? "").includes("clarify")
-  );
 }
 function prependTranscriptRows(older: unknown[], current: unknown[]) {
   const existing = new Set(current.map(historyRowKey));
@@ -2999,7 +2993,7 @@ export class AppManager {
       canonicalSessionId = snapshot.session_id ?? attached?.session_id ?? sessionId;
     }
 
-    const isClarify = isClarifyPromptRecord(prompt);
+    const isClarify = isQuestionPrompt(prompt);
     if (kind === "approval" && isClarify) throw new Error("Prompt is not an approval request.");
     if (kind === "clarify" && !isClarify) throw new Error("Prompt is not a clarification request.");
 

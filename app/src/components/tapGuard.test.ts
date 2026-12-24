@@ -1,0 +1,15 @@
+import { expect, it } from "vitest";
+import { createTapGuard, DOUBLE_TAP_MS } from "./tapGuard";
+
+it("ignores taps that follow a counted tap too closely, and only those", () => {
+  let time = 0;
+  const isSecondTap = createTapGuard(() => time);
+  expect(isSecondTap()).toBe(false);
+  time = DOUBLE_TAP_MS - 1;
+  expect(isSecondTap()).toBe(true);
+  // An ignored tap does not extend the wait.
+  time = DOUBLE_TAP_MS;
+  expect(isSecondTap()).toBe(false);
+  time += 1;
+  expect(isSecondTap()).toBe(true);
+});

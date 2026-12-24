@@ -21,6 +21,7 @@ import { SettingsScreen } from "./SettingsScreen";
 import { OpsScreen } from "./OpsScreen";
 import { Button, Card, ui } from "../components/UI";
 import { MissionStrip } from "../components/MissionStrip";
+import { readAgentRequest } from "../components/agentRequest";
 import { AttentionInboxSheet, type AttentionItem } from "../components/AttentionInboxSheet";
 import { BriefingSheet } from "../components/BriefingSheet";
 import { Sheet } from "../components/Sheet";
@@ -305,25 +306,6 @@ function HomeContent({
         const promptId = String(p.prompt_id ?? p.id ?? "").trim();
         if (!promptId) continue;
         const key = `${sid}:${promptId}`;
-        const kind: "approval" | "clarify" =
-          !!p.question || String(p.kind ?? p.type ?? "").includes("clarify")
-            ? "clarify"
-            : "approval";
-        const questions = Array.isArray(p.questions)
-          ? p.questions
-              .filter(
-                (q): q is Record<string, unknown> =>
-                  !!q &&
-                  typeof q === "object" &&
-                  typeof (q as Record<string, unknown>).question === "string",
-              )
-              .map((q) => ({
-                ...(typeof q.id === "string" ? { id: q.id } : {}),
-                question: q.question as string,
-                ...(Array.isArray(q.choices) ? { choices: q.choices } : {}),
-                ...(typeof q.locked === "boolean" ? { locked: q.locked } : {}),
-              }))
-          : undefined;
         const promptGen =
           typeof p.execution_generation === "number" &&
           Number.isSafeInteger(p.execution_generation) &&
@@ -335,15 +317,7 @@ function HomeContent({
           sessionId: sid,
           sessionTitle: titleFor(sid),
           promptId,
-          kind,
-          ...(typeof p.command === "string" && p.command ? { command: p.command } : {}),
-          ...(typeof p.description === "string" && p.description
-            ? { description: p.description }
-            : {}),
-          ...(typeof p.question === "string" && p.question ? { question: p.question } : {}),
-          ...(Array.isArray(p.choices) ? { choices: p.choices } : {}),
-          ...(typeof p.multi_select === "boolean" ? { multiSelect: p.multi_select } : {}),
-          ...(questions && questions.length > 0 ? { questions } : {}),
+          ...readAgentRequest(p),
           ...(promptGen !== undefined ? { executionGeneration: promptGen } : {}),
           origin,
           source: "canonical",

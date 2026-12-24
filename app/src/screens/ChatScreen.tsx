@@ -90,7 +90,9 @@ import { TaskTray } from "../components/TaskTray";
 import { TaskRequestFences } from "../components/taskRequestFence";
 import { taskStore } from "../state/taskStore";
 import { fleetStore } from "../state/fleetStore";
-import { CommandRisk, useCommandRisk } from "../components/CommandRisk";
+import { readAgentRequest } from "../components/agentRequest";
+import { useCommandRisk } from "../components/CommandRisk";
+import { RequestAnswer } from "../components/RequestAnswer";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { chatStatus, formatUsage, localMessageStatusLabel } from "../components/status";
@@ -804,13 +806,12 @@ function Prompt({
   id: string;
   endpointEpoch: number;
 }) {
-  const p = obj(value),
-    [answer, setAnswer] = useState(""),
-    [selected, setSelected] = useState<string[]>([]),
-    promptId = String(p.prompt_id ?? p.id ?? ""),
-    clarify = !!p.question || String(p.kind ?? p.type).includes("clarify");
-  const choices = Array.isArray(p.choices) ? p.choices : [];
-  const risk = useCommandRisk(p.command);
+  const p = obj(value);
+  const promptId = String(p.prompt_id ?? p.id ?? "");
+  const request = useMemo(() => readAgentRequest(value), [value]);
+  const clarify = request.kind === "clarify";
+  const connected = useAppStore((state) => state.connection === "ready");
+  const risk = useCommandRisk(request.command);
   useEffect(() => {
     if (!clarify && promptId) {
       fleetStore.markApprovalReceived(id, promptId, endpointEpoch);
@@ -827,63 +828,17 @@ function Prompt({
       <Text style={{ color: colors.warning, fontWeight: "700" }}>
         {clarify ? "Question from Hermes" : "Approval needed"}
       </Text>
-      {!clarify && <CommandRisk risk={risk} />}
-      <Text selectable style={ui.text}>
-        {text(p.question ?? p.description ?? p.command) || "Action requires your response."}
-      </Text>
-      {!!p.command && !!p.description && (
-        <Text selectable style={ui.muted}>
-          {String(p.command)}
-        </Text>
-      )}
-      <View style={[ui.row, { flexWrap: "wrap" }]}>
-        {choices.map((choice: any, i: number) => {
-          const v =
-            typeof choice === "string"
-              ? choice
-              : String(choice.value ?? choice.id ?? choice.label ?? "");
-          return (
-            <Button
-              key={i}
-              label={`${selected.includes(v) ? "✓ " : ""}${typeof choice === "string" ? choice : String(choice.label ?? v)}`}
-              secondary
-              onPress={() => {
-                if (clarify && p.multi_select) {
-                  setSelected((old) =>
-                    old.includes(v) ? old.filter((x) => x !== v) : [...old, v],
-                  );
-                  return;
-                }
-                void (
-                  clarify
-                    ? appManager.respondClarify(id, promptId, v)
-                    : appManager.respondApproval(id, promptId, v)
-                ).catch((e) => Alert.alert("Could not respond", String(e)));
-              }}
-            />
-          );
-        })}
-      </View>
-      {clarify && (
-        <>
-          <TextInput
-            accessibilityLabel="Your answer"
-            value={answer}
-            onChangeText={setAnswer}
-            placeholder="Your answer"
-            placeholderTextColor={colors.muted}
-            style={ui.input}
-          />
-          <Button
-            label="Answer"
-            onPress={() =>
-              void appManager
-                .respondClarify(id, promptId, p.multi_select ? selected.join(", ") : answer)
-                .catch((e) => Alert.alert("Could not respond", String(e)))
-            }
-          />
-        </>
-      )}
+      <RequestAnswer
+        key={`${id}:${promptId}:${p.execution_generation}`}
+        request={request}
+        risk={risk}
+        disabled={!connected}
+        onApprove={(choice) => appManager.respondApproval(id, promptId, choice)}
+        onAnswer={(answer) => appManager.respondClarify(id, promptId, answer)}
+        onLock={(questionId, answer) =>
+          appManager.lockClarifyQuestion(id, promptId, questionId, { answer })
+        }
+      />
     </Card>
   );
 }

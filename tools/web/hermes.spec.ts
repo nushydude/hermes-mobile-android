@@ -947,6 +947,74 @@ test("renders Since you left briefing at 320px with partial coverage and explici
   await expect(sheet.getByRole("button", { name: "Clear history" })).toBeEnabled();
 });
 
+test("approvals and questions send one plain answer from Chat and from the Inbox", async ({
+  page,
+}) => {
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-prompt-answer", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  await page.setViewportSize({ width: 360, height: 900 });
+  /** Tap a button, then 100 ms later tap `next`, which some screen sizes put in the same place. */
+  const doubleTap = async (button: Locator, next: string) => {
+    // A deliberate tap comes later than the second tap of a double tap.
+    await page.waitForTimeout(650);
+    await button.evaluate(async (element, next) => {
+      const screen = element.closest("[role=dialog]") ?? document;
+      (element as HTMLElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const second = screen.querySelector<HTMLElement>(`[role=button][aria-label="${next}"]`);
+      if (!second) throw new Error(`No ${next} button for the second tap`);
+      second.click();
+    }, next);
+  };
+
+  // The same card answers in both places. "Always" needs a second step.
+  for (const place of ["Chat", "Inbox"]) {
+    answers.length = 0;
+    await page.goto("/?scenario=approvals");
+    if (place === "Inbox") await page.getByRole("button", { name: /Open attention inbox/ }).click();
+    else await page.getByRole("button", { name: /Open Design review/ }).click();
+    const root = place === "Inbox" ? page.getByRole("dialog") : page;
+    const always = root.getByRole("button", { name: "Always allow…" });
+    for (const next of ["Always allow", "Back"]) {
+      await doubleTap(always, next);
+      await expect(root.getByText("Always allow commands like this?")).toBeVisible();
+      expect(answers).toEqual([]);
+      if (next === "Back") break;
+      await page.waitForTimeout(650);
+      await root.getByRole("button", { name: "Back", exact: true }).click();
+    }
+    // The next request moves up.
+    await doubleTap(root.getByRole("button", { name: "Always allow", exact: true }), "Allow once");
+    await expect(always).toHaveCount(0);
+    await expect(root.getByRole("button", { name: "Always allow", exact: true })).toHaveCount(0);
+    expect(answers).toEqual([{ promptId: "apr-match", answer: "always" }]);
+
+    // A gateway that names no choices still gets the two safe ones.
+    const once = root.getByRole("button", { name: "Allow once" });
+    await expect(once).toHaveCount(2);
+    await doubleTap(once.first(), "Allow once");
+    await expect(once).toHaveCount(1);
+    expect(answers.slice(1)).toEqual([{ promptId: "apr-none", answer: "once" }]);
+  }
+
+  // An empty answer needs the separate Skip.
+  answers.length = 0;
+  await page.goto("/?scenario=approvals");
+  await page.getByRole("button", { name: /Open Travel planning/ }).click();
+  const answer = page.getByRole("button", { name: "Answer", exact: true });
+  await expect(answer).toBeDisabled();
+  await page.getByRole("textbox", { name: "Your answer" }).fill("  ");
+  await expect(answer).toBeDisabled();
+  await page.getByRole("button", { name: "Skip" }).dblclick();
+  await expect(answer).toHaveCount(0);
+  expect(answers).toEqual([{ promptId: "ask-1", answer: "" }]);
+});
+
 test("every approval has a risk line in Chat and in the Inbox", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 900 });
   await page.goto("/?scenario=approvals");

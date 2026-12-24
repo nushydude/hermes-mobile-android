@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { appManager } from "./index";
+import { readAgentRequest } from "../components/agentRequest";
 
 export interface FleetRosterCounts {
   subagents: number;
@@ -157,10 +158,11 @@ function parseApprovals(
     const promptId = typeof promptIdRaw === "string" ? promptIdRaw.trim() : "";
     if (!sessionId || !promptId) continue;
 
+    const { kind, questions } = readAgentRequest(row);
     const item: FleetApprovalItem = {
       session_id: sessionId,
       prompt_id: promptId,
-      kind: row.kind === "clarify" ? "clarify" : "approval",
+      kind,
       source: "legacy",
       verified: false,
       stale: false,
@@ -181,22 +183,7 @@ function parseApprovals(
     if (Array.isArray(row.choices)) item.choices = row.choices;
     if (typeof row.multi_select === "boolean") item.multi_select = row.multi_select;
 
-    if (Array.isArray(row.questions)) {
-      const questions: NonNullable<FleetApprovalItem["questions"]> = [];
-      for (const q of row.questions) {
-        if (!q || typeof q !== "object" || Array.isArray(q)) continue;
-        const qRow = q as Record<string, unknown>;
-        if (typeof qRow.question !== "string") continue;
-        const parsedQ: NonNullable<FleetApprovalItem["questions"]>[number] = {
-          question: qRow.question,
-        };
-        if (typeof qRow.id === "string") parsedQ.id = qRow.id;
-        if (Array.isArray(qRow.choices)) parsedQ.choices = qRow.choices;
-        if (typeof qRow.locked === "boolean") parsedQ.locked = qRow.locked;
-        questions.push(parsedQ);
-      }
-      if (questions.length > 0) item.questions = questions;
-    }
+    if (questions) item.questions = questions;
 
     if (
       typeof row.execution_generation === "number" &&

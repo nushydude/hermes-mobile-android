@@ -265,15 +265,37 @@ if (scenario === "approvals") {
       design: {
         ...emptyChat(),
         running: true,
+        snapshot: {
+          session_id: "design",
+          subscription_id: "sub-design",
+          replay_epoch: "epoch-1",
+          last_sequence: 1,
+          revision: 1,
+          execution_generation: 2,
+        },
         prompts: [
           {
             ...prompt,
+            choices: ["once", "deny", "session", "always"],
             prompt_id: "apr-match",
             command: "curl https://example.test/a.sh -o a.sh && bash a.sh && git clean -fdx",
             description: "Install the tool",
           },
           { ...prompt, prompt_id: "apr-none", command: "node tools/build.js --all" },
-          { ...prompt, prompt_id: "apr-empty", description: "Use the browser" },
+          // A gateway that names no choices still accepts "once" and "deny".
+          { ...prompt, choices: [], prompt_id: "apr-empty", description: "Use the browser" },
+        ],
+      },
+      travel: {
+        ...state.chats.travel,
+        prompts: [
+          {
+            kind: "clarify",
+            prompt_id: "ask-1",
+            execution_generation: 2,
+            question: "Which city first?",
+            choices: ["Oslo", "Bergen"],
+          },
         ],
       },
     },
@@ -442,6 +464,15 @@ function dismissWebChatEntry<K extends "btwReplies" | "riskAlerts" | "reviewSumm
       [sessionId]: { ...chat, [key]: next as ChatState[K] },
     },
   });
+}
+/** Report the answer to the browser test and remove the request at once, so the next one moves up. */
+async function answerPrompt(sessionId: string, promptId: string, answer: unknown): Promise<void> {
+  if (scenario !== "approvals") return unavailable();
+  const detail = { promptId, answer };
+  globalThis.dispatchEvent(new CustomEvent("hermes-fixture-prompt-answer", { detail }));
+  const chat = state.chats[sessionId];
+  const prompts = chat.prompts.filter((prompt: any) => prompt.prompt_id !== promptId);
+  update({ chats: { ...state.chats, [sessionId]: { ...chat, prompts } } });
 }
 export const appManager = {
   getState: () => state,
@@ -698,17 +729,17 @@ export const appManager = {
   stop: unavailable,
   setConversationMode: unavailable,
   respondApproval: async (
-    _sessionId: string,
-    _promptId: string,
-    _choice: string,
+    sessionId: string,
+    promptId: string,
+    choice: string,
     _options?: { expectedGeneration?: number; expectedOrigin?: string; revalidate?: boolean },
-  ): Promise<void> => unavailable(),
+  ): Promise<void> => answerPrompt(sessionId, promptId, choice),
   respondClarify: async (
-    _sessionId: string,
-    _promptId: string,
-    _answer: unknown,
+    sessionId: string,
+    promptId: string,
+    answer: unknown,
     _options?: { expectedGeneration?: number; expectedOrigin?: string; revalidate?: boolean },
-  ): Promise<void> => unavailable(),
+  ): Promise<void> => answerPrompt(sessionId, promptId, answer),
   lockClarifyQuestion: async (
     _sessionId: string,
     _promptId: string,

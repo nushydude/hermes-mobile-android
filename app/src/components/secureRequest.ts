@@ -1,10 +1,10 @@
 import type { AppState, SecureRequest } from "../types";
+import { visibleText } from "./agentText";
 
 /** Agent text without blank runs that push it out of view or characters that reorder it. */
 const text = (value: unknown) =>
   typeof value === "string"
-    ? value
-        .replace(/[\u202a-\u202e\u2066-\u2069]/g, "\ufffd")
+    ? visibleText(value)
         .replace(/\r\n?/g, "\n")
         .replace(/\n\s*\n/g, "\n")
         .trim()

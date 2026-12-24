@@ -284,6 +284,13 @@ when that limit is reached, and offers exact-title lookup for older sessions. Lo
 therefore covers the loaded inventory, not unlimited gateway history. This refines PLAN.md's
 unqualified search requirement without changing the gateway or inventing RPC parameters.
 
+Approval scopes, **from the contract types, not from a live gateway**: `ApprovalChoice` is `once`,
+`session`, `always` or `deny`, and a request carries `pattern_key`, `allow_session` and
+`allow_permanent`. The app therefore says that `session` and `always` cover commands of the same kind.
+How far `always` reaches and where it is undone are not recorded in the contract, so the app says only
+that it is permanent, is not limited to the chat and cannot be undone from the phone. An empty
+`clarify.respond` answer means skipped.
+
 ## Refused sessions (24 December 2026, client behaviour)
 
 A JSON-RPC error in reply to `session.resume` is an answer about that session, so the client keeps
