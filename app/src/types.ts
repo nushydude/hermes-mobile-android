@@ -50,8 +50,11 @@ export interface ChatState {
   creating?: boolean;
   /** Error message when optimistic background creation failed. */
   createError?: string | null;
-  /** Options chosen when starting an optimistic new chat. */
-  createOptions?: { cwd?: string; model?: string; provider?: string };
+  /**
+   * Options chosen when starting an optimistic new chat. With the same request ID, the gateway answers
+   * a repeat with the chat that it already created.
+   */
+  createOptions?: { cwd?: string; model?: string; provider?: string; request_id?: string };
   todos?: Array<{ id?: string; content: string; status: string }>;
   riskAlerts?: Array<{
     id: string;

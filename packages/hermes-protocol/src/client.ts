@@ -564,7 +564,7 @@ export class CanonicalClient {
     const contract = this.descriptor?.session_create;
     if (!contract?.sources.includes("gui"))
       throw new Error("Gateway does not support GUI sessions");
-    const params: RecordValue = { ...options, source: "gui", request_id: this.id() };
+    const params: RecordValue = { request_id: this.id(), ...options, source: "gui" };
     if (contract.parameters.includes("client"))
       params.client = this.opts.clientIdentity ?? { name: "hermes-mobile", version: "0.1.0" };
     for (const key of Object.keys(params))

@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Send starts a chat that did not start (BL-089):** Send only showed the old error again. A start that got no answer is now repeated with the same request ID, so Hermes does not make a second, empty chat. The model and workspace are saved again if their first save failed.
 - **Home shows when a chat gets no updates (BL-086):** Hermes can refuse to open a chat again after a gap. The app now asks again, and its row says **No live updates** until it works.
 - **Each failure of a scheduled job can alert (BL-060):** The PC hook took a second failure of the same job for a repeat when no run ID was sent. The hook contract now lists the two failure hooks, and says that the installed Hermes does not send them yet.
 - **Less work for each key and each alert (BL-063):** Typing saves drafts at most twice a second instead of at every key. What was typed last is saved when you leave the app or change the gateway. Alerts no longer create their channels again or clean the list of shown alerts every time.

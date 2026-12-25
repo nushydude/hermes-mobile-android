@@ -85,6 +85,7 @@ function interruptUnstarted({ chats, drafts }: LocalWork): LocalWork {
   return { chats: next, drafts };
 }
 type Credentials = { version: 1; origin: string; token: string };
+type CreateOptions = NonNullable<ChatState["createOptions"]>;
 type StoredPage = { sessions: SessionRow[]; next_cursor?: string | null };
 const cacheKey = (origin: string) => `state:${origin}`;
 const usesTailscale = (origin: string) =>
@@ -279,6 +280,8 @@ export class AppManager {
   private cacheTimer: ReturnType<typeof setTimeout> | null = null;
   private draftTimer: ReturnType<typeof setTimeout> | null = null;
   private draftsUnsaved = false;
+  /** New chats whose model and workspace are in storage with their first text. */
+  private savedUnstarted = new Set<string>();
   private listTimer: ReturnType<typeof setTimeout> | null = null;
   private listRefreshedAt = -Infinity;
   /** Whether the list holds chats beyond the first page, which a refresh does not read again. */
@@ -2653,20 +2656,23 @@ export class AppManager {
   }
   private launchProvisionalCreate(
     provisionalId: string,
-    options: Record<string, unknown>,
+    options: CreateOptions,
     revision: number,
+    repeated = false,
   ): Promise<string> {
     const epoch = this.endpointEpoch;
     const client = this.requireClient();
-    const createOptions = {
-      ...(typeof options.cwd === "string" ? { cwd: options.cwd } : {}),
-      ...(typeof options.model === "string" ? { model: options.model } : {}),
-      ...(typeof options.provider === "string" ? { provider: options.provider } : {}),
-    };
     let promise!: Promise<string>;
     promise = (async () => {
+      let created = false;
       try {
-        let snapshot = await client.createSession(options);
+        let snapshot = await client.createSession(options).catch((error: unknown) => {
+          // The chat of the first try is gone, or another version of the app asked for it.
+          if (!repeated || !(error instanceof JsonRpcGatewayError)) throw error;
+          options = { ...options, request_id: randomUUID() };
+          return client.createSession(options);
+        });
+        created = true;
         if (this.endpointEpoch !== epoch || this.client !== client)
           throw new Error("Endpoint changed");
         let realId = snapshot.session_id;
@@ -2696,7 +2702,8 @@ export class AppManager {
         const drafts = { ...this.state.drafts };
         delete drafts[provisionalId];
         if (provisionalDraft) {
-          drafts[realId] = provisionalDraft;
+          // A repeat can lead to a chat that was used meanwhile.
+          drafts[realId] = [drafts[realId], provisionalDraft].filter(Boolean).join("\n\n");
           this.draftVersions.set(realId, (this.draftVersions.get(realId) ?? 0) + 1);
         }
         const sessions = this.upsertCreatedSessionRow(realId, snapshot as any, options);
@@ -2726,7 +2733,11 @@ export class AppManager {
               error instanceof Error && error.message
                 ? error.message
                 : "Could not start this chat.",
-            createOptions,
+            // Without an answer, the gateway may have created the chat. A refusal is an answer.
+            createOptions:
+              error instanceof JsonRpcGatewayError && !created
+                ? { ...options, request_id: undefined }
+                : options,
           });
           this.scheduleCache();
         } else if (this.endpointEpoch === epoch && this.state.chats[provisionalId]) {
@@ -2755,6 +2766,7 @@ export class AppManager {
       ...(typeof options.cwd === "string" ? { cwd: options.cwd } : {}),
       ...(typeof options.model === "string" ? { model: options.model } : {}),
       ...(typeof options.provider === "string" ? { provider: options.provider } : {}),
+      request_id: randomUUID(),
     };
     const { chats, drafts } = this.leaveUnstarted();
     this.update({
@@ -2771,7 +2783,7 @@ export class AppManager {
         },
       },
     });
-    const promise = this.launchProvisionalCreate(provisionalId, options, revision);
+    const promise = this.launchProvisionalCreate(provisionalId, createOptions, revision);
     return { provisionalId, promise };
   };
   retryCreateSession = (provisionalId: string) => {
@@ -2782,18 +2794,26 @@ export class AppManager {
     if (promoted) return Promise.resolve(promoted);
     const chat = this.state.chats[provisionalId];
     if (!chat) return Promise.reject(new Error("This chat is no longer open."));
-    const options: Record<string, unknown> = { ...(chat.createOptions ?? {}) };
-    this.setChat(provisionalId, { ...chat, creating: true, createError: null });
-    return this.launchProvisionalCreate(provisionalId, options, this.navigationRevision);
+    const repeated = !!chat.createOptions?.request_id;
+    const createOptions = {
+      ...chat.createOptions,
+      request_id: chat.createOptions?.request_id ?? randomUUID(),
+    };
+    this.setChat(provisionalId, { ...chat, creating: true, createError: null, createOptions });
+    return this.launchProvisionalCreate(
+      provisionalId,
+      createOptions,
+      this.navigationRevision,
+      repeated,
+    );
   };
+  /** The real ID of a chat, once the gateway has created it. Starts a chat again that did not start. */
   resolvePendingCreate = (sessionId: string): Promise<string> => {
-    if (!isProvisionalSessionId(sessionId)) return Promise.resolve(sessionId);
-    const pending = this.pendingCreates.get(sessionId);
-    if (pending) return pending.promise;
-    const promoted = this.promotedCreates.get(sessionId);
-    if (promoted) return Promise.resolve(promoted);
-    const message = this.state.chats[sessionId]?.createError || "Chat could not be created.";
-    return Promise.reject(new Error(message));
+    try {
+      return this.retryCreateSession(sessionId);
+    } catch (error) {
+      return Promise.reject(error);
+    }
   };
   createSession = async (
     options: Record<string, unknown> = {},
@@ -2836,13 +2856,16 @@ export class AppManager {
     if (sessionId === null) return;
     if (this.state.drafts[sessionId] === text) return;
     // The first text of a chat that has not started also saves its model and workspace.
-    const full = isProvisionalSessionId(sessionId) && !hasUnstartedWork(this.state, sessionId);
+    const full =
+      isProvisionalSessionId(sessionId) &&
+      !(this.savedUnstarted.has(sessionId) && hasUnstartedWork(this.state, sessionId));
     this.draftVersions.set(sessionId, (this.draftVersions.get(sessionId) ?? 0) + 1);
     this.update({ drafts: { ...this.state.drafts, [sessionId]: text } });
     if (!full) return this.saveDrafts();
-    void this.checkpointWarning("draft", this.persist(), "Could not save your draft.").catch(
-      () => {},
-    );
+    this.savedUnstarted.add(sessionId);
+    void this.checkpointWarning("draft", this.persist(), "Could not save your draft.").catch(() => {
+      this.savedUnstarted.delete(sessionId);
+    });
   };
   setDraftAttachments = (
     id: string,

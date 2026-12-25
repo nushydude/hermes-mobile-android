@@ -184,6 +184,24 @@ it("sends caller identity only when supported and retains the SDK default", asyn
   }
 });
 
+it("creates a session with the caller's request ID, so that a repeat gets the same one", async () => {
+  const server = new FakeServer();
+  const client = make(server);
+  try {
+    await client.connect();
+    await client.createSession({ request_id: "mine", source: "other" });
+    await client.createSession();
+    const [first, second] = server.calls
+      .filter((frame) => frame.method === "session.create")
+      .map((frame) => frame.params);
+    expect(first).toMatchObject({ request_id: "mine", source: "gui" });
+    expect(second.request_id).toEqual(expect.any(String));
+    expect(second.request_id).not.toBe("mine");
+  } finally {
+    client.close();
+  }
+});
+
 it("reconnects from the delivered cursor when refresh replay fails", async () => {
   const server = new FakeServer();
   const events: Frame[] = [];

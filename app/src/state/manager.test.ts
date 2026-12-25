@@ -5108,7 +5108,11 @@ describe("a chat that did not start", () => {
     expect(manager.getState().activeSessionId).toBe(id);
     client.createSession = vi.fn(async () => created("real"));
     expect(await manager.retryCreateSession(id)).toBe("real");
-    expect(client.createSession).toHaveBeenCalledWith({ cwd: "/work", model: "gpt-5" });
+    expect(client.createSession).toHaveBeenCalledWith({
+      cwd: "/work",
+      model: "gpt-5",
+      request_id: expect.any(String),
+    });
     expect(manager.getState().drafts).toMatchObject({ real: "a long prompt" });
     expect(manager.getState().chats.real?.draftAttachments).toEqual([image]);
     await flush();
@@ -5137,10 +5141,13 @@ describe("a chat that did not start", () => {
     await manager.openUnstartedChat(id);
     client.createSession = vi.fn(async () => created("real"));
     await manager.retryCreateSession(id);
+    // The gateway may have created it already, and then answers this repeat with the same chat.
+    expect(client.createSession).toHaveBeenCalledWith(first.client.createSession.mock.calls[0][0]);
     expect(client.createSession).toHaveBeenCalledWith({
       cwd: "/work",
       model: "gpt-5",
       provider: "openai",
+      request_id: expect.any(String),
     });
     expect(manager.getState().drafts.real).toBe("a long prompt");
     first.manager.dispose();
@@ -5195,6 +5202,88 @@ describe("a chat that did not start", () => {
     expect(manager.getState().drafts[id]).toBeUndefined();
     expect(manager.getState().chats[id]).toBeUndefined();
     await expect(manager.openUnstartedChat(id)).rejects.toThrow("no longer available");
+    manager.dispose();
+  });
+
+  it("starts again when the owner sends its text", async () => {
+    const { manager, client, id } = await failing("a long prompt");
+    await expect(manager.resolvePendingCreate(id)).rejects.toThrow("Gateway busy");
+    expect(manager.getState().chats[id]?.createError).toBe("Gateway busy");
+    client.createSession = vi.fn(async () => created("real"));
+    expect(await manager.resolvePendingCreate(id)).toBe("real");
+    expect(manager.getState()).toMatchObject({
+      activeSessionId: "real",
+      drafts: { real: "a long prompt" },
+    });
+    expect(await manager.resolvePendingCreate(id)).toBe("real");
+    expect(client.createSession).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+
+  it("repeats the request that had no answer, and asks anew after a refusal", async () => {
+    const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+    const { manager, client, id } = await failing("a long prompt");
+    const requests: string[] = [client.createSession.mock.calls[0][0].request_id];
+    client.createSession = vi.fn(async (options: any) => {
+      requests.push(options.request_id);
+      throw requests.length < 3
+        ? new Error("request timed out")
+        : new JsonRpcGatewayError("refused", { code: 4001 });
+    });
+    await expect(manager.retryCreateSession(id)).rejects.toThrow("timed out");
+    expect(requests[1]).toBe(requests[0]);
+    // Hermes no longer knows the first request, so the same press asks for a new chat.
+    await expect(manager.retryCreateSession(id)).rejects.toThrow("refused");
+    expect(requests[2]).toBe(requests[0]);
+    expect(requests).toHaveLength(4);
+    await expect(manager.retryCreateSession(id)).rejects.toThrow("refused");
+    expect(requests).toHaveLength(5);
+    expect(new Set(requests.slice(2)).size).toBe(3);
+    manager.dispose();
+  });
+
+  it("does not ask for a second chat when only opening the new one was refused", async () => {
+    const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+    const { manager, client, id } = await failing("a long prompt");
+    const first = client.createSession.mock.calls[0][0].request_id;
+    client.createSession = vi.fn(async () => ({ session_id: "real" }));
+    const open = client.openSession;
+    client.openSession = async () => {
+      throw new JsonRpcGatewayError("busy", { code: 4009 });
+    };
+    await expect(manager.retryCreateSession(id)).rejects.toThrow("busy");
+    client.openSession = open;
+    expect(await manager.retryCreateSession(id)).toBe("real");
+    expect(client.createSession.mock.calls.map(([options]: any) => options.request_id)).toEqual([
+      first,
+      first,
+    ]);
+    manager.dispose();
+  });
+
+  it("keeps a draft that was typed in the chat meanwhile", async () => {
+    const { manager, client, id } = await failing("a long prompt");
+    manager.setDraft("real", "typed there");
+    client.createSession = vi.fn(async () => created("real"));
+    await manager.retryCreateSession(id);
+    expect(manager.getState().drafts).toEqual({ real: "typed there\n\na long prompt" });
+    manager.dispose();
+  });
+
+  it("saves its model and workspace with later text when the first save failed", async () => {
+    const { manager, client } = await start();
+    client.createSession = vi.fn(() => new Promise(() => {}));
+    const { provisionalId: id } = manager.beginCreateSession({ cwd: "/work", model: "gpt-5" });
+    mocks.fail = true;
+    manager.setDraft(id, "a");
+    await flush();
+    expect(manager.getState().error).toBe("Could not save your draft.");
+    mocks.fail = false;
+    manager.setDraft(id, "a long");
+    await flush();
+    expect(manager.getState().error).toBeNull();
+    expect(saved().chats[id].createOptions).toMatchObject({ cwd: "/work", model: "gpt-5" });
+    expect(saved().drafts[id]).toBe("a long");
     manager.dispose();
   });
 
