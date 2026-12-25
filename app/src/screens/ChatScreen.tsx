@@ -92,6 +92,7 @@ import { useChatReset } from "../components/useChatReset";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { formatUsage, localMessageStatusLabel } from "../components/status";
+import { LongText } from "../components/LongText";
 import { MessageLinks } from "../components/MessageLinks";
 import { MessageMarkdown } from "../components/MessageMarkdown";
 import { splitStreamingMarkdown } from "../components/streamingMarkdown";
@@ -340,14 +341,18 @@ const Message = memo(function Message({
             <ToolImage key={i} sessionId={sessionId} path={image} />
           ) : null,
         )}
-        {!!content && (
-          <MessageMarkdown
-            content={content}
-            user={user}
-            searchQuery={searchQuery}
-            revealedImageUrls={revealedImageUrls}
-            onRevealImage={onRevealImage}
-          />
+        {!!content && m.role === "tool" ? (
+          <LongText text={content} style={ui.text} searchQuery={searchQuery} />
+        ) : (
+          !!content && (
+            <MessageMarkdown
+              content={content}
+              user={user}
+              searchQuery={searchQuery}
+              revealedImageUrls={revealedImageUrls}
+              onRevealImage={onRevealImage}
+            />
+          )
         )}
         <View
           style={{
@@ -455,17 +460,21 @@ function Activity({ value, sessionId }: { value: unknown; sessionId: string }) {
       )}
       {open && (
         <>
-          <Text selectable style={ui.muted}>
-            {isTool
-              ? [
-                  payload.args ? `Arguments: ${pretty(payload.args)}` : payload.args_text,
-                  payload.summary,
-                  payload.result_text ?? (payload.result ? pretty(payload.result) : ""),
-                ]
-                  .filter(Boolean)
-                  .join("\n\n")
-              : text(payload) || pretty(payload)}
-          </Text>
+          <LongText
+            copy
+            style={ui.muted}
+            text={
+              isTool
+                ? [
+                    payload.args ? `Arguments: ${pretty(payload.args)}` : payload.args_text,
+                    payload.summary,
+                    payload.result_text ?? (payload.result ? pretty(payload.result) : ""),
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n")
+                : text(payload) || pretty(payload)
+            }
+          />
           {!!payload.inline_diff && <DiffView diff={String(payload.inline_diff)} compact />}
           {!!payload.image_path && (
             <ToolImage sessionId={sessionId} path={String(payload.image_path)} />

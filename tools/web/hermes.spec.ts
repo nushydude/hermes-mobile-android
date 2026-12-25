@@ -346,6 +346,65 @@ test("lists what was not sent before a gateway is replaced or erased", async ({ 
   await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
 });
 
+test("scrolls wide tables and code sideways, and shows long tool output in parts", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/?scenario=long-output");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  /** The nearest box around the text that scrolls sideways. */
+  const scroller = (text: string) =>
+    page.getByText(text, { exact: true }).evaluate((element) => {
+      let box: HTMLElement | null = element as HTMLElement;
+      while (box && !["auto", "scroll"].includes(getComputedStyle(box).overflowX))
+        box = box.parentElement;
+      return box && { width: box.clientWidth, content: box.scrollWidth };
+    });
+  const wide = (await scroller("Slowest request"))!;
+  expect(wide.width).toBeLessThan(330);
+  expect(wide.content).toBeGreaterThan(wide.width + 100);
+  // The cells of a column line up, and a word is not broken.
+  const left = async (text: string) =>
+    (await page.getByText(text, { exact: true }).boundingBox())!.x;
+  expect(await left("Owner")).toBeCloseTo(await left("Platform"), 0);
+  expect(await left("Owner")).toBeCloseTo(await left("Web"), 0);
+  const height = async (text: string) =>
+    (await page.getByText(text, { exact: true }).boundingBox())!.height;
+  expect(await height("Region")).toBe(await height("Errors"));
+  const narrow = (await scroller("2"))!;
+  expect(narrow.content).toBe(narrow.width);
+
+  const code = page.getByText(/^const report/);
+  const wrapped = (await code.boundingBox())!.height;
+  await expect(page.getByRole("button", { name: "Copy code" })).toHaveCount(2);
+  await page.getByRole("button", { name: "Scroll long lines" }).click();
+  expect((await code.boundingBox())!.height).toBeLessThan(wrapped / 2);
+  await page.getByRole("button", { name: "Wrap long lines" }).click();
+  expect((await code.boundingBox())!.height).toBe(wrapped);
+
+  await expect(page.getByText(/__line 59__/)).toHaveCount(1);
+  await expect(page.getByText(/__line 60__/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Show more (4,940 lines not shown)" }).click();
+  await expect(page.getByText(/__line 459__/)).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Show more (4,540 lines not shown)" })).toHaveCount(
+    1,
+  );
+  // Find shows the part that has the match, and not all before it. The part stays afterwards.
+  await page.getByRole("button", { name: "Find in chat" }).click();
+  await page.getByRole("textbox", { name: "Find in loaded messages" }).fill("line 1234_");
+  await expect(page.getByText("line 1234_", { exact: true })).toHaveCount(1);
+  await page.getByRole("button", { name: "Close search" }).click();
+  await expect(page.getByText(/__line 1234__/)).toHaveCount(1);
+  await expect(page.getByText(/__line 800__/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Show more/ })).toHaveText([
+    "Show more (400 lines not shown)",
+    "Show more (3,740 lines not shown)",
+  ]);
+  await page.getByRole("button", { name: "Show more (400 lines not shown)" }).click();
+  await expect(page.getByText(/__line 800__/)).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /^Show more/ })).toHaveCount(1);
+});
+
 test("lists every file of a long diff and draws its lines in parts", async ({ page }) => {
   await page.goto("/");
   await page.getByText("Travel planning", { exact: true }).click();

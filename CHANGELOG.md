@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Wide tables, long code and long tool output are readable (BL-050):** Tables scroll sideways instead of squeezing their columns. Code has **Scroll long lines** and **Wrap long lines**, and the app remembers the choice. Tool output is shown as plain text, starts with its first 60 lines, and has **Show more**.
 - **Long diffs show every file (BL-040):** **Changes** stopped at 2,000 lines, so later files were missing and the counts were too low. It now lists every file with its full counts, draws long files in parts with **Show more**, and says when Hermes itself sent only the start of a diff.
 - **Watch dependencies for security fixes (BL-043):** Updated `cross-spawn`, `terser` and `node-forge`, which had known advisories. None of them is in the app. Dependabot proposes grouped updates, and a weekly check reports new advisories.
 - **The smoke check archives its chat when it fails (BL-056):** `npm run smoke` left an open test chat on the gateway when a step failed or it was stopped with Ctrl+C.

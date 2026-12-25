@@ -4,6 +4,7 @@ import * as Clipboard from "expo-clipboard";
 import { Feather } from "@expo/vector-icons";
 import { colors } from "../theme";
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "./diffParser";
+import { showMore } from "./textParts";
 import { Button, ui } from "./UI";
 
 const MONO_FONT = Platform.select({
@@ -24,11 +25,6 @@ const MORE_FILES = 50;
 const LINE_LENGTH = 2000;
 
 const number = (value: number) => value.toLocaleString("en-US");
-/** The label of a button that draws the next part. */
-const showMore = (left: number, step: number, things: string) =>
-  left > step
-    ? `Show ${step} more ${things} (${number(left)} not shown)`
-    : `Show the last ${left === 1 ? things.slice(0, -1) : `${left} ${things}`}`;
 const clip = (text: string) =>
   text.length > LINE_LENGTH
     ? `${text.slice(0, LINE_LENGTH)}… (${number(text.length - LINE_LENGTH)} more characters)`

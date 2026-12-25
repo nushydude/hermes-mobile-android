@@ -1,8 +1,20 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
-import { Alert, Image, Linking, Pressable, Text, View } from "react-native";
+import {
+  Alert,
+  Image,
+  Linking,
+  PixelRatio,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import * as Clipboard from "expo-clipboard";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import Markdown, { MarkdownIt, parser, type ASTNode } from "react-native-markdown-display";
+import { setScrollCode, useScrollCode } from "../preferences";
 import { colors } from "../theme";
 import { highlightParts } from "./chatActions";
 import { codeParts, type CodePart } from "./codeParts";
@@ -14,6 +26,7 @@ import {
 } from "./markdownImagePolicy";
 import { MessageLink, MessageLinkBlock } from "./MessageLinks";
 import { markdownStylesAssistant, markdownStylesUser } from "./markdownStyles";
+import { nodeText, sizeColumns } from "./tableLayout";
 import { ui } from "./UI";
 
 const CODE_COLORS: Record<CodePart["kind"], string> = {
@@ -22,6 +35,8 @@ const CODE_COLORS: Record<CodePart["kind"], string> = {
   string: colors.accent,
   number: colors.warning,
 };
+/** Fewer characters than this fit on the narrowest phone, at the normal text size. */
+const LONG_LINE = 36;
 /** `plain` shows one colour: for text that still grows, and for the owner's light bubble. */
 const Code = memo(function Code({
   value,
@@ -33,26 +48,54 @@ const Code = memo(function Code({
   plain: boolean;
 }) {
   const parts = useMemo(() => (plain ? null : codeParts(value)), [plain, value]);
+  const scrolls = useScrollCode();
+  const { fontScale } = useWindowDimensions();
+  const long = useMemo(
+    () => value.split("\n").some((line) => line.length * fontScale >= LONG_LINE),
+    [value, fontScale],
+  );
+  const text = (
+    <Text selectable style={{ fontFamily: "monospace", color: light ? colors.ink : colors.text }}>
+      {parts
+        ? parts.map((part, i) => (
+            <Text key={i} style={{ color: CODE_COLORS[part.kind] }}>
+              {part.text}
+            </Text>
+          ))
+        : value}
+    </Text>
+  );
+  const action = (label: string, onPress: () => void) => (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={{ minHeight: 48, justifyContent: "center" }}
+    >
+      <Text style={light ? { color: colors.ink } : ui.muted}>{label}</Text>
+    </Pressable>
+  );
   return (
     <View
-      style={{ backgroundColor: light ? "#B8D7C2" : colors.raised, padding: 12, borderRadius: 10 }}
+      style={{
+        backgroundColor: light ? "#B8D7C2" : colors.raised,
+        padding: 12,
+        paddingBottom: 0,
+        marginVertical: 4,
+        borderRadius: 10,
+      }}
     >
-      <Text selectable style={{ fontFamily: "monospace", color: light ? colors.ink : colors.text }}>
-        {parts
-          ? parts.map((part, i) => (
-              <Text key={i} style={{ color: CODE_COLORS[part.kind] }}>
-                {part.text}
-              </Text>
-            ))
-          : value}
-      </Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Copy code"
-        onPress={() => void Clipboard.setStringAsync(value)}
-      >
-        <Text style={light ? { color: colors.ink } : ui.muted}>Copy code</Text>
-      </Pressable>
+      {long && scrolls ? <ScrollView horizontal>{text}</ScrollView> : text}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 24 }}>
+        {action("Copy code", () => void Clipboard.setStringAsync(value))}
+        {long &&
+          action(scrolls ? "Wrap long lines" : "Scroll long lines", () => {
+            try {
+              setScrollCode(!scrolls);
+            } catch (e) {
+              Alert.alert("Could not save setting", String(e));
+            }
+          })}
+      </View>
     </View>
   );
 });
@@ -182,10 +225,6 @@ function MarkdownImagePlaceholderCard({
   );
 }
 
-/** The text as it is shown. A line break counts, because it can hide the end of an address. */
-const nodeText = (node: ASTNode): string =>
-  /break$/.test(node.type) ? "\n" : (node.content ?? "") + node.children.map(nodeText).join("");
-
 function buildMarkdownRules(
   light: boolean,
   live: boolean,
@@ -196,7 +235,30 @@ function buildMarkdownRules(
   const code = (node: ASTNode) => (
     <Code key={node.key} value={node.content} light={light} plain={live || light} />
   );
+  const cell = (kind: "th" | "td") =>
+    function Cell(node: ASTNode, children: ReactNode, _parent: unknown, styles: any) {
+      const { flex: _flex, ...style } = StyleSheet.flatten(styles[`_VIEW_SAFE_${kind}`]) as any;
+      const width = Number(node.attributes.columnWidth) * PixelRatio.getFontScale();
+      return (
+        // Wide columns get more of the space that is left when the table is narrower than the message.
+        <View key={node.key} style={[style, { width, flexGrow: width }]}>
+          {children}
+        </View>
+      );
+    };
   return {
+    table: (node: ASTNode, children: ReactNode, _parent: unknown, styles: any) => (
+      <ScrollView
+        key={node.key}
+        horizontal
+        style={{ flexGrow: 0 }}
+        contentContainerStyle={{ minWidth: "100%" }}
+      >
+        <View style={[styles._VIEW_SAFE_table, { flexGrow: 1 }]}>{children}</View>
+      </ScrollView>
+    ),
+    th: cell("th"),
+    td: cell("td"),
     body: (_node: ASTNode, children: ReactNode, _parent: unknown, styles: any) => (
       <View key="body" style={styles._VIEW_SAFE_body}>
         {children}
@@ -303,7 +365,10 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   );
   const nodes = useMemo(
     // Without a renderer of its own, the parser returns the tree.
-    () => placeKeys(parser(content, ((tree: ASTNode[]) => tree) as any, markdownIt) as any),
+    () =>
+      placeKeys(
+        sizeColumns(parser(content, ((tree: ASTNode[]) => tree) as any, markdownIt) as any),
+      ),
     [content],
   );
   return (

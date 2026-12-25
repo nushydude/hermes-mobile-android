@@ -55,6 +55,11 @@ const showActivity = flag("show_activity");
 export const setShowActivity = showActivity.set;
 export const useShowActivity = showActivity.use;
 
+const scrollCode = flag("scroll_code");
+export const setScrollCode = scrollCode.set;
+/** Whether code keeps its long lines and scrolls sideways, instead of wrapping them. */
+export const useScrollCode = scrollCode.use;
+
 export type MonitorMode = "off" | "whileturnruns" | "always";
 const monitorMode = preference<MonitorMode>(
   "monitor_mode",

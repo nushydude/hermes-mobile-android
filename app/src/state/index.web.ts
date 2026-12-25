@@ -183,6 +183,48 @@ if (scenario === "markdown") {
     },
   };
 }
+if (scenario === "long-output") {
+  const heads = ["Region", "Requests", "Errors", "Median latency", "Slowest request", "Owner"];
+  state = {
+    ...state,
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        messages: [
+          {
+            role: "tool",
+            name: "terminal",
+            text: Array.from({ length: 5000 }, (_, i) => `__line ${i}__`).join("\n"),
+            row_id: 1,
+          },
+          {
+            role: "assistant",
+            text: [
+              `| ${heads.join(" | ")} |`,
+              `|${" --- |".repeat(heads.length)}`,
+              "| Sydney | 18,204 | 3 | 42 ms | /api/reports/quarterly/export | Platform |",
+              "| Oregon | 9 | 0 | 7 ms | / | Web |",
+              "",
+              "| A | B |",
+              "| - | - |",
+              "| 1 | 2 |",
+              "",
+              "```ts",
+              `const report = await client.reports.quarterly.export({ ${"region, ".repeat(12)}});`,
+              "```",
+              "",
+              "```ts",
+              "const short = 1;",
+              "```",
+            ].join("\n"),
+            row_id: 2,
+          },
+        ],
+      },
+    },
+  };
+}
 if (scenario === "steer") {
   state = {
     ...state,
