@@ -31,7 +31,7 @@ The checks use synthetic data. Initial provisioning may download dependencies, b
 | `npm run build:web` | Export the browser fixture to `.artifacts/web`. |
 | `npm run test:web` | Build the site into `.artifacts/web`, serve it on loopback and exercise the shared Home, Chat and Settings screens. Failure traces and screenshots are in `.artifacts/web-test-results`. |
 | `npm run build:android:bundle` | Export the Android JavaScript bundle and assets into `.artifacts/bundle`. |
-| `npm run test:android` | Generate or refresh the Android project and run the JVM suites of the four local modules. The Place Visits database tests use Robolectric with a real SQLite database. The end of the output counts the tests in each class. |
+| `npm run test:android` | Generate or refresh the Android project and run the JVM suites of the five local modules. The Place Visits database tests use Robolectric with a real SQLite database. The end of the output counts the tests in each class. |
 | `npm run test:android -- -Offline` | Run the same Android tasks with cached tooling and dependencies. Add `-SkipPrebuild` to leave the generated Android project unchanged; the run stops if that project is out of date. |
 | `npm run test:android:release` | Build the shrunk arm64 release APK without the Preview key, and fail when it does not match the [release contents](#release-contents). |
 | `npm run android:check-apk` | Make the same comparison for a finished APK: `.artifacts/hermes-mobile-preview.apk`, or another one after `-- -ApkPath <path>`. Takes a few seconds and changes nothing. |
@@ -68,6 +68,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | `/?scenario=setup` | Connection setup, with another gateway's saved data. The token `good` connects. |
 | `/?scenario=token-rejected` | A rejected token: Retry and connection setup on Home and in a chat. |
 | `/?scenario=approvals` | Approvals with each risk level and a question, answered from Chat or the Inbox. Add `&limits` for requests that run out of time. |
+| `/?scenario=lock`, or `&lock` after another scenario | The app lock, turned on. The page event `hermes-fixture-lock-answer` with `true` or `false` stands for Android's answer. |
 | `/?scenario=broken-chat` | A chat whose screen fails until `hermesFixtureRepaired` is set, and one message that always fails. |
 | `/?scenario=long-output` | Tool output of 5,000 lines, a wide and a narrow table, and code with long lines. |
 | `/?scenario=many-chats` | 450 stored chats, of which Home loads 200 at a time. |
@@ -254,6 +255,12 @@ an update failure. The owner requested to perform device behaviour testing perso
   opens the request, and disappears after an answer or when the agent stops waiting. Repeat with the app
   open when the request arrives, then lock the phone. If the connection drops while a request waits, record
   whether the gateway asks again and alerts a second time.
+- **Settings → Chats → App lock**: turning it on and off asks for the fingerprint or PIN. With it on, a cold
+  start, an alert tap, a share and a return after a minute ask before anything shows, also with a sheet open.
+  A return within a minute, or from the photo picker, does not. Cancel leaves an **Unlock** button. The app
+  switcher shows no chat, and a screenshot still works (Android 13 and later). Record the screen for a return
+  after a minute with a sheet open and with a confirmation such as **Delete** open: no picture shows them
+  before the lock, and both are there again after it. Also change the font size while Hermes is open.
 - Password, secret and 2FA requests: the prompt names the chat and command, the keyboard opens without hiding
   **Submit**, Back declines, and TalkBack reads a second request when it replaces the first. Decline a
   `sudo` request and record whether the waiting command on the PC stops, fails or asks again.

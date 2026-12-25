@@ -2155,3 +2155,146 @@ test("every approval has a risk line in Chat and in the Inbox", async ({ page })
   await expectLines(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
+
+/** The owner's answer when the preview asks for the screen lock. */
+const answerLock = (page: Page, passed: boolean) =>
+  page.evaluate(
+    (detail) => dispatchEvent(new CustomEvent("hermes-fixture-lock-answer", { detail })),
+    passed,
+  );
+/** Another app comes to the front, or this one comes back. */
+const showApp = (page: Page, visibilityState: "hidden" | "visible") =>
+  page.evaluate((state) => {
+    Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, visibilityState);
+
+test("the app lock covers every window and keeps what is under it", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).asked = [];
+    addEventListener("hermes-fixture-lock-ask", (event) =>
+      (window as any).asked.push((event as CustomEvent).detail),
+    );
+  });
+  const asked = () => page.evaluate(() => (window as any).asked as string[]);
+  const answer = (passed: boolean) => answerLock(page, passed);
+  const show = (state: "hidden" | "visible") => showApp(page, state);
+  const locked = page.getByRole("heading", { name: "Hermes is locked" });
+  const chat = page.getByRole("button", { name: /^Open Design review/ });
+
+  await page.clock.install();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/?scenario=lock");
+  await expect(locked).toBeVisible();
+  await expect(chat).toHaveCount(0);
+  await expectUsableControls(page);
+  await answer(false);
+  await expect(locked).toBeVisible();
+  expect(await asked()).toEqual(["Unlock Hermes"]);
+  await page.getByRole("button", { name: "Unlock" }).click();
+  expect(await asked()).toHaveLength(2);
+  await answer(true);
+  await expect(locked).toHaveCount(0);
+
+  // A short look at another app shows nothing meanwhile and does not lock.
+  await page.getByRole("button", { name: "Actions for Design review" }).click();
+  await page.getByRole("button", { name: "Rename" }).click();
+  const name = page.getByRole("dialog").getByRole("textbox");
+  await name.fill("Half a name");
+  await show("hidden");
+  await expect(name).toHaveCount(0);
+  await expect(locked).toHaveCount(0);
+  await page.clock.fastForward(59_000);
+  await show("visible");
+  await expect(name).toHaveValue("Half a name");
+
+  // After a minute the sheet is locked too. Back does not close it.
+  await show("hidden");
+  await page.clock.fastForward(60_000);
+  await show("visible");
+  await expect(locked.last()).toBeVisible();
+  await expect(name).toHaveCount(0);
+  expect(await asked()).toHaveLength(3);
+  await page.evaluate(() => void globalThis.dispatchEvent(new Event("hermes-fixture-back")));
+  await expect(locked.last()).toBeVisible();
+  await answer(true);
+  await expect(name).toHaveValue("Half a name");
+});
+
+test("the app lock covers a password request and the voice sheet", async ({ page }) => {
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (value: unknown) => answers.push(value));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-secret", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  await page.clock.install();
+  const dialog = page.getByRole("dialog");
+  const locked = dialog.getByRole("heading", { name: "Hermes is locked" });
+  const lockAfterAMinute = async () => {
+    await showApp(page, "hidden");
+    await page.clock.fastForward(60_000);
+    await showApp(page, "visible");
+    await expect(locked).toBeVisible();
+  };
+
+  await page.goto("/?scenario=secure-requests&lock");
+  await expect(locked).toBeVisible();
+  const field = page.locator("input[type=password]");
+  await expect(field).toHaveCount(1);
+  await expect(dialog.getByRole("button", { name: "Decline" })).toHaveCount(0);
+  // Long enough for the request to take an answer. Back must not decline it unseen.
+  await page.clock.runFor(1_000);
+  await page.keyboard.press("Escape");
+  await answerLock(page, true);
+  await expect(locked).toHaveCount(0);
+  await expect(field).toBeFocused();
+  await page.keyboard.type("half");
+  // The keyboard stays closed while locked, and comes back for the rest of the password.
+  await lockAfterAMinute();
+  await expect(field).not.toBeFocused();
+  await answerLock(page, true);
+  await expect(field).toBeFocused();
+  await page.keyboard.type(" and half");
+  await expect(field).toHaveValue("half and half");
+  expect(answers).toEqual([]);
+
+  await page.goto("/?lock");
+  await answerLock(page, true);
+  await openDesign(page);
+  await page.getByRole("button", { name: "Talk in this chat" }).click();
+  const end = dialog.getByRole("button", { name: "End voice" }).first();
+  await expect(end).toBeVisible();
+  await lockAfterAMinute();
+  await expect(end).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(locked).toBeVisible();
+  await answerLock(page, true);
+  await expect(end).toBeVisible();
+});
+
+test("turns the app lock on and off only after the screen lock", async ({ page }) => {
+  const answer = (passed: boolean) => answerLock(page, passed);
+  await page.goto("/?scenario=lock");
+  await expect(page.getByRole("heading", { name: "Hermes is locked" })).toBeVisible();
+  await answer(true);
+  await page.getByRole("button", { name: "Settings" }).click();
+  const lock = page.getByRole("switch", { name: "App lock" });
+  await expect(lock).toBeChecked();
+  for (const [passed, on] of [
+    [false, true],
+    [true, false],
+    [false, false],
+    [true, true],
+  ]) {
+    await lock.click();
+    await answer(passed);
+    await expect(lock).toBeChecked({ checked: on });
+  }
+  // The other scenarios stand for a build without the lock.
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByRole("switch", { name: /Read typed/ })).toBeVisible();
+  await expect(lock).toHaveCount(0);
+});

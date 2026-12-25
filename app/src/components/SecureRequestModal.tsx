@@ -12,6 +12,7 @@ import * as Clipboard from "expo-clipboard";
 import { appManager, useAppStore } from "../state";
 import type { SecureRequest } from "../types";
 import { colors } from "../theme";
+import { AppLockCover, unlessLocked, useIsUnlocked } from "./AppLockCover";
 import { describeSecureRequest, secureRequestChat } from "./secureRequest";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Button, Card, ui } from "./UI";
@@ -67,6 +68,7 @@ function SecurePrompt({
   const [shown, setShown] = useState(false);
   const [readyId, setReadyId] = useState<number | null>(null);
   const ready = readyId === request.id;
+  const unlocked = useIsUnlocked();
   useEffect(() => {
     const timer = setTimeout(() => setReadyId(request.id), SETTLE_MS);
     return () => clearTimeout(timer);
@@ -77,25 +79,27 @@ function SecurePrompt({
       transparent
       animationType="slide"
       onShow={() => setShown(true)}
-      onRequestClose={() => {
+      onRequestClose={unlessLocked(() => {
         if (ready) onAnswer(null);
-      }}
+      })}
     >
-      <KeyboardAvoidingView
-        behavior="padding"
-        style={{ flex: 1, justifyContent: "center", padding: 24, backgroundColor: "#000b" }}
-      >
-        {/* A new key gives each request an empty field. */}
-        <SecureForm
-          key={request.id}
-          request={request}
-          // Keys meant for a withdrawn request must not land in this one.
-          focus={shown && !afterWithdrawal}
-          afterWithdrawal={afterWithdrawal}
-          ready={ready}
-          onAnswer={onAnswer}
-        />
-      </KeyboardAvoidingView>
+      <AppLockCover>
+        <KeyboardAvoidingView
+          behavior="padding"
+          style={{ flex: 1, justifyContent: "center", padding: 24, backgroundColor: "#000b" }}
+        >
+          {/* A new key gives each request an empty field. */}
+          <SecureForm
+            key={request.id}
+            request={request}
+            // Keys meant for a withdrawn request must not land in this one.
+            focus={shown && unlocked && !afterWithdrawal}
+            afterWithdrawal={afterWithdrawal}
+            ready={ready}
+            onAnswer={onAnswer}
+          />
+        </KeyboardAvoidingView>
+      </AppLockCover>
     </Modal>
   );
 }

@@ -15,7 +15,7 @@ $androidRoot = Join-Path $appRoot 'android'
 $localJava = Join-Path $workspaceRoot '.toolchain/java'
 $localSdk = Join-Path $workspaceRoot '.toolchain/android-sdk'
 
-$modules = 'hermes-connectivity', 'hermes-sharing', 'hermes-mission-control', 'hermes-place-visits'
+$modules = 'hermes-app-lock', 'hermes-connectivity', 'hermes-sharing', 'hermes-mission-control', 'hermes-place-visits'
 $previousExpoOffline = $env:EXPO_OFFLINE
 $previousPreviewKeystore = $env:HERMES_PREVIEW_KEYSTORE
 $checksPassed = $false
@@ -44,13 +44,14 @@ try {
         if ($Release) {
             ':app:assembleRelease'
             '-PreactNativeArchitectures=arm64-v8a'
-            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g'
             '--max-workers=4'
         } else {
             $modules | ForEach-Object { ":${_}:testDebugUnitTest" }
         }
         '--console=plain',
         '--no-daemon',
+        # Kotlin compiles inside Gradle here, and the modules together need more than Expo's 512 MB.
+        '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g',
         '-Pkotlin.compiler.execution.strategy=in-process'
     )
     if ($Offline) { $gradleArgs += '--offline' }

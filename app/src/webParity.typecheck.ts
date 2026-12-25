@@ -20,8 +20,12 @@ import type * as NativeTemporaryFiles from "./temporaryFiles";
 import type * as WebTemporaryFiles from "./temporaryFiles.web";
 import type * as NativeNtfyClient from "./ntfyClient";
 import type * as WebNtfyClient from "./ntfyClient.web";
+import type * as NativeAppLock from "./components/appLockNative";
+import type * as WebAppLock from "./components/appLockNative.web";
 
 type AssertAssignable<_Target, _Source extends _Target> = true;
+
+export type _AppLockParity = AssertAssignable<typeof NativeAppLock, typeof WebAppLock>;
 
 export type _NotificationsParity = AssertAssignable<
   {

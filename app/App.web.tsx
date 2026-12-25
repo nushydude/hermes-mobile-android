@@ -2,13 +2,14 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { SecureRequestModal } from "./src/components/SecureRequestModal";
+import { AppLockCover, watchAppLock } from "./src/components/AppLockCover";
 import { pressBack } from "./src/components/backStack";
 import { ErrorBoundary, LEAVE_CHAT } from "./src/components/ErrorBoundary";
 import { useAppStore } from "./src/state";
 import { colors } from "./src/theme";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { SetupScreen } from "./src/screens/SetupScreen";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 
 // The Android Back button.
@@ -21,6 +22,7 @@ export default function App() {
   const configured = useAppStore((state) => state.credentialsConfigured);
   const [places, setPlaces] = useState(scenario === "places");
   const [setup, setSetup] = useState(scenario === "setup");
+  useEffect(() => watchAppLock(), []);
   const explainSetup = () =>
     globalThis.alert("Connection setup is unavailable in this synthetic browser preview.");
   return (
@@ -29,35 +31,37 @@ export default function App() {
         <Text style={{ color: colors.text, textAlign: "center", fontSize: 11, padding: 4 }}>
           Browser preview · synthetic data
         </Text>
-        {setup ? (
-          <SetupScreen
-            onDone={() => setSetup(false)}
-            onCancel={configured ? () => setSetup(false) : undefined}
-          />
-        ) : places ? (
-          <SettingsScreen
-            initialTab="places"
-            onBack={() => setPlaces(false)}
-            onSetup={explainSetup}
-          />
-        ) : (
-          <>
-            <View
-              importantForAccessibility={active ? "no-hide-descendants" : "auto"}
-              aria-hidden={!!active}
-              style={{ flex: 1, display: active ? "none" : "flex" }}
-            >
-              <ErrorBoundary name="Home">
-                <HomeScreen onSetup={explainSetup} />
-              </ErrorBoundary>
-            </View>
-            {active ? (
-              <ErrorBoundary name="This chat" leave={LEAVE_CHAT} resetKey={active}>
-                <ChatScreen onSetup={explainSetup} />
-              </ErrorBoundary>
-            ) : null}
-          </>
-        )}
+        <AppLockCover>
+          {setup ? (
+            <SetupScreen
+              onDone={() => setSetup(false)}
+              onCancel={configured ? () => setSetup(false) : undefined}
+            />
+          ) : places ? (
+            <SettingsScreen
+              initialTab="places"
+              onBack={() => setPlaces(false)}
+              onSetup={explainSetup}
+            />
+          ) : (
+            <>
+              <View
+                importantForAccessibility={active ? "no-hide-descendants" : "auto"}
+                aria-hidden={!!active}
+                style={{ flex: 1, display: active ? "none" : "flex" }}
+              >
+                <ErrorBoundary name="Home">
+                  <HomeScreen onSetup={explainSetup} />
+                </ErrorBoundary>
+              </View>
+              {active ? (
+                <ErrorBoundary name="This chat" leave={LEAVE_CHAT} resetKey={active}>
+                  <ChatScreen onSetup={explainSetup} />
+                </ErrorBoundary>
+              ) : null}
+            </>
+          )}
+        </AppLockCover>
         <SecureRequestModal />
       </SafeAreaView>
     </SafeAreaProvider>

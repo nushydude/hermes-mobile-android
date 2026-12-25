@@ -13,15 +13,18 @@ import { watchTemporaryFiles } from "./src/temporaryFiles";
 import { startConnectionGrace } from "./src/components/useConnectionGrace";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { SecureRequestModal } from "./src/components/SecureRequestModal";
+import { AppLockCover, watchAppLock } from "./src/components/AppLockCover";
 import { IncomingShareSheet } from "./src/sharing/IncomingShareSheet";
 export default function App() {
   return (
     <SafeAreaProvider>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
         <StatusBar style="light" />
-        <ErrorBoundary name="Hermes Mobile">
-          <Screens />
-        </ErrorBoundary>
+        <AppLockCover>
+          <ErrorBoundary name="Hermes Mobile">
+            <Screens />
+          </ErrorBoundary>
+        </AppLockCover>
       </SafeAreaView>
     </SafeAreaProvider>
   );
@@ -40,6 +43,7 @@ function Screens() {
   }, []);
   useEffect(() => setupNotifications(), []);
   useEffect(() => watchTemporaryFiles(), []);
+  useEffect(() => watchAppLock(), []);
   const initialize = () => {
     setInitFailed(false);
     void appManager.initialize().then(

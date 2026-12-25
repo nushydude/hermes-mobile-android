@@ -28,6 +28,7 @@ Mobile. Preserve any unrelated Serve mappings and avoid public Funnel.
 | Notifications | Local display/dedup, safe action routing and optional foreground monitor | [adapter](../app/src/notifications.ts) |
 | Native share inbox | Cold/warm Android intents, private copies, type/size checks and bounded provider I/O | [module](../app/modules/hermes-sharing/android/src/main/java/net/taild39a23/hermesmobile/sharing/HermesSharingModule.kt) |
 | Android connectivity | Default-network VPN transport changes used as a reconnect hint for Tailscale origins; ping interval that fails WebSockets whose route died | [module](../app/modules/hermes-connectivity) |
+| Android app lock | Android's own screen-lock question and a blank app switcher for the optional app lock. Every window of the app draws its own cover, and Android's dialogs are hidden meanwhile | [module](../app/modules/hermes-app-lock), [cover](../app/src/components/AppLockCover.tsx) |
 | Android location | Saved-place geofence callbacks, Automatic Stops capture, Dashboard enrollment and sync | [module](../app/modules/hermes-place-visits) |
 | Share chooser | Explicit recipient, review, image preparation and durable draft import | [chooser](../app/src/sharing/IncomingShareSheet.tsx) |
 | PC notification plugin | Non-blocking, bounded best-effort generic ntfy publication | [hook](../tools/notifications/plugin/phone-notify/__init__.py) |

@@ -21,6 +21,7 @@ import * as Application from "expo-application";
 import * as Clipboard from "expo-clipboard";
 import { actionHaptic } from "../components/haptics";
 import { alertCoverage } from "../components/alertCoverage";
+import { appLock } from "../components/AppLockCover";
 import { monitorStatusText } from "../components/monitorStatus";
 import { useFleetStore } from "../state/fleetStore";
 import {
@@ -45,6 +46,7 @@ import {
   setMonitorMode,
   setShowActivity,
   setSpeakReplies,
+  useAppLockWanted,
   useBackgroundAudio,
   useMonitorMode,
   useShowActivity,
@@ -227,6 +229,32 @@ function PreferenceSwitch({
   );
 }
 
+function AppLockSettings() {
+  const wanted = useAppLockWanted();
+  if (!appLock.available) return null;
+  return (
+    <SettingsCard
+      title="Privacy"
+      icon="lock-closed-outline"
+      color={colors.accent}
+      surface={colors.accentSurface}
+    >
+      <PreferenceSwitch
+        label="App lock"
+        description={
+          "Ask for your fingerprint, face or PIN when you open Hermes, or come back after a minute. " +
+          "The app switcher then hides your chats, and before Android 13 screenshots stop working. " +
+          "Alerts, the widget and the Quick Settings tile still show what they show now."
+        }
+        value={wanted}
+        onChange={(value) => {
+          appLock.setWanted(value).catch((e: unknown) => showError("Could not save setting", e));
+        }}
+      />
+    </SettingsCard>
+  );
+}
+
 function ChatPreferences() {
   const showActivity = useShowActivity();
   const speakReplies = useSpeakReplies();
@@ -282,6 +310,7 @@ function ChatPreferences() {
           }}
         />
       </SettingsCard>
+      <AppLockSettings />
     </>
   );
 }

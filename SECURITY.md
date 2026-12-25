@@ -20,6 +20,12 @@ Only the current development line receives fixes.
 - The origin and token are stored in Android SecureStore. Cached chat history,
   drafts, attachments and the outbox are private app data but do not have separate
   app-level database encryption. Secure the device and its backups accordingly.
+- **App lock** in Settings asks for the phone's own fingerprint, face or PIN when the app opens and after
+  a minute away, and keeps chats out of the app switcher. It guards against someone who holds the unlocked
+  phone. It does not encrypt anything. Alerts, their **Deny** button, the widget, the Quick Settings tile
+  and voice that is already running are not behind it. While a share sheet or a permission question of
+  Android is open above the app, the last screen stays in view. Without a screen lock on the phone it does
+  nothing. Before Android 13 it also blocks screenshots.
 - **Disconnect and erase** in connection setup removes a gateway's token, chats, drafts, task results
   and alerts from the phone. The same screen erases what an earlier gateway left. This does not revoke
   the token: rotate it on the PC if the phone was lost or shared. Place Visits is paired separately and

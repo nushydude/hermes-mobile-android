@@ -27,6 +27,7 @@ import { appManager, useAppStore } from "../state";
 import { Button, Card, ui } from "./UI";
 import { Sheet } from "./Sheet";
 import { colors } from "../theme";
+import { AppLockCover, unlessLocked } from "./AppLockCover";
 import { VoiceController, DefiniteVoiceSendError } from "./voiceController";
 import { VoiceMeterBridge } from "./voiceMeterBridge";
 import { voiceVisualLevel } from "./voiceVisual";
@@ -590,238 +591,244 @@ export function VoiceSheet({
       );
     };
     return (
-      <Modal visible animationType="slide" onRequestClose={requestEnd}>
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: colors.bg,
-            paddingTop: insets.top + 12,
-            paddingBottom: insets.bottom + 20,
-            paddingHorizontal: 24,
-          }}
-        >
+      <Modal visible animationType="slide" onRequestClose={unlessLocked(requestEnd)}>
+        <AppLockCover>
           <View
-            style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}
-          >
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: colors.muted, fontSize: 11, letterSpacing: 2 }}>
-                VOICE CONVERSATION
-              </Text>
-              <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16, marginTop: 4 }}>
-                {title}
-              </Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="New conversation"
-              onPress={() => {
-                controller.pause();
-                Alert.alert(
-                  "Start a new conversation?",
-                  "This chat and its work will remain available.",
-                  [
-                    { text: "Cancel", style: "cancel" },
-                    {
-                      text: "Start new",
-                      onPress: () => {
-                        controller.pause();
-                        void controller.waitForCleanup().then(() => {
-                          if (scopeValid()) return onNewConversation();
-                        });
-                      },
-                    },
-                  ],
-                );
-              }}
-              style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
-            >
-              <Ionicons name="create-outline" size={22} color={colors.text} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="End voice"
-              onPress={requestEnd}
-              style={{
-                minWidth: 48,
-                minHeight: 48,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Text style={{ color: colors.muted }}>End</Text>
-            </Pressable>
-          </View>
-          <ScrollView
-            style={{ flex: 1, minHeight: 0 }}
-            contentContainerStyle={{
-              flexGrow: 1,
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 24,
-              paddingVertical: 20,
+            style={{
+              flex: 1,
+              backgroundColor: colors.bg,
+              paddingTop: insets.top + 12,
+              paddingBottom: insets.bottom + 20,
+              paddingHorizontal: 24,
             }}
           >
             <View
               style={{
-                width: 230,
-                height: 230,
-                borderRadius: 115,
-                backgroundColor: "#b7e8cb0d",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Animated.View
-                style={{
-                  transform: [{ scale: orbScale }, { rotate: orbRotate }],
-                }}
-              >
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={state.phase === "playing" ? "Interrupt and speak" : status}
-                  disabled={state.phase !== "playing"}
-                  onPress={() => controller.interruptAndSpeak()}
-                  style={{
-                    width: 142,
-                    height: 142,
-                    borderRadius: 71,
-                    backgroundColor: orbColor,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    opacity: state.phase === "paused" ? 0.55 : 1,
-                  }}
-                >
-                  <Ionicons
-                    name={
-                      state.phase === "paused"
-                        ? "pause"
-                        : state.phase === "playing"
-                          ? "volume-high"
-                          : processing
-                            ? "ellipsis-horizontal"
-                            : "mic"
-                    }
-                    size={36}
-                    color={colors.ink}
-                  />
-                </Pressable>
-              </Animated.View>
-            </View>
-            <View style={{ alignItems: "center", gap: 8 }}>
-              <Text
-                accessibilityLiveRegion="polite"
-                style={{ color: colors.text, fontSize: 27, textAlign: "center" }}
-              >
-                {status}
-              </Text>
-              <Text style={{ color: colors.muted, textAlign: "center", maxWidth: 285 }}>
-                {state.phase === "playing"
-                  ? "Tap the orb to interrupt and speak."
-                  : state.phase === "recording"
-                    ? hearing
-                      ? "I hear you. Keep talking."
-                      : "Speak when you are ready."
-                    : state.notice ||
-                      state.error ||
-                      (processing
-                        ? "Hermes is working on your message."
-                        : "Keep this screen open to talk.")}
-              </Text>
-            </View>
-          </ScrollView>
-          {!!images.length && (
-            <View
-              style={{
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 8,
-                marginBottom: 12,
-                maxHeight: 88,
+                justifyContent: "space-between",
               }}
             >
-              <ScrollView
-                horizontal
-                style={{ flex: 1 }}
-                contentContainerStyle={{ gap: 8, alignItems: "center" }}
-              >
-                {images.map((image, index) => (
-                  <View
-                    key={image.path}
-                    style={{ width: 96, height: 72, justifyContent: "center" }}
-                  >
-                    <Image
-                      source={{ uri: image.uri }}
-                      style={{ width: 56, height: 56, borderRadius: 8 }}
-                    />
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Remove image ${index + 1}`}
-                      disabled={mediaBusy}
-                      onPress={() => onRemoveImage(image)}
-                      style={{
-                        position: "absolute",
-                        right: 0,
-                        top: 0,
-                        width: 48,
-                        height: 48,
-                        borderRadius: 24,
-                        backgroundColor: colors.raised,
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
-                      <Ionicons name="close" size={18} color={colors.text} />
-                    </Pressable>
-                  </View>
-                ))}
-              </ScrollView>
-              <Button
-                label={mediaBusy ? "Sending…" : "Send"}
-                disabled={mediaBusy}
-                onPress={() => {
-                  if (mediaFlight.current) return;
-                  mediaFlight.current = true;
-                  setMediaBusy(true);
-                  const selected = images.slice();
-                  void controller
-                    .sendImages(selected.map(({ path, mime }) => ({ path, mime })))
-                    .then((sent) => {
-                      if (sent) onImagesSent(selected);
-                      else
-                        Alert.alert(
-                          "Could not send images",
-                          "Your images remain in the draft. Check the chat is ready.",
-                        );
-                    })
-                    .finally(() => {
-                      mediaFlight.current = false;
-                      setMediaBusy(false);
-                    });
-                }}
-              />
-            </View>
-          )}
-          <View style={{ alignItems: "center", gap: 14 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 24 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.muted, fontSize: 11, letterSpacing: 2 }}>
+                  VOICE CONVERSATION
+                </Text>
+                <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16, marginTop: 4 }}>
+                  {title}
+                </Text>
+              </View>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Add image"
-                onPress={addMedia}
+                accessibilityLabel="New conversation"
+                onPress={() => {
+                  controller.pause();
+                  Alert.alert(
+                    "Start a new conversation?",
+                    "This chat and its work will remain available.",
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Start new",
+                        onPress: () => {
+                          controller.pause();
+                          void controller.waitForCleanup().then(() => {
+                            if (scopeValid()) return onNewConversation();
+                          });
+                        },
+                      },
+                    ],
+                  );
+                }}
                 style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
               >
-                <Ionicons name="add" size={26} color={colors.text} />
+                <Ionicons name="create-outline" size={22} color={colors.text} />
               </Pressable>
-              <Button
-                label={active ? "Pause" : "Resume"}
-                disabled={!active && (mediaBusy || !!images.length)}
-                onPress={() => (active ? controller.pause() : controller.resume())}
-              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="End voice"
+                onPress={requestEnd}
+                style={{
+                  minWidth: 48,
+                  minHeight: 48,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Text style={{ color: colors.muted }}>End</Text>
+              </Pressable>
             </View>
-            <Text style={{ color: colors.muted, fontSize: 12, textAlign: "center" }}>
-              Voice is active only while this screen is open.
-            </Text>
+            <ScrollView
+              style={{ flex: 1, minHeight: 0 }}
+              contentContainerStyle={{
+                flexGrow: 1,
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 24,
+                paddingVertical: 20,
+              }}
+            >
+              <View
+                style={{
+                  width: 230,
+                  height: 230,
+                  borderRadius: 115,
+                  backgroundColor: "#b7e8cb0d",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Animated.View
+                  style={{
+                    transform: [{ scale: orbScale }, { rotate: orbRotate }],
+                  }}
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={state.phase === "playing" ? "Interrupt and speak" : status}
+                    disabled={state.phase !== "playing"}
+                    onPress={() => controller.interruptAndSpeak()}
+                    style={{
+                      width: 142,
+                      height: 142,
+                      borderRadius: 71,
+                      backgroundColor: orbColor,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      opacity: state.phase === "paused" ? 0.55 : 1,
+                    }}
+                  >
+                    <Ionicons
+                      name={
+                        state.phase === "paused"
+                          ? "pause"
+                          : state.phase === "playing"
+                            ? "volume-high"
+                            : processing
+                              ? "ellipsis-horizontal"
+                              : "mic"
+                      }
+                      size={36}
+                      color={colors.ink}
+                    />
+                  </Pressable>
+                </Animated.View>
+              </View>
+              <View style={{ alignItems: "center", gap: 8 }}>
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={{ color: colors.text, fontSize: 27, textAlign: "center" }}
+                >
+                  {status}
+                </Text>
+                <Text style={{ color: colors.muted, textAlign: "center", maxWidth: 285 }}>
+                  {state.phase === "playing"
+                    ? "Tap the orb to interrupt and speak."
+                    : state.phase === "recording"
+                      ? hearing
+                        ? "I hear you. Keep talking."
+                        : "Speak when you are ready."
+                      : state.notice ||
+                        state.error ||
+                        (processing
+                          ? "Hermes is working on your message."
+                          : "Keep this screen open to talk.")}
+                </Text>
+              </View>
+            </ScrollView>
+            {!!images.length && (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  marginBottom: 12,
+                  maxHeight: 88,
+                }}
+              >
+                <ScrollView
+                  horizontal
+                  style={{ flex: 1 }}
+                  contentContainerStyle={{ gap: 8, alignItems: "center" }}
+                >
+                  {images.map((image, index) => (
+                    <View
+                      key={image.path}
+                      style={{ width: 96, height: 72, justifyContent: "center" }}
+                    >
+                      <Image
+                        source={{ uri: image.uri }}
+                        style={{ width: 56, height: 56, borderRadius: 8 }}
+                      />
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove image ${index + 1}`}
+                        disabled={mediaBusy}
+                        onPress={() => onRemoveImage(image)}
+                        style={{
+                          position: "absolute",
+                          right: 0,
+                          top: 0,
+                          width: 48,
+                          height: 48,
+                          borderRadius: 24,
+                          backgroundColor: colors.raised,
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        <Ionicons name="close" size={18} color={colors.text} />
+                      </Pressable>
+                    </View>
+                  ))}
+                </ScrollView>
+                <Button
+                  label={mediaBusy ? "Sending…" : "Send"}
+                  disabled={mediaBusy}
+                  onPress={() => {
+                    if (mediaFlight.current) return;
+                    mediaFlight.current = true;
+                    setMediaBusy(true);
+                    const selected = images.slice();
+                    void controller
+                      .sendImages(selected.map(({ path, mime }) => ({ path, mime })))
+                      .then((sent) => {
+                        if (sent) onImagesSent(selected);
+                        else
+                          Alert.alert(
+                            "Could not send images",
+                            "Your images remain in the draft. Check the chat is ready.",
+                          );
+                      })
+                      .finally(() => {
+                        mediaFlight.current = false;
+                        setMediaBusy(false);
+                      });
+                  }}
+                />
+              </View>
+            )}
+            <View style={{ alignItems: "center", gap: 14 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 24 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Add image"
+                  onPress={addMedia}
+                  style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
+                >
+                  <Ionicons name="add" size={26} color={colors.text} />
+                </Pressable>
+                <Button
+                  label={active ? "Pause" : "Resume"}
+                  disabled={!active && (mediaBusy || !!images.length)}
+                  onPress={() => (active ? controller.pause() : controller.resume())}
+                />
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 12, textAlign: "center" }}>
+                Voice is active only while this screen is open.
+              </Text>
+            </View>
           </View>
-        </View>
+        </AppLockCover>
       </Modal>
     );
   }
