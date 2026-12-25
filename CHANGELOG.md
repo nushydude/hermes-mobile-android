@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **The smoke check archives its chat when it fails (BL-056):** `npm run smoke` left an open test chat on the gateway when a step failed or it was stopped with Ctrl+C.
 - **Android toolchain setup can be repeated (BL-057):** An interrupted or damaged download no longer has to be deleted by hand, and the JDK version is pinned.
 - **Contract sync copies all files or none (BL-058):** `npm run sync:contract` reads everything first, puts the old files back when a step fails, and records the upstream commit.
 - **Cleanup finds all native build output (BL-067):** `tools/cleanup-generated.ps1` now lists the output of all app modules and of installed packages.
