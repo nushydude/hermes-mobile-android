@@ -15,19 +15,28 @@ A literal `/loop` or `/heartbeat` user message is suppressed. The source also ge
 
 ## Failures of scheduled jobs and background tasks
 
-`register(ctx)` also asks for `on_cron_failed` and `on_subagent_failed`, and goes on without them if
-Hermes refuses. **Hermes does not send them:** the source installed on 26 December 2026 (`062877be89`)
-has neither name. It stores an unknown hook with a warning and never calls it. So these two alerts do
-not arrive. The names are not in `provides_hooks` of `plugin.yaml` for the same reason. A scheduled job
-that runs an agent and fails can still alert as an ended turn, through `on_session_end`.
+`register(ctx)` also asks for `subagent_stop` and `on_cron_failed`, and goes on without them if Hermes
+refuses. Both alerts have high priority and open the chat, or **Ops** if no session ID is sent. The plugin
+reads only the fields in the table.
 
-If a Hermes version sends them, the plugin reads only these fields. Both alerts have high priority and
-open **Ops**, or the chat if a session ID is sent.
+Hermes calls `subagent_stop` once for each task that an agent gave to another agent and that ended, in the
+background or as part of a running turn (`agent/subagents/results.py`, `062877be89`). The alert is sent for the statuses `failed`, `error` and `timeout`. A task that
+completed or was interrupted is silent. The hook also carries the summary and the tool history of the
+task. The plugin does not read them. The gateway event `subagent.complete` has the same child session
+ID, so a connected phone matches the two and shows one alert. The parent plays no part in this, because
+the two places can name it by different IDs. If the task's own session was continued in a new one while
+it ran, its ID differs too, and both alerts show. For a task started by another task, the link opens the
+session of that other task.
+
+**Hermes does not send `on_cron_failed`:** that source does not have the name. It stores an unknown hook
+with a warning and never calls it. So this alert does not arrive, and the name is not in
+`provides_hooks` of `plugin.yaml`. A scheduled job that runs an agent and fails can still alert as an
+ended turn, through `on_session_end`.
 
 | Hook | Alert | Fields | Repeats |
 | --- | --- | --- | --- |
 | `on_cron_failed` | "Hermes scheduled job failed" | `run_id`, `session_id`, `session_title` | One alert for each run ID. Without one, every call alerts, because a job ID is the same for each run |
-| `on_subagent_failed` | "Hermes background task failed" | `task_id` or `subagent_id` or `id`, `session_id`, `session_title` | One alert for each session and task. Without either, every call alerts |
+| `subagent_stop` | "Hermes background task failed" | `child_status`, `parent_session_id`, `child_session_id` | Every failed call alerts. The sequence ID comes from the child session ID, so the alert of a task that runs and fails again replaces its earlier one |
 
 ## Transport and privacy
 

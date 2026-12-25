@@ -7,3 +7,4 @@ provides_hooks:
   - on_human_input_resolved
   - post_llm_call
   - on_session_end
+  - subagent_stop

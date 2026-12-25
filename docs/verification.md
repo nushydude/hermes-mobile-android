@@ -249,6 +249,8 @@ an update failure. The owner requested to perform device behaviour testing perso
 - Password, secret and 2FA requests: the prompt names the chat and command, the keyboard opens without hiding
   **Submit**, Back declines, and TalkBack reads a second request when it replaces the first. Decline a
   `sudo` request and record whether the waiting command on the PC stops, fails or asks again.
+- A task given to another agent that fails: one alert from the PC with Hermes Mobile closed, and one in all with
+  it connected.
 - PC/ntfy with Hermes Mobile closed, request resolution/clear, path overlap and Windows logon startup. With
   **Always** on:
   - Turn Tailscale off on the PC. The phone gets no network event, so this tests the native ping: within about

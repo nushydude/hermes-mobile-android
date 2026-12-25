@@ -1056,6 +1056,38 @@ describe("native notification adapter", () => {
     cleanup();
   });
 
+  it("shows one alert for a failed background task that the PC names by its session", async () => {
+    const cleanup = setupNotifications();
+    await new Promise((r) => setTimeout(r, 0));
+    const failed = (child: string) => ({
+      type: "subagent.complete",
+      session_id: "parent",
+      replay_epoch: "e1",
+      seq: 1,
+      payload: { subagent_id: `sa-${child}`, child_session_id: child, status: "failed" },
+    });
+    const fromPc = (child: string) => {
+      const hash = createHash("sha256").update(`\0subagent\0${child}`).digest("hex").slice(0, 32);
+      return {
+        event: "message",
+        id: `ntfy-${child}`,
+        title: "Hermes",
+        message: "Hermes background task failed",
+        priority: 4,
+        click: "hermesmobile://session/another-id-of-the-parent",
+        sequence_id: `subagent-${hash}`,
+        tags: ["warning", `hermes-event:subagent:${hash}`],
+      };
+    };
+    await notifyEvent(m.origin, failed("child-1"));
+    await m.ntfyHandlers.onMessage?.(fromPc("child-1"));
+    expect(m.display).toHaveBeenCalledTimes(1);
+    await m.ntfyHandlers.onMessage?.(fromPc("child-2"));
+    await notifyEvent(m.origin, failed("child-2"));
+    expect(m.display).toHaveBeenCalledTimes(2);
+    cleanup();
+  });
+
   it("discards delayed ntfy deliveries and blocks tap routing across gateway switch or subscription replacement", async () => {
     m.mode = "off";
     const cleanup = setupNotifications();

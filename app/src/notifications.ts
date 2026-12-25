@@ -204,12 +204,12 @@ function gatewayCorrelationKeys(origin: string, event: any): string[] {
     }
   } else if (event?.type === "subagent.complete") {
     const subId = nonEmptyString(p.subagent_id) ?? nonEmptyString(p.task_id);
-    if (session && subId) {
-      keys.add(
-        JSON.stringify([origin, "subagent", sha256HexPrefix32(`${session}\0subagent\0${subId}`)]),
-      );
-      keys.add(JSON.stringify([origin, "session-subagent", session, subId]));
-    }
+    // The hook on the PC knows the task by its session only, and can name another parent.
+    const child = nonEmptyString(p.child_session_id);
+    if (child)
+      keys.add(JSON.stringify([origin, "subagent", sha256HexPrefix32(`\0subagent\0${child}`)]));
+    for (const id of [subId, child])
+      if (session && id) keys.add(JSON.stringify([origin, "session-subagent", session, id]));
   }
   return Array.from(keys);
 }

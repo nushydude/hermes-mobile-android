@@ -193,30 +193,22 @@ class Notifier:
             if self._enqueue(("publish", sid, seq, meta, "Hermes scheduled job failed")) and run is not None:
                 self._remember(self.seen, key)
 
-    def subagent_failed(self, **kw):
-        raw_sid = kw.get("session_id")
+    def subagent_stop(self, **kw):
+        """Hermes calls this once for each background task that ended."""
+        if kw.get("child_status") not in ("failed", "error", "timeout"):
+            return
+        raw_sid, raw_child = kw.get("parent_session_id"), kw.get("child_session_id")
         sid = raw_sid if self._identity(raw_sid) else None
-        raw_tid = kw.get("task_id") or kw.get("subagent_id") or kw.get("id")
-        tid = raw_tid if self._identity(raw_tid) else None
         seq = "subagent-" + secrets.token_hex(16)  # without an ID, only the retries share it
         tags = "warning"
-        if tid is not None:
-            sub_hash = self._correlation_digest(sid or "", "subagent", tid)
+        if self._identity(raw_child):
+            # Without the parent, which the gateway names by another ID once its chat was continued in a new session.
+            sub_hash = self._correlation_digest("", "subagent", raw_child)
             seq = f"subagent-{sub_hash}"
             tags = f"warning,hermes-event:subagent:{sub_hash}"
         meta = {"priority": "high", "tags": tags}
-        title = _sanitize_title(kw.get("session_title"))
-        if title:
-            meta["title"] = title
         with self.lock:
-            if sid is not None or tid is not None:
-                key = ("subagent_failed", sid, tid)
-                if key in self.seen:
-                    return
-                if self._enqueue(("publish", sid, seq, meta, "Hermes background task failed")):
-                    self._remember(self.seen, key)
-            else:
-                self._enqueue(("publish", None, seq, meta, "Hermes background task failed"))
+            self._enqueue(("publish", sid, seq, meta, "Hermes background task failed"))
 
     def _request(self, item):
         """The HTTP request for an item, or None without a valid configuration."""
@@ -319,7 +311,7 @@ def register(ctx):
     ctx.register_hook("on_session_end", _notifier.session_end)
     for hook_name, handler in (
         ("on_cron_failed", _notifier.cron_failed),
-        ("on_subagent_failed", _notifier.subagent_failed),
+        ("subagent_stop", _notifier.subagent_stop),
     ):
         try:
             ctx.register_hook(hook_name, handler)

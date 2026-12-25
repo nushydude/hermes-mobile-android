@@ -22,7 +22,7 @@ class Tests(unittest.TestCase):
         ctx = Context()
         plugin.register(ctx)
         self.addCleanup(plugin._notifier.close)
-        self.assertEqual(set(ctx.hooks), {"on_human_input_request", "on_human_input_resolved", "post_llm_call", "on_session_end", "on_cron_failed", "on_subagent_failed"})
+        self.assertEqual(set(ctx.hooks), {"on_human_input_request", "on_human_input_resolved", "post_llm_call", "on_session_end", "on_cron_failed", "subagent_stop"})
 
     def test_registration_tolerates_older_registry(self):
         core = {"on_human_input_request", "on_human_input_resolved", "post_llm_call", "on_session_end"}
@@ -233,39 +233,53 @@ class Tests(unittest.TestCase):
         self.assertTrue(non_ascii_only_title.isascii())
         self.assertEqual(non_ascii_only_title, "Hermes")
 
-    def test_cron_failed_and_subagent_failed(self):
+    def test_cron_failed(self):
         n = plugin.Notifier(start=False)
         n.cron_failed(job_id="nightly", run_id="run-1", session_title="Nightly backup")
         n.cron_failed(job_id="nightly", run_id="run-1", session_title="Nightly backup")
-        n.subagent_failed(session_id="sess-9", task_id="sub-7", session_title="Refactor parser")
-        n.subagent_failed(session_id="sess-9", task_id="sub-7", session_title="Refactor parser")
-        self.assertEqual(n.queue.qsize(), 2)
-        items = [n.queue.get_nowait() for _ in range(2)]
-        reqs = self._capture_send(
+        self.assertEqual(n.queue.qsize(), 1)
+        request = self._capture_send(
             {"publish_url": "http://127.0.0.1:9130", "topic": "a", "include_session_title": True},
-            items,
-        )
-        self.assertEqual(reqs[0].data, b"Hermes scheduled job failed")
-        self.assertEqual(reqs[0].get_header("Priority"), "high")
-        cron_tags = (reqs[0].get_header("Tags") or "").split(",")
-        self.assertEqual(cron_tags[0], "warning")
-        expected_cron = plugin.Notifier._correlation_digest("", "cron", "run-1")
-        self.assertEqual(reqs[0].get_header("X-sequence-id"), f"cron-{expected_cron}")
-        self.assertIn(f"hermes-event:cron:{expected_cron}", cron_tags)
-        self.assertEqual(reqs[0].get_header("Title"), "Hermes - Nightly backup")
-        self.assertTrue(reqs[0].get_header("Title").isascii())
-        self.assertEqual(reqs[0].get_header("Click"), "hermesmobile://ops")
+            [n.queue.get_nowait()],
+        )[0]
+        self.assertEqual(request.data, b"Hermes scheduled job failed")
+        self.assertEqual(request.get_header("Priority"), "high")
+        tags = (request.get_header("Tags") or "").split(",")
+        self.assertEqual(tags[0], "warning")
+        expected = plugin.Notifier._correlation_digest("", "cron", "run-1")
+        self.assertEqual(request.get_header("X-sequence-id"), f"cron-{expected}")
+        self.assertIn(f"hermes-event:cron:{expected}", tags)
+        self.assertEqual(request.get_header("Title"), "Hermes - Nightly backup")
+        self.assertTrue(request.get_header("Title").isascii())
+        self.assertEqual(request.get_header("Click"), "hermesmobile://ops")
 
-        self.assertEqual(reqs[1].data, b"Hermes background task failed")
-        self.assertEqual(reqs[1].get_header("Priority"), "high")
-        sub_tags = (reqs[1].get_header("Tags") or "").split(",")
-        self.assertEqual(sub_tags[0], "warning")
-        expected_sub = plugin.Notifier._correlation_digest("sess-9", "subagent", "sub-7")
-        self.assertEqual(reqs[1].get_header("X-sequence-id"), f"subagent-{expected_sub}")
-        self.assertIn(f"hermes-event:subagent:{expected_sub}", sub_tags)
-        self.assertEqual(reqs[1].get_header("Title"), "Hermes - Refactor parser")
-        self.assertTrue(reqs[1].get_header("Title").isascii())
-        self.assertEqual(reqs[1].get_header("Click"), "hermesmobile://session/sess-9")
+    def test_a_failed_background_task_alerts_and_opens_its_chat(self):
+        # The fields of Hermes 062877be89, agent/subagents/results.py.
+        stopped = {
+            "parent_session_id": "sess-9", "parent_turn_id": "turn-1", "child_session_id": "child-7",
+            "child_role": "leaf", "child_summary": "private summary",
+            "tool_call_history": [{"tool_name": "private_tool"}], "duration_ms": 1234,
+        }
+        for status in ("failed", "error", "timeout"):
+            with self.subTest(status=status):
+                n = plugin.Notifier(start=False)
+                n.subagent_stop(**stopped, child_status=status)
+                self.assertEqual(n.queue.qsize(), 1)
+                item = n.queue.get_nowait()
+                self.assertNotIn("private", repr(item))
+                request = self._capture_send({"publish_url": "http://127.0.0.1:9130", "topic": "a"}, [item])[0]
+                self.assertEqual(request.data, b"Hermes background task failed")
+                self.assertEqual(request.get_header("Priority"), "high")
+                expected = plugin.Notifier._correlation_digest("", "subagent", "child-7")
+                self.assertEqual(request.get_header("X-sequence-id"), f"subagent-{expected}")
+                self.assertEqual(request.get_header("Tags"), f"warning,hermes-event:subagent:{expected}")
+                self.assertEqual(request.get_header("Click"), "hermesmobile://session/sess-9")
+
+    def test_a_background_task_that_did_not_fail_is_silent(self):
+        n = plugin.Notifier(start=False)
+        for status in ("completed", "interrupted", "", None, 5, ["failed"]):
+            n.subagent_stop(parent_session_id="sess-9", child_session_id="child-7", child_status=status)
+        self.assertEqual(n.queue.qsize(), 0)
 
     def test_each_failure_of_a_job_alerts_when_no_run_id_is_sent(self):
         for ids in ({"job_id": "nightly"}, {"id": "nightly"}, {"session_id": "cron-session", "job_id": "nightly"}):
@@ -286,7 +300,7 @@ class Tests(unittest.TestCase):
         n.human_request(session_id="sess-shared", request_id="req-secret-99", kind="approval", prompt="secret")
         n.cron_failed()
         n.cron_failed()
-        n.subagent_failed()
+        n.subagent_stop(child_status="failed")
         items = [n.queue.get_nowait() for _ in range(n.queue.qsize())]
         reqs = self._capture_send({"publish_url": "http://127.0.0.1:9130", "topic": "a"}, items)
         self.assertEqual(len(reqs), 5)
