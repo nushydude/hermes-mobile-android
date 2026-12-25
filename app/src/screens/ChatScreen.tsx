@@ -1068,17 +1068,18 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       Alert.alert("Attachment limit", "A prompt can include up to 10 images.");
       return [];
     }
-    const permission = camera
-      ? await ImagePicker.requestCameraPermissionsAsync()
-      : await ImagePicker.requestMediaLibraryPermissionsAsync();
-    try {
-      assertAttachmentScope();
-    } catch {
-      return [];
-    }
-    if (!permission.granted) {
-      Alert.alert("Permission needed", "Allow access to attach an image.");
-      return [];
+    // Android's photo picker needs no permission: it gives the app only what the owner picks.
+    if (camera) {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      try {
+        assertAttachmentScope();
+      } catch {
+        return [];
+      }
+      if (!permission.granted) {
+        Alert.alert("Permission needed", "Allow access to the camera to take a photo.");
+        return [];
+      }
     }
     // Avoid loading up to 10 full-resolution base64 strings into JS heap at once;
     // decode/convert each image sequentially inside the upload loop.

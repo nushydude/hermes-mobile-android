@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Fewer permissions (BL-055):** The app no longer declares access to Do Not Disturb, exact alarms, drawing over other apps or reading shared storage, which it never used. It no longer asks for access to your photos before it opens Android's photo picker.
 - **Copies of sent images are deleted (BL-054):** Copies of shared, picked and recorded files stayed in the app's cache after you sent or discarded them. When the app goes to the background, it now deletes those older than an hour that no draft shows.
 - **Large shares no longer fail for lack of space (BL-053):** The app counted the bytes that it had just written twice against the free space, so it could refuse images that fit.
 - **Shared items stay visible when one fails (BL-042):** One share that could not be saved, or one image that could not be deleted, made the whole list of waiting shares unreadable. Each share is now handled alone, you are told once about one that failed, and leftover images are deleted at the next start.

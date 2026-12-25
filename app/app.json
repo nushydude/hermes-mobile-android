@@ -4,10 +4,7 @@
     "slug": "hermes-mobile",
     "version": "0.4.3",
     "scheme": "hermesmobile",
-    "platforms": [
-      "android",
-      "web"
-    ],
+    "platforms": ["android", "web"],
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -20,7 +17,13 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": true
+      "predictiveBackGestureEnabled": true,
+      "blockedPermissions": [
+        "android.permission.ACCESS_NOTIFICATION_POLICY",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
     },
     "plugins": [
       [
@@ -56,6 +59,7 @@
       "./plugins/withWindowsBuildPaths",
       "./plugins/withPreviewSigning",
       "./plugins/withNotifications",
+      "./plugins/withStoragePermission",
       [
         "expo-audio",
         {
