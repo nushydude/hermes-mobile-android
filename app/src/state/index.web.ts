@@ -2,6 +2,7 @@ import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { AppState, ChatState, SecureRequest } from "../types";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { withCommandResult } from "../components/commandResult";
+import { lastOwnTurn, MOVED_ON, sameTurn, withoutTurn, type OwnTurn } from "../components/lastTurn";
 import type { GatewayEvent } from "@hermes-mobile/protocol";
 import { appendActivity, emptyChat } from "./reducer";
 import { savedChats } from "./savedChats";
@@ -579,6 +580,19 @@ if (scenario === "destination-share" && typeof globalThis.addEventListener === "
     update({ activeSessionId: target });
   });
 }
+if (scenario === null && typeof globalThis.addEventListener === "function") {
+  // A background task ends, and Hermes says something about it.
+  globalThis.addEventListener("hermes-fixture-wake", (event) => {
+    const chat = state.chats.design;
+    const text = (event as CustomEvent<string>).detail;
+    const messages = [
+      ...chat.messages,
+      { role: "user", text: "Task ended", row_id: 900, display_kind: "async_delegation_complete" },
+      { role: "assistant", text, row_id: 901 },
+    ];
+    update({ chats: { ...state.chats, design: { ...chat, messages } } });
+  });
+}
 if (scenario === "steer" && typeof globalThis.addEventListener === "function") {
   globalThis.addEventListener("hermes-fixture-steer", (event) => {
     if ((event as CustomEvent<string>).detail === "complete") {
@@ -936,6 +950,33 @@ export const appManager = {
     } finally {
       release?.();
     }
+  },
+  undoLastTurn: async (
+    id: string,
+    seen: Pick<OwnTurn, "rowId" | "newest">,
+    { again = false, command }: { again?: boolean; command?: string } = {},
+  ): Promise<string | undefined> => {
+    const chat = state.chats[id];
+    const turn = lastOwnTurn(chat?.messages ?? []);
+    if (!turn || !sameTurn(turn, seen)) throw new Error(MOVED_ON);
+    const { rowId } = turn;
+    const kept = withoutTurn(chat, rowId);
+    const messages = again
+      ? [
+          ...kept.messages,
+          { role: "user", text: turn.text, row_id: rowId + 100 },
+          { role: "assistant", text: "Synthetic second answer.", row_id: rowId + 101 },
+        ]
+      : kept.messages;
+    const draft = state.drafts[id] === command ? "" : (state.drafts[id] ?? "");
+    update({
+      chats: { ...state.chats, [id]: { ...kept, messages } },
+      drafts: {
+        ...state.drafts,
+        [id]: again ? draft : [turn.text, draft].filter(Boolean).join("\n\n"),
+      },
+    });
+    return undefined;
   },
   createSession: unavailable,
   beginCreateSession: () => {

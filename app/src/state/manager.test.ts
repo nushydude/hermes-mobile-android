@@ -6596,3 +6596,384 @@ describe("chat list changes", () => {
     fourth.manager.dispose();
   });
 });
+
+describe("taking back the last turn", () => {
+  const rows = [
+    { role: "user", text: "First", row_id: 1 },
+    { role: "assistant", text: "One", row_id: 2 },
+    { role: "user", text: "Second", row_id: 3 },
+    { role: "assistant", text: "Two", row_id: 4 },
+  ];
+  const turn = { rowId: 3, newest: 3 };
+  const receipt = {
+    rewound_count: 2,
+    execution_generation: 2,
+    target_message: { id: 3, content: "Second, in full" },
+  };
+  async function opened(shown: unknown[] = rows, more: Record<string, unknown> = {}) {
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const client = mocks.clients.at(-1)!;
+    const chat = { rows: shown, more };
+    const open = async (session_id: string) => {
+      const snapshot = {
+        session_id,
+        replay_epoch: "fixture",
+        last_sequence: 4,
+        execution_generation: 1,
+        display_messages: chat.rows,
+        messages: [],
+        ...chat.more,
+      };
+      client.opts.onSnapshot(session_id, snapshot, "resume");
+      return snapshot;
+    };
+    client.openSession = vi.fn(open);
+    client.refreshSession = vi.fn(open);
+    mocks.transcript = async () => ({
+      rows: chat.rows,
+      next_cursor: null,
+      total: chat.rows.length,
+    });
+    client.mutate = vi.fn(async () => {
+      chat.rows = chat.rows.slice(0, 2);
+      return receipt;
+    });
+    await manager.openSession("s");
+    await flush();
+    const said = () => manager.getState().chats.s.messages.map((row: any) => row.text);
+    return { manager, client, chat, said, draft: () => manager.getState().drafts.s ?? "" };
+  }
+  afterEach(() => {
+    mocks.transcript = null;
+    mocks.wire = [];
+  });
+
+  it("removes the turn and puts its whole text in front of the draft", async () => {
+    const { manager, client, said, draft } = await opened();
+    manager.setDraft("s", "A thought");
+    await manager.undoLastTurn("s", turn);
+    expect(client.mutate).toHaveBeenCalledWith("s", "rewind", { target_message_id: 3 });
+    expect(said()).toEqual(["First", "One"]);
+    expect(draft()).toBe("Second, in full\n\nA thought");
+    await flush();
+    expect(said()).toEqual(["First", "One"]);
+    expect(manager.getState().chats.s.transcriptSyncError).toBeNull();
+    expect(manager.getState().outbox).toEqual([]);
+    manager.dispose();
+  });
+
+  it("sends the text again without touching the draft", async () => {
+    const { manager, draft } = await opened();
+    manager.setDraft("s", "A thought");
+    mocks.wire = [];
+    const submission = await manager.undoLastTurn("s", turn, { again: true });
+    await flush();
+    expect(draft()).toBe("A thought");
+    expect(mocks.wire).toEqual([
+      {
+        method: "prompt.submit",
+        params: { session_id: "s", submission_id: submission, text: "Second, in full" },
+      },
+    ]);
+    manager.dispose();
+  });
+
+  it("keeps a draft that says the same as the text it sends", async () => {
+    const { manager, draft } = await opened();
+    manager.setDraft("s", "Second, in full");
+    await manager.undoLastTurn("s", turn, { again: true });
+    await flush();
+    expect(draft()).toBe("Second, in full");
+    manager.dispose();
+  });
+
+  it("lets the text take the place of the command that asked for it", async () => {
+    const undo = await opened();
+    undo.manager.setDraft("s", "/undo");
+    await undo.manager.undoLastTurn("s", turn, { command: "/undo" });
+    expect(undo.draft()).toBe("Second, in full");
+    undo.manager.dispose();
+    const retry = await opened();
+    retry.manager.setDraft("s", "/retry");
+    await retry.manager.undoLastTurn("s", turn, { again: true, command: "/retry" });
+    expect(retry.draft()).toBe("");
+    retry.manager.dispose();
+  });
+
+  it("returns the only turn of a chat and leaves it empty", async () => {
+    const { manager, client, chat, said } = await opened(rows.slice(0, 2));
+    client.mutate = vi.fn(async () => {
+      chat.rows = [];
+      return { rewound_count: 2, target_message: { id: 1, content: "First" } };
+    });
+    await manager.undoLastTurn("s", { rowId: 1, newest: 1 });
+    await flush();
+    expect(said()).toEqual([]);
+    expect(manager.getState().chats.s.transcriptSyncError).toBeNull();
+    manager.dispose();
+  });
+
+  it("changes nothing when the chat has moved on, is working or has waiting messages", async () => {
+    const { manager, client, chat, draft, said } = await opened();
+    chat.rows = [...rows, { role: "user", text: "From the desktop", row_id: 5 }];
+    await expect(manager.undoLastTurn("s", turn)).rejects.toThrow("has just changed");
+    // A background task that ended made Hermes work and answer after the last look.
+    chat.rows = [
+      ...rows,
+      { role: "user", text: "Done", row_id: 5, display_kind: "async_delegation_complete" },
+      { role: "assistant", text: "Three", row_id: 6 },
+    ];
+    await expect(manager.undoLastTurn("s", turn)).rejects.toThrow("has just changed");
+    chat.rows = rows;
+    chat.more = { running: true };
+    await expect(manager.undoLastTurn("s", turn)).rejects.toThrow("still working");
+    chat.more = {};
+    mocks.rejectSubmissionSession = "s";
+    await manager.send("s", "Refused");
+    await flush();
+    mocks.rejectSubmissionSession = "";
+    await expect(manager.undoLastTurn("s", turn)).rejects.toThrow("waiting messages");
+    expect(client.mutate).not.toHaveBeenCalled();
+    expect(said()).toContain("Two");
+    expect(draft()).toBe("");
+    manager.dispose();
+  });
+
+  it("also takes back what Hermes did by itself after the turn, once the owner saw it", async () => {
+    const { manager, client, chat } = await opened();
+    chat.rows = [
+      ...rows,
+      { role: "user", text: "Done", row_id: 5, display_kind: "async_delegation_complete" },
+    ];
+    await manager.undoLastTurn("s", { rowId: 3, newest: 5 });
+    expect(client.mutate).toHaveBeenCalledWith("s", "rewind", { target_message_id: 3 });
+    manager.dispose();
+  });
+
+  it("does not hold up other messages while Hermes is away or silent", async () => {
+    const { manager, client, draft, said } = await opened();
+    client.opts.onState("reconnecting");
+    client.refreshSession.mockClear();
+    await expect(manager.undoLastTurn("s", turn)).rejects.toThrow("not connected");
+    expect(client.refreshSession).not.toHaveBeenCalled();
+    client.opts.onState("ready");
+    await flush();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const open = client.refreshSession;
+      client.refreshSession = vi.fn(() => new Promise(() => {}));
+      const check = expect(manager.undoLastTurn("s", turn)).rejects.toThrow("nothing was removed");
+      const sent = manager.send("other", "Meanwhile");
+      await flush();
+      expect(manager.getState().outbox).toEqual([]);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await check;
+      await sent;
+      expect(client.mutate).not.toHaveBeenCalled();
+      expect(draft()).toBe("");
+
+      client.refreshSession = open;
+      client.mutate = vi.fn(() => new Promise(() => {}));
+      const undo = expect(manager.undoLastTurn("s", turn)).rejects.toThrow("did not answer");
+      await flush();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await undo;
+      expect(draft()).toBe("Second");
+      expect(said()).toContain("Two");
+    } finally {
+      vi.useRealTimers();
+    }
+    manager.dispose();
+  });
+
+  it("saves the text before Hermes forgets it, and keeps what is typed meanwhile", async () => {
+    const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+    const { manager, client, chat, draft } = await opened();
+    mocks.rows = new Map();
+    const saved = () => JSON.parse(mocks.rows!.get("drafts:https://example.test")!).drafts.s;
+    manager.setDraft("s", "A thought");
+    client.mutate = vi.fn(async () => {
+      expect(saved()).toBe("Second\n\nA thought");
+      throw new JsonRpcGatewayError("session_busy", { data: { reason: "session_busy" } });
+    });
+    await expect(manager.undoLastTurn("s", turn)).rejects.toThrow("still working");
+    expect(client.mutate).toHaveBeenCalledOnce();
+    expect(draft()).toBe("A thought");
+    client.mutate = vi.fn(async () => {
+      manager.setDraft("s", `${draft()} and more`);
+      chat.rows = rows.slice(0, 2);
+      return receipt;
+    });
+    await manager.undoLastTurn("s", turn);
+    expect(draft()).toBe("Second\n\nA thought and more");
+    manager.dispose();
+  });
+
+  it("does not send a message with images again, but can undo it", async () => {
+    const { manager, client, chat, draft } = await opened();
+    const content = [
+      { type: "text", text: "Second" },
+      { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+    ];
+    chat.more = { messages: [{ role: "user", row_id: 3, content }] };
+    await expect(manager.undoLastTurn("s", turn, { again: true })).rejects.toThrow("images");
+    expect(client.mutate).not.toHaveBeenCalled();
+    client.mutate = vi.fn(async () => ({ ...receipt, target_message: { id: 3, content } }));
+    await manager.undoLastTurn("s", turn);
+    expect(draft()).toBe("Second");
+    manager.dispose();
+  });
+
+  it("puts back what was typed for a skill, and sends again what Hermes got", async () => {
+    const skill = [{ ...rows[2], text: "/plan it", display_kind: "skill_invocation" }];
+    const { manager, draft } = await opened(skill);
+    await manager.undoLastTurn("s", turn);
+    expect(draft()).toBe("/plan it");
+    manager.dispose();
+    const second = await opened(skill);
+    mocks.wire = [];
+    await second.manager.undoLastTurn("s", turn, { again: true });
+    await flush();
+    expect(mocks.wire[0].params.text).toBe("Second, in full");
+    second.manager.dispose();
+  });
+
+  it("says why Hermes refused, and keeps the text when no answer came", async () => {
+    const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+    const { manager, client, chat, draft, said } = await opened();
+    client.mutate = vi.fn(async () => {
+      throw new JsonRpcGatewayError("session_busy", { data: { reason: "session_busy" } });
+    });
+    await expect(manager.undoLastTurn("s", turn)).rejects.toThrow("still working");
+    expect(draft()).toBe("");
+    client.mutate = vi.fn(async () => {
+      throw new Error("Request timed out");
+    });
+    mocks.wire = [];
+    await expect(manager.undoLastTurn("s", turn, { again: true })).rejects.toThrow(
+      "did not answer",
+    );
+    expect(draft()).toBe("Second");
+    expect(said()).toContain("Two");
+    expect(mocks.wire).toEqual([]);
+
+    // The next try does not add the text a second time.
+    client.mutate = vi.fn(async () => {
+      chat.rows = rows.slice(0, 2);
+      return receipt;
+    });
+    await manager.undoLastTurn("s", turn);
+    expect(draft()).toBe("Second, in full");
+    manager.dispose();
+  });
+
+  it("sends the text again after a try without an answer, and leaves only the draft", async () => {
+    const { manager, client, draft } = await opened();
+    const rewind = client.mutate;
+    client.mutate = vi.fn(async () => {
+      throw new Error("Request timed out");
+    });
+    manager.setDraft("s", "A thought");
+    await expect(manager.undoLastTurn("s", turn)).rejects.toThrow("did not answer");
+    expect(draft()).toBe("Second\n\nA thought");
+    client.mutate = rewind;
+    await manager.undoLastTurn("s", turn, { again: true });
+    expect(draft()).toBe("A thought");
+    manager.dispose();
+  });
+
+  it("removes a turn that was taken back on another device", async () => {
+    const { manager, client, chat, said, draft } = await opened();
+    const updated = (payload: object) =>
+      client.opts.onEvent({ type: "session.updated", session_id: "s", payload });
+    updated({ title: "Renamed" });
+    expect(said()).toHaveLength(4);
+    chat.rows = rows.slice(0, 2);
+    updated(receipt);
+    expect(said()).toEqual(["First", "One"]);
+    await flush();
+    expect(said()).toEqual(["First", "One"]);
+    expect(draft()).toBe("");
+    manager.dispose();
+  });
+
+  it("reads the chat again when the turn begins before the messages on the phone", async () => {
+    const { manager, client, chat, said } = await opened(rows.slice(3));
+    expect(said()).toEqual(["Two"]);
+    chat.rows = rows.slice(0, 2);
+    client.opts.onEvent({ type: "session.updated", session_id: "s", payload: receipt });
+    await flush();
+    expect(said()).toEqual(["First", "One"]);
+    // The same report again, with a newer turn on the screen.
+    chat.rows = [...rows.slice(0, 2), { role: "user", text: "Newer", row_id: 7 }];
+    await manager.openSession("s");
+    await flush();
+    client.opts.onEvent({ type: "session.updated", session_id: "s", payload: receipt });
+    await flush();
+    expect(said()).toEqual(["First", "One", "Newer"]);
+    manager.dispose();
+  });
+
+  it("removes a turn that went before its own message was read back", async () => {
+    const { manager, client, chat, said } = await opened(rows.slice(0, 2));
+    const submission_id = await manager.send("s", "Second");
+    await flush();
+    mocks.transcript = () => new Promise(() => {});
+    client.opts.onEvent({
+      type: "message.complete",
+      session_id: "s",
+      payload: {
+        text: "Two",
+        persisted_turn: { submission_id, user_row_id: 3, final_assistant_row_id: 4 },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(said()).toEqual(["First", "One", "Two"]);
+    expect(manager.getState().chats.s.localMessages).toHaveLength(1);
+    chat.rows = rows.slice(0, 2);
+    client.opts.onEvent({ type: "session.updated", session_id: "s", payload: receipt });
+    await flush();
+    expect(said()).toEqual(["First", "One"]);
+    expect(manager.getState().chats.s.localMessages).toEqual([]);
+    manager.dispose();
+  });
+
+  it("removes the last words of the turn that arrive just before it goes", async () => {
+    const { manager, client, said } = await opened();
+    mocks.transcript = () => new Promise(() => {}); // no read corrects the chat afterwards
+    client.opts.onEvent({
+      type: "message.complete",
+      session_id: "s",
+      payload: { text: "Two, again", persisted_turn: { final_assistant_row_id: 4 } },
+    });
+    client.opts.onEvent({ type: "session.updated", session_id: "s", payload: receipt });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(said()).toEqual(["First", "One"]);
+    manager.dispose();
+  });
+
+  it("does not let a read that began before bring the turn back", async () => {
+    const { manager, chat, said, client } = await opened();
+    let answer!: (page: unknown) => void;
+    mocks.transcript = () => new Promise((resolve) => (answer = resolve));
+    client.opts.onEvent({
+      type: "message.complete",
+      session_id: "s",
+      payload: { text: "Two", persisted_turn: { final_assistant_row_id: 4 } },
+    });
+    await flush();
+    const late = answer;
+    chat.rows = rows.slice(0, 2);
+    client.opts.onEvent({ type: "session.updated", session_id: "s", payload: receipt });
+    answer({ rows: chat.rows, next_cursor: null, total: 2 });
+    late({ rows, next_cursor: null, total: 4 });
+    await flush();
+    expect(said()).toEqual(["First", "One"]);
+    manager.dispose();
+  });
+});

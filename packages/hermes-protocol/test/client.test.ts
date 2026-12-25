@@ -1897,6 +1897,44 @@ describe("sessions and durable events", () => {
   });
 });
 
+describe("taking a turn back", () => {
+  it.each(["revision_conflict", "stale_generation"])(
+    "does not repeat a rewind after %s, because the chat has moved on",
+    async (reason) => {
+      const server = new FakeServer();
+      const calls: Frame[] = [];
+      server.custom = (socket, frame) => {
+        if (frame.method !== "session.mutate") return false;
+        calls.push(frame);
+        queueMicrotask(() =>
+          socket.frame(
+            calls.length === 1
+              ? {
+                  id: frame.id,
+                  error: {
+                    code: 4001,
+                    message: reason,
+                    data: { reason, revision: 5, execution_generation: 3 },
+                  },
+                }
+              : { id: frame.id, result: { revision: 6, execution_generation: 4 } },
+          ),
+        );
+        return true;
+      };
+      const client = make(server);
+      await client.connect();
+      await client.openSession("s");
+      await expect(client.mutate("s", "rewind", { target_message_id: 7 })).rejects.toThrow(reason);
+      expect(calls).toHaveLength(1);
+      // The next try, after the caller has looked again, is for the chat as it is now.
+      await client.mutate("s", "rewind", { target_message_id: 9 });
+      expect(calls[1].params).toMatchObject({ expected_revision: 5, expected_generation: 3 });
+      client.close();
+    },
+  );
+});
+
 describe("server requests", () => {
   it("answers secure input, declines bridges, rejects unknown requests, and aborts withdrawn input", async () => {
     const server = new FakeServer();

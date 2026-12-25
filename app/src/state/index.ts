@@ -43,10 +43,21 @@ import { canDenyFromAlert, isSettled } from "../notificationCore";
 import { isQuestionPrompt } from "../components/agentRequest";
 import { withCommandResult } from "../components/commandResult";
 import { describeError } from "../components/describeError";
+import {
+  lastOwnTurn,
+  MOVED_ON,
+  sameTurn,
+  typedText,
+  undoRefusal,
+  withoutTurn,
+  WORKING,
+  type OwnTurn,
+} from "../components/lastTurn";
 import { placeVisitsNative } from "../components/placeVisitsNative";
 import { buildVersion } from "../buildVersion";
 import { SECURE_DELETE } from "../secureDelete";
 import { vpnStatus } from "./vpnStatus";
+import { within } from "./within";
 
 const BASE = "hermes.baseUrl",
   TOKEN = "hermes.token",
@@ -177,6 +188,9 @@ const id = randomUUID;
 export const IMAGE_TOO_LARGE = "Image too large";
 /** The waits before another try of a chat that the gateway refused, or did not answer for. */
 const LATER_TRIES_MS = [5_000, 30_000, 120_000, 300_000];
+/** How long to wait for Hermes to say what the last turn is, and to take it back. */
+const UNDO_CHECK_MS = 15_000,
+  UNDO_MS = 30_000;
 export class AppManager {
   // Submission ID -> diagnostic trace. `owned` traces were begun by sendWork and end here on
   // completion; others belong to the caller (voice), which marks and ends them itself.
@@ -1441,6 +1455,8 @@ export class AppManager {
         this.events.push(event);
         if (event.type === "message.complete" && event.session_id)
           void this.refreshTranscript(event.session_id).catch(() => {});
+        if ((event.type as string) === "session.updated" && event.session_id)
+          this.turnTakenBack(event.session_id, event.payload);
         if (!this.eventTimer) this.eventTimer = setTimeout(() => this.flushEvents(), 50);
       },
       onSessionUnavailable: (sessionId) => {
@@ -2063,6 +2079,23 @@ export class AppManager {
       }
       void this.refreshTranscript(sessionId, this.navigationRevision).catch(() => {});
     }
+  }
+  /** Removes a turn that was taken back here or on another device, and reads the end of the chat. */
+  private turnTakenBack(sessionId: string, receipt: unknown) {
+    const { rewound_count, target_message } = asObject(receipt);
+    if (!(rewound_count > 0)) return;
+    this.flushEvents();
+    const chat = this.state.chats[sessionId];
+    if (!chat) return;
+    const { id } = asObject(target_message);
+    const kept = withoutTurn(chat, id);
+    if (kept !== chat) this.setChat(sessionId, kept);
+    const isEarlier = (row: unknown) => asObject(row).row_id < id;
+    // Also ends a read that began before, which would bring the turn back.
+    if (kept.messages !== chat.messages) void this.refreshTranscript(sessionId).catch(() => {});
+    // The turn can begin before the messages on the phone, or its own message has no row here yet.
+    else if (kept !== chat || !chat.messages.every(isEarlier))
+      void this.client?.refreshSession(sessionId).catch(() => {});
   }
   private requestTranscript(client: CanonicalClient, sessionId: string, cursor?: string) {
     return client.request<TranscriptPage>("session.transcript", {
@@ -3403,6 +3436,105 @@ export class AppManager {
       this.assertEndpointEpoch(epoch);
       return result;
     });
+  /** The draft after an undo that got no answer, and what was in it besides the text. */
+  private readonly unsureUndo = new Map<string, { held: string; rest: string }>();
+  /**
+   * Takes back the owner's last message with everything after it. Its text returns to the draft, or
+   * with `again` is sent again. `rowId` is the message that the owner saw as the last one.
+   */
+  undoLastTurn = (
+    sessionId: string,
+    seen: Pick<OwnTurn, "rowId" | "newest">,
+    {
+      again = false,
+      command,
+    }: {
+      again?: boolean;
+      /** The command in the draft that asked for this. The text takes its place. */
+      command?: string;
+    } = {},
+  ): Promise<string | undefined> =>
+    this.queueForEndpoint(async () => {
+      const epoch = this.endpointEpoch;
+      const chat = this.state.chats[sessionId];
+      if (
+        !chat ||
+        chat.sessionUnavailable ||
+        chat.localRecovery ||
+        isProvisionalSessionId(sessionId)
+      )
+        throw new Error("This session is unavailable.");
+      const waits = (item: { session_id: string }) => item.session_id === sessionId;
+      if (this.state.outbox.some(waits) || this.state.queuedEdits.some(waits))
+        throw new Error("Send or discard the waiting messages of this chat first.");
+      const client = this.requireClient();
+      if (this.state.connection !== "ready")
+        throw new Error("Hermes is not connected, so nothing was removed.");
+      // Every message that the owner sends meanwhile waits for this.
+      const snapshot = asObject(
+        await within(
+          client.refreshSession(sessionId),
+          UNDO_CHECK_MS,
+          "Hermes did not answer in time, so nothing was removed.",
+        ),
+      );
+      this.assertEndpointEpoch(epoch);
+      if (snapshot.running) throw new Error(WORKING);
+      const stored: unknown[] = snapshot.messages ?? [];
+      const turn = lastOwnTurn(snapshot.display_messages ?? stored);
+      if (!turn || !sameTurn(turn, seen)) throw new Error(MOVED_ON);
+      const { rowId } = turn;
+      const row = asObject(stored.find((item) => asObject(item).row_id === rowId));
+      if (again && !(row.content == null ? turn : typedText(row.content)).sendable)
+        throw new Error("A message with images can't be sent again. Undo it and add them again.");
+      const before = this.state.drafts[sessionId] ?? "";
+      // After a try without an answer, the draft still begins with the text.
+      const unsure = this.unsureUndo.get(sessionId);
+      const rest = before === command ? "" : before === unsure?.held ? unsure.rest : before;
+      const withText = (text: string) => [text, rest].filter((part) => part.trim()).join("\n\n");
+      const held = withText(turn.text);
+      // What the owner typed meanwhile stays.
+      const swapDraft = (from: string, to: string) => {
+        if ((this.state.drafts[sessionId] ?? "") === from) this.setDraft(sessionId, to);
+      };
+      // Hermes forgets the text, so the phone saves it first in case the app stops meanwhile.
+      swapDraft(before, held);
+      await this.persistDrafts().catch(() => {});
+      this.assertEndpointEpoch(epoch);
+      let receipt: Record<string, unknown>;
+      try {
+        receipt = await within(
+          client.mutate(sessionId, "rewind", { target_message_id: rowId }),
+          UNDO_MS,
+          "Timed out",
+        );
+      } catch (error) {
+        this.assertEndpointEpoch(epoch);
+        if (error instanceof JsonRpcGatewayError) {
+          swapDraft(held, before);
+          throw new Error(undoRefusal(error));
+        }
+        this.unsureUndo.set(sessionId, { held, rest });
+        throw new Error(
+          "Hermes did not answer in time. Check the chat: your text is in the message box, and your message may still be there too.",
+        );
+      }
+      this.assertEndpointEpoch(epoch);
+      this.turnTakenBack(sessionId, receipt);
+      if (this.state.connection === "ready") void this.refreshSessions().catch(() => {});
+      // Hermes answers with all of the text, which the chat can show shortened.
+      const { text: full } = typedText(asObject(receipt.target_message).content);
+      const text = turn.kind === "steer" || !full.trim() ? turn.text : full;
+      const typed = withText(turn.kind ? turn.text : text);
+      swapDraft(held, again ? rest : typed);
+      if (!again) return undefined;
+      try {
+        return await this.sendWork(sessionId, text, undefined, true);
+      } catch (error) {
+        swapDraft(rest, typed);
+        throw error;
+      }
+    });
   request = async <T = any>(method: string, params: Record<string, unknown> = {}) => {
     if (typeof params.session_id === "string" && this.state.chats[params.session_id]?.localRecovery)
       throw new Error("This local work is not in the loaded gateway sessions.");
@@ -3417,22 +3549,7 @@ export class AppManager {
   ): Promise<"denied" | "settled"> => {
     const deadline = Date.now() + 15000;
     const timeout = <T>(work: Promise<T>): Promise<T> =>
-      new Promise((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error("Timed out")),
-          Math.max(0, deadline - Date.now()),
-        );
-        work.then(
-          (value) => {
-            clearTimeout(timer);
-            resolve(value);
-          },
-          (error) => {
-            clearTimeout(timer);
-            reject(error);
-          },
-        );
-      });
+      within(work, Math.max(0, deadline - Date.now()), "Timed out");
     await timeout(this.initialize());
     const epoch = this.endpointEpoch,
       client = this.requireClient(),

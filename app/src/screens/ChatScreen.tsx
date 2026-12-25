@@ -9,6 +9,7 @@ import {
 import { Sheet } from "../components/Sheet";
 import { ChatComposer, type Attachment, type ShownChat } from "../components/ChatComposer";
 import { MessageActionSheet, type MessageActionTarget } from "../components/MessageActionSheet";
+import { lastOwnTurn, turnOf, type OwnTurn } from "../components/lastTurn";
 import {
   appendQuote,
   findLoadedMessages,
@@ -300,7 +301,11 @@ const Message = memo(function Message({
       {...(content &&
         longPress("show message actions", () => {
           actionHaptic();
-          onActions({ content, canRead: !user && m.role === "assistant" && m.row_id != null });
+          onActions({
+            content,
+            canRead: !user && m.role === "assistant" && m.row_id != null,
+            rowId: m.row_kind === "compaction" ? undefined : m.row_id,
+          });
         }))}
     >
       <View
@@ -1365,6 +1370,32 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     [id, isCurrentChat],
   );
   const onReadReply = useCallback((reply: string) => openVoice(reply), [speechOwner]);
+  // Nothing that is under way or waits can be left behind the message that goes.
+  const settled =
+    !!chat &&
+    state.connection === "ready" &&
+    !chat.running &&
+    !chat.pending.length &&
+    !chat.prompts.length &&
+    !chat.sessionUnavailable &&
+    !chat.localRecovery &&
+    !sessionOutbox.length;
+  const lastTurn = useMemo(
+    () => (settled ? lastOwnTurn(chat!.messages) : null),
+    [settled, chat?.messages],
+  );
+  const takeBack = async (turn: OwnTurn, again: boolean, command?: string) => {
+    const watch = again ? watchTypedSend() : null;
+    try {
+      const submission = await appManager.undoLastTurn(id, turn, { again, command });
+      if (submission) watch?.bind(submission);
+      else watch?.close();
+    } catch (error) {
+      watch?.close();
+      throw error;
+    }
+    if (isCurrentChat()) follow.jump();
+  };
   const renderTimelineItem = useCallback(
     ({ item }: { item: TimelineItem | ActivityRow }) => {
       conversationDiagnostics.countRender("timeline_item");
@@ -2028,6 +2059,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         openSettings={openSettings}
         changeModel={changeModel}
         watchTypedSend={watchTypedSend}
+        takeBack={takeBack}
         openVoice={() => openVoice()}
         speechOwner={speechOwner}
         typedLease={typedLease}
@@ -2039,6 +2071,8 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         onClose={() => setActionTarget(null)}
         onQuote={onQuote}
         onRead={onReadReply}
+        turn={turnOf(lastTurn, actionTarget?.rowId)}
+        onTakeBack={takeBack}
         isCurrent={isCurrentChat}
       />
       <TaskTray

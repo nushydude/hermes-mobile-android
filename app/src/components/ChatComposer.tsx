@@ -24,6 +24,7 @@ import { unknownPrompts, waitingPrompts } from "./pendingQueue";
 import { QueuedDraftBar, QueuedMessages, queuedDraftStatus } from "./QueuedMessages";
 import { commandText } from "./commandResult";
 import { modelPayload, parseSlash } from "./slash";
+import { lastOwnTurn, type OwnTurn } from "./lastTurn";
 import type { SpeechLease, SpeechOwner } from "./speechOwner";
 import { chatStatus } from "./status";
 import { formatSteerError, getSteerUiState } from "./steerControls";
@@ -57,6 +58,7 @@ export function ChatComposer({
   openSettings,
   changeModel,
   watchTypedSend,
+  takeBack,
   openVoice,
   speechOwner,
   typedLease,
@@ -77,6 +79,7 @@ export function ChatComposer({
   watchTypedSend: (
     targetId: string,
   ) => { bind: (submissionId: string) => void; close: () => void } | null;
+  takeBack: (turn: OwnTurn, again: boolean, command: string) => Promise<void>;
   openVoice: () => void;
   speechOwner: SpeechOwner;
   typedLease: RefObject<SpeechLease | null>;
@@ -364,6 +367,13 @@ export function ChatComposer({
           });
           assertEndpoint();
           appManager.showCommandResult(targetId, "/model", commandText(result));
+        } else if (rawName === "undo" || rawName === "retry") {
+          if (arg)
+            throw new Error(`/${rawName} is for the last turn only, so nothing goes after it.`);
+          const turn = lastOwnTurn(chat?.messages ?? []);
+          if (!turn) throw new Error("There is no message in this chat that can be taken back.");
+          await takeBack(turn, rawName === "retry", textToSend);
+          return;
         } else if (rawName === "branch" || rawName === "compress") {
           const result: any = await appManager.mutate(
             targetId,

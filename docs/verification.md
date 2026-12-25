@@ -227,6 +227,9 @@ an update failure. The owner requested to perform device behaviour testing perso
   the monitor notification disappears, and setup opens. Connect again and check that chats load.
 - Three concurrent sessions; no stream loss while switching; Desktop-phone handoff both directions.
 - Long-press actions, exact selection/quotes, loaded-message Find and long-chat scrolling.
+- **Undo last turn…** and **Try again…** on a message of the last turn, with the same chat open on the PC: the turn
+  goes on both, the text returns to the message box or is answered again, and earlier messages stay. Repeat undo
+  with an image message, a skill command and after Compress.
 - A chat with earlier history retains its visible messages as rows load. The control disappears
   at the final page. Check inline sent images and caption preservation for unavailable legacy images.
 - Text/image drafts across navigation/restart; filters/counts including image-only drafts.

@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Undo or repeat the last turn (BL-047):** Hold a message of the last turn and choose **Undo last turn…** or **Try again…**, or type `/undo` or `/retry`. Undo puts your text back in the message box. Hermes forgets the turn on every device, but files that it changed stay changed. If the chat has a newer message by then, nothing is removed.
 - **Less drawing while Hermes reasons or uses a tool (BL-092):** Each new word of a reasoning or tool card drew the whole chat screen and every message on it again. Now only that card is drawn, and progress above the messages no longer draws them again.
 - **Slash command results in the chat, and errors in plain words (BL-065):** A result opened in a dialog that you had to close, and was lost if you had left the chat. It now stays in the chat as a card that you can copy and dismiss, with its columns lined up, and a new result replaces the last. Compress says what it saved. Error messages no longer start with "Error:" or show internal names.
 - **Stop is next to the message box (BL-064):** Stop sat beside Tasks in the chat header, as a small icon that looked the same. It is now a red button beside the message box, in view also when notices, a queue or suggestions fill the space above it. A second tap right after another does nothing. The line that says **Working** needs less space with large text.

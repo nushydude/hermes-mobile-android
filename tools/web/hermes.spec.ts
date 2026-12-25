@@ -565,6 +565,72 @@ test("Stop stays in view and ignores a double tap while a queued message is edit
   await expect(stop).toHaveCount(0);
 });
 
+test("takes back or repeats the last turn from a message or with a command", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Open Design review/ }).click();
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const answer = page.getByText("What would you like to review?");
+  const sheet = page.getByRole("dialog");
+  await answer.click({ delay: 700 });
+  // The button that confirms comes up in the same place.
+  await afterDoubleTapTime(page);
+  await doubleTapSpot(page, sheet.getByRole("button", { name: "Undo last turn…" }));
+  await expect(sheet.getByRole("button", { name: "Undo turn" })).toBeEnabled();
+  await expect(answer).toBeVisible();
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: "Cancel" }).click();
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: "Try again…" }).click();
+  await expect(sheet.getByText("Let's review the design.")).toBeVisible();
+  await expect(sheet.getByText(/may do a step twice/)).toBeVisible();
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: "Send again" }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(answer).toHaveCount(0);
+  const second = page.getByText("Synthetic second answer.");
+  await expect(second).toBeVisible();
+
+  await input.fill("Also check the colours.");
+  await second.click({ delay: 700 });
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: "Undo last turn…" }).click();
+  // Hermes begins to work, and then the answer to that is there.
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent("hermes-fixture-wake", { detail: "Task done." })),
+  );
+  await expect(sheet.getByText(/^Not possible now/)).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Undo turn" })).toBeDisabled();
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: "Cancel" }).click();
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: "Undo last turn…" }).click();
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: "Undo turn" }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(second).toHaveCount(0);
+  await expect(input).toHaveValue("Let's review the design.\n\nAlso check the colours.");
+});
+
+test("typed /undo puts the last message in place of the command", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Open Design review/ }).click();
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  await input.fill("/undo");
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(input).toHaveValue("Let's review the design.");
+  await expect(page.getByText("What would you like to review?")).toHaveCount(0);
+});
+
+test("offers no undo while Hermes works", async ({ page }) => {
+  await page.goto("/?scenario=steer");
+  await page.getByRole("button", { name: /^Open Design review/ }).click();
+  await page.getByText("Looking at the layout now").click({ delay: 700 });
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: /Undo|Try again/ })).toHaveCount(0);
+});
+
 test("the result of a slash command shows from its first line, also with little space", async ({
   page,
 }) => {

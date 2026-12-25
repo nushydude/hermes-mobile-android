@@ -1369,6 +1369,8 @@ export class CanonicalClient {
         throw error;
       session.revision = data.revision;
       session.generation = data.execution_generation;
+      // The chat has moved on, so this would remove more than the caller has seen.
+      if (operation === "rewind") throw error;
       params.expected_revision = data.revision;
       if (includeGeneration || data.reason === "stale_generation")
         params.expected_generation = data.execution_generation;
