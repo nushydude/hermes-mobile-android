@@ -1,5 +1,6 @@
 {
   "source": "Hermes Agent apps/shared/src",
+  "commit": "6190457161ead7c0db74ddfdbe4e0ad708c30b21",
   "sha256": {
     "gateway-contract.generated.ts": "29140cdca2da433c7d3792cb8dd64daa6d92a9e8bbba771e10ac604f704c0523",
     "gateway-events.ts": "0c44bbb5b2c76a5b355654438d0cb7a77bfe85b592b7fb89d17b3f25d271ed00",

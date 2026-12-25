@@ -8,7 +8,9 @@ gateway client. It vendors seven TypeScript modules under `src/vendor/` with the
 Hermes source checkout. Set `HERMES_SOURCE` to that checkout, or use the default `hermes-agent/`
 under the Hermes home. The home resolves from `HERMES_HOME`, then `%LOCALAPPDATA%/hermes`, then
 `~/.hermes` when `LOCALAPPDATA` is unset. `npm run sync:contract` copies the upstream files and
-regenerates [SHA-256 provenance](src/vendor/provenance.json). Keep local protocol behavior in the
+regenerates [provenance](src/vendor/provenance.json): the upstream commit and the SHA-256 of each
+file. The commit is `null` if the source is not a Git checkout or has local changes to these files.
+A sync that stops leaves the old files in place, or a state that the next sync repairs. Keep local protocol behavior in the
 client layer and the local `session-http-mutations.ts` adapter. Run typecheck and tests after sync.
 
 React Native needs a UTF-8 `TextDecoder`, `URL` and a secure random source

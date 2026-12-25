@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Contract sync copies all files or none (BL-058):** `npm run sync:contract` reads everything first, puts the old files back when a step fails, and records the upstream commit.
 - **Cleanup finds all native build output (BL-067):** `tools/cleanup-generated.ps1` now lists the output of all app modules and of installed packages.
 - **The backlog command works through a linked folder (BL-091):** It did nothing, without an error, when the checkout was reached through a junction or symbolic link.
 - **Disconnect a gateway and erase its data (BL-033):** Connection setup has **Disconnect and erase**. It removes the token, saved chats, drafts, task results and alerts of that gateway from the phone, and first lists what was never sent. If you connect to another gateway, you can erase or keep the old one's data. Data that earlier gateways left on the phone can be erased there too.
