@@ -69,6 +69,43 @@ test("copies a chat into a new one from Context X-Ray", async ({ page }) => {
   await expect(page.getByRole("button", { name: /^Open Design review/ })).toHaveCount(2);
 });
 
+test("shares a chat as a file, without passwords unless the owner says so", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).asked = [];
+    addEventListener("hermes-fixture-export", (event) =>
+      (window as any).asked.push((event as CustomEvent).detail),
+    );
+  });
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/?offline");
+  await openDesign(page);
+  await page.getByRole("button", { name: /^Chat settings for Design review/ }).click();
+  const sheet = page.getByRole("dialog");
+  const share = sheet.getByRole("button", { name: "Share as a file" });
+  await share.click();
+  await expect(sheet.getByText("Hermes is not reachable")).toBeVisible();
+  await share.click();
+  await expect(sheet.getByText("Hermes is not reachable")).toHaveCount(0);
+  await sheet.getByRole("switch", { name: "Replace passwords and keys" }).click();
+  await expect(sheet.getByText(/^Passwords and keys from this chat will be/)).toBeVisible();
+  await share.click(); // the connection drops again
+  await expect(sheet.getByText("Hermes is not reachable")).toBeVisible();
+  await share.click();
+  const read = (name: string) => page.evaluate((key) => (window as any)[key], name);
+  const file = {
+    kind: "file",
+    name: expect.stringMatching(/^Design review \d{4}-.*\.md$/),
+    mime: "text/markdown",
+    payload: "The whole chat",
+  };
+  await expect.poll(() => read("__hermesOutboundShares")).toEqual([file, file]);
+  expect(await read("asked")).toEqual([
+    { session_id: "design", format: "md", redact: true },
+    { session_id: "design", format: "md", redact: false },
+  ]);
+  await expectUsableControls(page);
+});
+
 test("omits earlier history controls in a short conversation", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /Open Design review/ }).click();

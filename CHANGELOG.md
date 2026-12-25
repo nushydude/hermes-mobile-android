@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Share a chat as a file (BL-073):** The chat settings have a new part, **Share this chat**. It makes a text file of the messages and the output of commands, and opens Android's share sheet. Hermes replaces passwords and keys that it recognizes, unless you turn that off.
 - **Branch button (BL-072):** **Context** in a chat now has **Branch into a new chat**, which until now needed the typed `/branch`. The copy opens at once and the first chat stays as it is.
 - **Browser tests for requests and the queue (BL-041):** The tests now follow every answer to an approval, a question, a password and a code to Hermes, also after a failed try, and cancel, steer and discard queued messages. The browser preview draws Android's own dialogs, so the tests see each question and error message that the phone would show.
 - **App lock (BL-046):** Anyone who held the unlocked phone could read the chats and approve commands. **Settings → Chats → App lock** now asks for your fingerprint, face or PIN when you open Hermes, or come back after a minute, and keeps your chats out of the app switcher. It is off until you turn it on. Alerts and the widget are not behind it.

@@ -2,6 +2,29 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const shareMock = vi.fn();
 const openURLMock = vi.fn();
+const files = vi.hoisted(() => ({
+  saved: {} as Record<string, string>,
+  create: vi.fn(),
+  share: vi.fn(),
+}));
+vi.mock("./nativeSharing", () => ({ shareFile: files.share }));
+vi.mock("expo-file-system", () => {
+  class Directory {
+    path: string;
+    constructor(...parts: string[]) {
+      this.path = parts.join("/");
+    }
+    create = files.create;
+  }
+  class File {
+    contentUri: string;
+    constructor(folder: Directory, name: string) {
+      this.contentUri = `content://app/${folder.path}/${name}`;
+    }
+    write = async (content: string) => void (files.saved[this.contentUri] = content);
+  }
+  return { Directory, File, Paths: { cache: "cache" } };
+});
 
 vi.mock("react-native", () => ({
   Share: {
@@ -45,6 +68,19 @@ describe("outboundShare native adapter", () => {
     await expect(outboundShare.shareText("")).rejects.toThrow("Nothing to share");
     shareMock.mockRejectedValueOnce(new Error("Activity failed"));
     await expect(outboundShare.shareText("123 Main St")).rejects.toThrow("Activity failed");
+  });
+
+  it("saves a file where the sweep of temporary files finds it, and then shares it", async () => {
+    const uri = "content://app/cache/hermes-exports/Travel.md";
+    files.share.mockImplementation(() => expect(files.saved[uri]).toBe("# Travel"));
+    await outboundShare.shareFile({
+      name: "Travel.md",
+      mime: "text/markdown",
+      content: "# Travel",
+    });
+    expect(files.share).toHaveBeenCalledExactlyOnceWith(uri, "text/markdown", "Travel.md");
+    // The folder is there from the second file on.
+    expect(files.create).toHaveBeenCalledWith({ idempotent: true });
   });
 
   it("opens only allowlisted HTTPS public map links via Linking.openURL", async () => {

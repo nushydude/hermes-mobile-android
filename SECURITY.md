@@ -30,6 +30,9 @@ Only the current development line receives fixes.
   and alerts from the phone. The same screen erases what an earlier gateway left. This does not revoke
   the token: rotate it on the PC if the phone was lost or shared. Place Visits is paired separately and
   is not affected.
+- **Share this chat** in the chat settings gives a file with the messages and command output to an app
+  that you choose. Hermes replaces the passwords and keys that it recognizes, unless you turn that off. It
+  cannot recognize every secret or private detail. The app deletes its own copy the next time you leave it after an hour.
 - Local notification previews can contain chat titles, response text and
   clarification questions. Android controls lock-screen and watch visibility.
   Approval alerts can deny a request but not approve it. The risk line on an approval is a hint from

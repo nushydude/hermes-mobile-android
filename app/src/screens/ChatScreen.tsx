@@ -99,6 +99,7 @@ import { splitStreamingMarkdown } from "../components/streamingMarkdown";
 import { DiffView } from "../components/DiffView";
 import { ChangesSheet } from "../components/ChangesSheet";
 import { ContextXRaySheet } from "../components/ContextXRaySheet";
+import { ExportChat } from "../components/ExportChat";
 import { DisplayPeekCard } from "../components/DisplayPeekCard";
 import {
   MoaProgressPill,
@@ -2392,6 +2393,9 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               });
             }}
           />
+          {!isProvisionalSessionId(id) && (
+            <ExportChat key={id} sessionId={id} title={displayedTitle ?? ""} />
+          )}
           <Text style={ui.label}>Conversation mode</Text>
           <Text style={ui.muted}>
             Current: {currentConversationMode(chat?.snapshot?.info)}. Modes apply to this shared

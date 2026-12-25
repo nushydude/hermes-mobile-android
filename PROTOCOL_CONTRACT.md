@@ -295,8 +295,13 @@ chats of later pages stay until the owner pulls down.
 archive that it just made (also not yet run against a live gateway), but cannot list archived chats. `include_hidden` is about sessions hidden
 with `session.set_hidden`.
 
-Branch, **from the Hermes source, not from a live gateway**: the `branch` mutation is allowed while
+Branch and export, **from the Hermes source, not from a live gateway**: the `branch` mutation is allowed while
 a turn runs. The copy ends before that turn. It is refused after an unknown execution or during a compression.
+`session.export` returns the file as text (`content`) and writes nothing on the PC. With `redact`, Hermes
+replaces secrets that it recognizes in all fields, whatever the owner's `security.redact_secrets` says.
+The app asks for `md`, which has the messages and the output of tools. `html` also has the system prompt,
+with what Hermes remembers about the owner, and the reasoning. Both cover only the stored session that is
+current: when a compression continued the chat in a new one, the messages before it are missing.
 
 Approval scopes, **from the contract types, not from a live gateway**: `ApprovalChoice` is `once`,
 `session`, `always` or `deny`, and a request carries `pattern_key`, `allow_session` and

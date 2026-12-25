@@ -1,15 +1,18 @@
 import { isAllowedPublicMapUrl } from "../components/destinationShare";
 import type {
+  OutboundFile,
   OutboundShareAdapter,
   OutboundShareOutcome,
   OutboundShareResult,
 } from "./outboundShare";
 
-export type { OutboundShareAdapter, OutboundShareOutcome, OutboundShareResult };
+export type { OutboundFile, OutboundShareAdapter, OutboundShareOutcome, OutboundShareResult };
 
 export type WebOutboundShareRecord = {
-  kind: "share" | "open_maps";
+  kind: "share" | "file" | "open_maps";
   payload: string;
+  name?: string;
+  mime?: string;
   dialogTitle?: string;
 };
 
@@ -44,6 +47,8 @@ export const outboundShare: OutboundShareAdapter = {
     if (stub?.shareText) return await stub.shareText(message, options);
     return { outcome: "shared" };
   },
+  shareFile: async ({ name, mime, content }) =>
+    recordWebShare({ kind: "file", payload: content, name, mime }),
   openMapsUrl: async (url) => {
     if (!isAllowedPublicMapUrl(url)) {
       throw new Error("Only public HTTPS map links can be opened.");

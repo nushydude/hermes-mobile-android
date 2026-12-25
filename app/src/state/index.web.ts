@@ -941,6 +941,11 @@ export const appManager = {
       if (method === "mcp.servers.status") return { servers: [] } as T;
       if (method === "process.list") return { processes: [] } as T;
     }
+    if (method === "session.export") {
+      if (unreachable()) throw new Error("Hermes is not reachable");
+      globalThis.dispatchEvent(new CustomEvent("hermes-fixture-export", { detail: params }));
+      return { content: "The whole chat" } as T;
+    }
     if (method === "complete.slash") return { items: ["/help", "/btw"] } as T;
     if (method === "rollback.session_diff") {
       const lines = Array.from({ length: 300 }, (_, i) => [` row ${i}`, `-row ${i}`, `+row ${i}`]);

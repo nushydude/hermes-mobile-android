@@ -1,7 +1,9 @@
 package net.taild39a23.hermesmobile.sharing
 
 import android.content.Intent
+import android.net.Uri
 import expo.modules.kotlin.functions.Coroutine
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +35,10 @@ class HermesSharingModule : Module() {
       withContext(Dispatchers.IO) { inbox().discard(id) }
       sendEvent(EVENT)
     }
+
+    AsyncFunction("shareFile") { uri: Uri, mime: String, name: String ->
+      appContext.throwingActivity.startActivity(shareFileIntent(uri, mime, name))
+    }.runOnQueue(Queues.MAIN)
   }
 
   private fun inbox() = ShareInbox(requireNotNull(appContext.reactContext) { "Application context unavailable" })
