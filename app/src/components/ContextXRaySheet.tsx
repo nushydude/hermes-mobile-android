@@ -519,8 +519,8 @@ const styles = StyleSheet.create({
     opacity: 0.9,
   },
   refreshBtn: {
-    width: 40,
-    height: 40,
+    width: 48,
+    height: 48,
     borderRadius: 12,
     backgroundColor: colors.raised,
     alignItems: "center",

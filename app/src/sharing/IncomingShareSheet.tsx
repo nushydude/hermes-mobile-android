@@ -257,8 +257,14 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
     <>
       {enabled && item && hidden === item.id && (
         <Pressable
+          accessibilityRole="button"
           onPress={() => setHidden(null)}
-          style={{ padding: 12, backgroundColor: colors.raised }}
+          style={{
+            minHeight: 48,
+            justifyContent: "center",
+            paddingHorizontal: 12,
+            backgroundColor: colors.raised,
+          }}
         >
           <Text style={{ color: colors.accent }}>
             Review shared item{items.length > 1 ? ` (${items.length})` : ""}

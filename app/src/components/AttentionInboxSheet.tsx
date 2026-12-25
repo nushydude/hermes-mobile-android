@@ -431,7 +431,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
-    paddingVertical: 4,
+    minHeight: 48,
     paddingHorizontal: 6,
   },
   openChatText: {

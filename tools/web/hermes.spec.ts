@@ -30,13 +30,11 @@ const test = base.extend<{ offlineOnly: void }>({
 test("filters text and image drafts and finds failed work", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("radio", { name: "Drafts, 2 sessions" }).click();
-  await expect(page.getByRole("button", { name: /Open Design review.*draft saved/ })).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: /Open Travel planning.*draft saved/ }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /Open Design review.*draft: / })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Open Travel planning.*draft: / })).toBeVisible();
   await expect(page.getByRole("button", { name: /Open Release notes/ })).toHaveCount(0);
 
-  await page.getByRole("radio", { name: "Needs you, 1 sessions" }).click();
+  await page.getByRole("radio", { name: "Needs you, 1 session" }).click();
   await expect(page.getByRole("button", { name: /Open Release notes.*needs you/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /Open Design review/ })).toHaveCount(0);
 });
@@ -236,7 +234,7 @@ test("shows a stored Desktop pin in filtered results and opens the saved turns",
 }) => {
   await page.goto("/");
   await page.getByRole("textbox", { name: "Search sessions" }).fill("Design review");
-  const pinned = page.getByRole("button", { name: /Open Design review, pinned/ });
+  const pinned = page.getByRole("button", { name: /Open Design review,.* pinned/ });
   await expect(pinned.getByText("Pinned", { exact: true })).toBeVisible();
   await pinned.click();
   await expect(page.getByText(/^Let['’]s review the design\.$/)).toBeVisible();
@@ -247,7 +245,7 @@ test("keeps out-of-inventory local work visible and opens it for recovery", asyn
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/?scenario=recovery");
   await page.getByRole("radio", { name: "Drafts, 4 sessions" }).click();
-  const localDrafts = page.getByRole("button", { name: /Open Local work.*draft saved/ });
+  const localDrafts = page.getByRole("button", { name: /Open Local work.*draft: / });
   await expect(localDrafts).toHaveCount(2);
   await expect(localDrafts.filter({ hasText: "1 image" })).toHaveCount(1);
   await localDrafts.filter({ hasText: "A saved local draft" }).click();
@@ -262,12 +260,188 @@ test("keeps out-of-inventory local work visible and opens it for recovery", asyn
   await expect(page.getByRole("button", { name: /Open Local work.*needs you/ })).toBeVisible();
 });
 
+test("opens a chat's actions from a button and names all that its row shows", async ({ page }) => {
+  await page.goto("/");
+  await expect(
+    page.getByRole("button", {
+      name: "Open Design review, draft: Review the proposed layout, pinned, hermes",
+    }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Actions for Design review" }).click();
+  await expect(page.getByRole("button", { name: "Rename" })).toBeVisible();
+});
+
+/** Fails for a control without a role or a label, or smaller than a finger needs. */
+async function expectUsableControls(page: Page) {
+  const problems = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("body *")]
+        .filter(
+          (el) =>
+            el.checkVisibility() &&
+            (el.tabIndex === 0 ||
+              el.getAttribute("aria-disabled") === "true" ||
+              // Text that can be pressed gets only this. A switch has it around its control.
+              (getComputedStyle(el).cursor === "pointer" &&
+                !el.querySelector("input, [role]") &&
+                getComputedStyle(el.parentElement!).cursor !== "pointer")),
+        )
+        // The browser version of a dialog marks its start and end with these.
+        .filter((el) => el.getAttribute("role") !== "presentation")
+        // A message is one stop for a screen reader and has its own buttons. A link in a sentence is as
+        // high as its line.
+        .filter(
+          (el) => !el.querySelector('[aria-label="Copy message"], [aria-label="Copy sent text"]'),
+        )
+        .filter(
+          (el) => el.getAttribute("role") !== "link" || getComputedStyle(el).display !== "inline",
+        )
+        .map((el) => {
+          const { width, height } = el.getBoundingClientRect();
+          const field = /^(INPUT|TEXTAREA)$/.test(el.tagName);
+          const label = el.getAttribute("aria-label") ?? el.innerText.trim();
+          return {
+            label: label || el.outerHTML.slice(0, 200),
+            small:
+              width < 47.5 || height < 47.5 ? `${Math.round(width)}x${Math.round(height)}` : "",
+            unnamed: !label,
+            noRole: !field && !el.getAttribute("role"),
+          };
+        })
+        .filter(({ small, unnamed, noRole }) => small || unnamed || noRole),
+    );
+  await expect.poll(problems).toEqual([]);
+}
+/** How a drawn colour stands out from the surface behind it, as WCAG measures it. */
+const drawnContrast = (target: Locator, property: "color" | "borderTopColor") =>
+  target.evaluate((el, property) => {
+    const parts = (color: string) => (color.match(/[\d.]+/g) ?? []).map(Number);
+    const blend = ([r, g, b, a = 1]: number[], back: number[]) =>
+      [r, g, b].map((part, at) => part * a + back[at] * (1 - a));
+    const layers: Element[] = [];
+    for (let at: Element | null = property === "color" ? el : el.parentElement; at;)
+      (layers.unshift(at), (at = at.parentElement));
+    const back = layers.reduce(
+      (below, at) => blend(parts(getComputedStyle(at).backgroundColor), below),
+      [255, 255, 255],
+    );
+    const [r, g, b, a = 1] = parts(getComputedStyle(el)[property]);
+    const front = blend([r, g, b, a * Number(getComputedStyle(el).opacity)], back);
+    const [dark, light] = [front, back]
+      .map((color) => {
+        const [r, g, b] = color
+          .map((part) => part / 255)
+          .map((part) => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      })
+      .sort((x, y) => x - y);
+    return (light + 0.05) / (dark + 0.05);
+  }, property);
+const openDesign = (page: Page) =>
+  page.getByRole("button", { name: /^Open Design review/ }).click();
+
+test("gives every control on Home and its sheets a role, a label and room for a finger", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=approvals");
+  await expectUsableControls(page);
+  await page.getByRole("button", { name: /Open attention inbox/ }).click();
+  await expect(page.getByRole("button", { name: "Open chat for Travel planning" })).toBeVisible();
+  await expectUsableControls(page);
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Actions for Design review" }).click();
+  await expect(page.getByRole("button", { name: "Rename" })).toBeVisible();
+  await expectUsableControls(page);
+  await page.getByRole("button", { name: "Rename" }).click();
+  await expectUsableControls(page);
+
+  await page.goto("/?scenario=since-you-left");
+  await page.getByRole("button", { name: "Open catch-up briefing" }).click();
+  await expect(page.getByRole("button", { name: "Mark reviewed" })).toBeVisible();
+  await expectUsableControls(page);
+
+  await page.clock.install();
+  await page.goto("/?scenario=token-rejected");
+  await expect(page.getByRole("button", { name: /Open Design review/ })).toBeVisible();
+  await page.clock.fastForward(10_000);
+  await expect(page.getByRole("button", { name: "Open connection setup" })).toBeVisible();
+  await expectUsableControls(page);
+  await page.clock.resume();
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "New chat" }).click();
+  await page.getByRole("button", { name: /^Model/ }).click();
+  await expect(page.getByRole("radio", { name: /Gateway default model/ })).toBeVisible();
+  await expectUsableControls(page);
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open Ops" }).click();
+  await expect(page.getByRole("button", { name: "Refresh ops" })).toBeVisible();
+  await expectUsableControls(page);
+});
+
+test("gives every control in a chat a role, a label and room for a finger", async ({ page }) => {
+  await page.goto("/?scenario=queued-edit");
+  await openDesign(page);
+  await expect(page.getByRole("button", { name: "Cancel. Draft the agenda" })).toBeVisible();
+  await expectUsableControls(page);
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("/");
+  await expect(page.getByRole("button", { name: "/help" })).toBeVisible();
+  await expectUsableControls(page);
+
+  await page.goto("/?scenario=approvals");
+  await openDesign(page);
+  await expect(page.getByRole("button", { name: /^Needs your response/ })).toBeVisible();
+  await expectUsableControls(page);
+
+  await page.goto("/?scenario=long-output");
+  await openDesign(page);
+  await expect(page.getByRole("button", { name: "Copy code" }).first()).toBeVisible();
+  await expectUsableControls(page);
+  await page.getByRole("button", { name: "Changes" }).click();
+  await expect(page.getByRole("button", { name: "Copy diff" })).toBeVisible();
+  await expectUsableControls(page);
+  // Line numbers stand on the colours of added, removed and unchanged lines.
+  const lineNumbers = page.getByRole("dialog").getByText(/^\s*\d+(\s+\d+)?\s*$/);
+  await expect(lineNumbers.first()).toBeVisible();
+  const measured = await Promise.all(
+    (await lineNumbers.all()).slice(0, 40).map(async (number) => ({
+      row: await number.evaluate((el) => getComputedStyle(el.parentElement!).backgroundColor),
+      contrast: await drawnContrast(number, "color"),
+    })),
+  );
+  expect(new Set(measured.map(({ row }) => row)).size).toBe(3);
+  expect(Math.min(...measured.map(({ contrast }) => contrast))).toBeGreaterThan(4.5);
+
+  await page.goto("/?scenario=review-cue");
+  await openDesign(page);
+  await page.getByRole("button", { name: "3 skills updated. Show details" }).click();
+  await expectUsableControls(page);
+  await page.getByRole("button", { name: "Context X-Ray" }).click();
+  await expect(page.getByRole("heading", { name: "Context X-Ray" })).toBeVisible();
+  await expectUsableControls(page);
+
+  await page.goto("/?scenario=markdown-images");
+  await openDesign(page);
+  await expect(page.getByRole("button", { name: /^Load external image/ }).first()).toBeVisible();
+  await expectUsableControls(page);
+
+  await page.goto("/");
+  await openDesign(page);
+  await page.getByRole("button", { name: /^Chat settings for/ }).click();
+  await expect(page.getByRole("switch", { name: /^Show reasoning/ })).toBeVisible();
+  await expectUsableControls(page);
+  const field = page.getByRole("textbox", { name: "Session title" });
+  expect(await drawnContrast(field, "borderTopColor")).toBeGreaterThan(3);
+});
+
 test("keeps a chat that did not start on Home until it is empty and discarded", async ({
   page,
 }) => {
   await page.goto("/?scenario=not-started");
   const row = page.getByRole("button", {
-    name: "Open New chat, not started, needs you, draft saved",
+    name: /^Open New chat, not started, needs you, draft: Plan the release, saved on this phone/,
   });
   await expect(row).toContainText("Not started");
   await expect(row).toContainText("Plan the release");
@@ -417,13 +591,16 @@ test("lists every file of a long diff and draws its lines in parts", async ({ pa
     });
   for (const index of [0, 1]) await expect(file(index, "Collapse")).toHaveCount(1);
   for (const index of [2, 3, 4, 5]) await expect(file(index, "Expand")).toHaveCount(1);
-  await expect(page.getByText("row 0", { exact: true })).toHaveCount(2);
+  await expect(page.getByText("row 0", { exact: true })).toHaveCount(6);
 
   await file(1, "Collapse").click();
+  await expect(page.getByText("row 0", { exact: true })).toHaveCount(3);
+  await expect(page.getByText("row 200", { exact: true })).toHaveCount(0);
   await page
     .getByRole("button", { name: "Show 500 more lines (701 not shown). src/file0.ts" })
     .click();
-  await expect(page.getByText("row 0", { exact: true })).toHaveCount(3);
+  await expect(page.getByText("row 200", { exact: true })).toHaveCount(3);
+  await expect(page.getByText("row 299", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Show the last 201 lines. src/file0.ts" }).click();
   await expect(page.getByText("row 299", { exact: true })).toHaveCount(3);
   await expect(page.getByRole("button", { name: /^Show / })).toHaveCount(0);
@@ -1067,14 +1244,17 @@ test("editing a queued message replaces it and keeps the draft", async ({ page }
   const edited = page.getByRole("textbox", { name: "Queued message", exact: true });
   const send = page.getByRole("button", { name: "Send edited message" });
   await expect(message).toHaveValue("Keep this draft");
-  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /^Edit\. / })).toHaveCount(2);
 
   // Cancel leaves the queue and the draft as they were.
-  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await page
+    .getByRole("button", { name: /^Edit\. / })
+    .first()
+    .click();
   await expect(page.getByText("Editing queued message")).toBeVisible();
   await expect(edited).toBeFocused();
   await expect(edited).toHaveValue("Draft the agenda");
-  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Edit\. / })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /steer/i })).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Queue message" })).toHaveCount(0);
   await edited.fill("Something else");
@@ -1084,7 +1264,10 @@ test("editing a queued message replaces it and keeps the draft", async ({ page }
   await afterDoubleTapTime(page);
 
   // Sending replaces the message, once, and refuses empty text.
-  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await page
+    .getByRole("button", { name: /^Edit\. / })
+    .first()
+    .click();
   await edited.fill("  ");
   await expect(send).toBeDisabled();
   await edited.fill("Draft a short agenda");
@@ -1097,7 +1280,10 @@ test("editing a queued message replaces it and keeps the draft", async ({ page }
 
   // The original starts during the edit. Nothing is sent until the owner chooses to.
   await afterDoubleTapTime(page);
-  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await page
+    .getByRole("button", { name: /^Edit\. / })
+    .first()
+    .click();
   await edited.fill("Book the large room");
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("hermes-fixture-queue-start")));
   await expect(page.getByText("This message has already left the queue")).toBeVisible();
@@ -1114,7 +1300,10 @@ test("editing a queued message replaces it and keeps the draft", async ({ page }
   // With an empty draft, voice takes the place of the edit's Send button.
   await message.fill("");
   await afterDoubleTapTime(page);
-  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await page
+    .getByRole("button", { name: /^Edit\. / })
+    .first()
+    .click();
   await edited.fill("Draft a long agenda");
   await doubleTapSpot(page, send);
   await expect(message).toHaveValue("");

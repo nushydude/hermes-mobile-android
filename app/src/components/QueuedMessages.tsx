@@ -5,6 +5,7 @@ import { appManager } from "../state";
 import { originalLeftQueue } from "../state/queuedEdits";
 import type { ChatState, QueuedDraft, QueuedEdit } from "../types";
 import { colors } from "../theme";
+import { shortened } from "./chatRow";
 import { queueControl, unknownPrompts, waitingPrompts } from "./pendingQueue";
 import { formatSteerError } from "./steerControls";
 import { settledTap, singleTap } from "./tapGuard";
@@ -33,15 +34,23 @@ export function queuedDraftStatus(
 
 function RowAction({
   label,
+  about,
   onPress,
   warning,
 }: {
   label: string;
+  /** The message, because each queued one has the same actions. */
+  about: string;
   onPress: () => void;
   warning?: boolean;
 }) {
   return (
-    <Pressable accessibilityRole="button" onPress={settledTap(onPress)}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${label}. ${shortened(about)}`}
+      onPress={settledTap(onPress)}
+      style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center" }}
+    >
       <Text style={{ color: warning ? colors.warning : colors.accent }}>{label}</Text>
     </Pressable>
   );
@@ -149,72 +158,84 @@ export function QueuedMessages({
             : prompt.status === "unknown"
               ? "Delivery uncertain"
               : "Queued";
+        const message = updating ? updating.text : promptText(prompt);
         return (
-          <View key={admission || index} style={[ui.row, { flexWrap: "wrap" }]}>
-            <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
-              {label}: {updating ? updating.text : promptText(prompt)}
+          <View key={admission || index} style={[ui.row, { flexWrap: "wrap", rowGap: 0 }]}>
+            {/* The actions go to the next line when they leave too little of the message. */}
+            <Text
+              style={[ui.muted, { flexGrow: 1, flexShrink: 1, flexBasis: 100 }]}
+              numberOfLines={1}
+            >
+              {label}: {message}
             </Text>
-            {prompt.status === "unknown" && (
-              <RowAction
-                label="Discard unknown"
-                warning
-                onPress={() =>
-                  Alert.alert(
-                    "Discard this message?",
-                    "Hermes may already have started it. You cannot undo this.",
-                    [
-                      { text: "Cancel", style: "cancel" },
-                      {
-                        text: "Discard",
-                        style: "destructive",
-                        onPress: () =>
-                          void appManager
-                            .request("prompt.resolve_unknown", {
-                              session_id: sessionId,
-                              admission_id: admission,
-                              execution_generation:
-                                prompt.execution_generation ?? chat?.snapshot?.execution_generation,
-                            })
-                            .catch(report("Could not resolve prompt")),
-                      },
-                    ],
-                  )
-                }
-              />
-            )}
-            {prompt.status === "queued" && !updating && !open && (
-              <>
-                {/* One edit at a time, so that opening another cannot lose the first. */}
-                {!editing && !!admission && queueControl(prompt, "replace") && (
-                  <RowAction
-                    label="Edit"
-                    onPress={() => {
-                      onEdit();
-                      appManager.beginQueuedDraft(sessionId, admission, promptText(prompt));
-                    }}
-                  />
-                )}
-                {queueControl(prompt, "steer") && (
-                  <RowAction
-                    label="Steer"
-                    onPress={() =>
-                      void appManager
-                        .steerQueued(sessionId, admission)
-                        .catch((e) => Alert.alert("Could not steer", formatSteerError(e)))
-                    }
-                  />
-                )}
+            <View style={[ui.row, { marginLeft: "auto" }]}>
+              {prompt.status === "unknown" && (
                 <RowAction
-                  label="Cancel"
+                  label="Discard unknown"
+                  about={message}
                   warning
                   onPress={() =>
-                    void appManager
-                      .cancelQueued(sessionId, admission)
-                      .catch(report("Could not cancel"))
+                    Alert.alert(
+                      "Discard this message?",
+                      "Hermes may already have started it. You cannot undo this.",
+                      [
+                        { text: "Cancel", style: "cancel" },
+                        {
+                          text: "Discard",
+                          style: "destructive",
+                          onPress: () =>
+                            void appManager
+                              .request("prompt.resolve_unknown", {
+                                session_id: sessionId,
+                                admission_id: admission,
+                                execution_generation:
+                                  prompt.execution_generation ??
+                                  chat?.snapshot?.execution_generation,
+                              })
+                              .catch(report("Could not resolve prompt")),
+                        },
+                      ],
+                    )
                   }
                 />
-              </>
-            )}
+              )}
+              {prompt.status === "queued" && !updating && !open && (
+                <>
+                  {/* One edit at a time, so that opening another cannot lose the first. */}
+                  {!editing && !!admission && queueControl(prompt, "replace") && (
+                    <RowAction
+                      label="Edit"
+                      about={message}
+                      onPress={() => {
+                        onEdit();
+                        appManager.beginQueuedDraft(sessionId, admission, promptText(prompt));
+                      }}
+                    />
+                  )}
+                  {queueControl(prompt, "steer") && (
+                    <RowAction
+                      label="Steer"
+                      about={message}
+                      onPress={() =>
+                        void appManager
+                          .steerQueued(sessionId, admission)
+                          .catch((e) => Alert.alert("Could not steer", formatSteerError(e)))
+                      }
+                    />
+                  )}
+                  <RowAction
+                    label="Cancel"
+                    about={message}
+                    warning
+                    onPress={() =>
+                      void appManager
+                        .cancelQueued(sessionId, admission)
+                        .catch(report("Could not cancel"))
+                    }
+                  />
+                </>
+              )}
+            </View>
           </View>
         );
       })}

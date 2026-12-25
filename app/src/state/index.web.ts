@@ -868,14 +868,15 @@ export const appManager = {
       if (method === "mcp.servers.status") return { servers: [] } as T;
       if (method === "process.list") return { processes: [] } as T;
     }
+    if (method === "complete.slash") return { items: ["/help", "/btw"] } as T;
     if (method === "rollback.session_diff") {
-      const lines = (sign: string) => Array.from({ length: 300 }, (_, i) => `${sign}row ${i}`);
+      const lines = Array.from({ length: 300 }, (_, i) => [` row ${i}`, `-row ${i}`, `+row ${i}`]);
       const diff = Array.from({ length: 6 }, (_, i) => [
         `diff --git a/src/file${i}.ts b/src/file${i}.ts`,
         `--- a/src/file${i}.ts`,
         `+++ b/src/file${i}.ts`,
         "@@ -1,600 +1,600 @@",
-        ...[" ", "-", "+"].flatMap(lines),
+        ...lines.flat(),
       ]).flat();
       return {
         enabled: true,

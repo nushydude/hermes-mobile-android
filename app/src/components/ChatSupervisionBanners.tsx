@@ -397,7 +397,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    minHeight: 42,
+    minHeight: 48,
   },
   todoSummary: {
     flex: 1,
@@ -555,7 +555,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   riskDismissBtn: {
-    minHeight: 36,
+    minHeight: 48,
     paddingHorizontal: 12,
     borderRadius: 10,
     backgroundColor: colors.raised,
@@ -613,7 +613,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    minHeight: 34,
+    minHeight: 48,
     paddingHorizontal: 10,
     borderRadius: 10,
     backgroundColor: colors.raised,
@@ -648,7 +648,7 @@ const styles = StyleSheet.create({
     paddingLeft: 12,
     paddingRight: 6,
     paddingVertical: 8,
-    minHeight: 38,
+    minHeight: 48,
   },
   reviewCueText: {
     flex: 1,
@@ -663,8 +663,8 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   reviewCueDismiss: {
-    width: 38,
-    height: 38,
+    width: 48,
+    height: 48,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -677,7 +677,7 @@ const styles = StyleSheet.create({
   },
   reviewDetailRow: {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     gap: 8,
   },
   reviewDetailText: {
@@ -688,8 +688,8 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   reviewDetailDismiss: {
-    width: 28,
-    height: 28,
+    width: 48,
+    height: 48,
     alignItems: "center",
     justifyContent: "center",
   },

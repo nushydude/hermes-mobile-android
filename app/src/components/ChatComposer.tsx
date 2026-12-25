@@ -557,7 +557,7 @@ export function ChatComposer({
                 disabled={btwBusy || !canSendBtw}
                 onPress={settledTap(startBtw)}
                 style={{
-                  minHeight: 40,
+                  minHeight: 48,
                   paddingHorizontal: 12,
                   borderRadius: 16,
                   backgroundColor: colors.lavenderSurface,
@@ -632,7 +632,8 @@ export function ChatComposer({
             {attachments.map((a, i) => (
               <Pressable
                 key={a.path}
-                accessibilityLabel="Remove attachment"
+                accessibilityRole="button"
+                accessibilityLabel={`Remove image ${i + 1}`}
                 onPress={settledTap(() => setAttachments((old) => old.filter((_, n) => n !== i)))}
               >
                 <Image
@@ -654,9 +655,16 @@ export function ChatComposer({
             {suggestions.map((s) => (
               <Pressable
                 key={s}
+                accessibilityRole="button"
                 onPress={settledTap(() =>
                   appManager.setDraft(id, s.startsWith("/") ? `${s} ` : `/${s} `),
                 )}
+                style={{
+                  minWidth: 48,
+                  minHeight: 48,
+                  paddingHorizontal: 6,
+                  justifyContent: "center",
+                }}
               >
                 <Text style={{ color: colors.accent }}>{s}</Text>
               </Pressable>

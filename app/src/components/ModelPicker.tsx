@@ -63,8 +63,9 @@ export function ModelPicker({
           accessibilityRole="radio"
           accessibilityState={{ checked: selected === null }}
           onPress={() => onSelect(null)}
+          style={{ minHeight: 48, justifyContent: "center" }}
         >
-          <Text style={{ color: colors.accent, paddingVertical: 6 }}>
+          <Text style={{ color: colors.accent }}>
             {selected === null ? "✓ " : ""}
             {defaultLabel}
           </Text>

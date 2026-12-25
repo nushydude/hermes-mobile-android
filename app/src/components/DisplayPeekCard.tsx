@@ -446,7 +446,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
-    minHeight: 38,
+    minHeight: 48,
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 12,

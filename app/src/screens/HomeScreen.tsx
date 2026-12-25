@@ -64,6 +64,7 @@ import {
 } from "../preferences";
 import { subscribeDeepLinkAction } from "../notifications";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { age, chatRowLabel, counted } from "../components/chatRow";
 import { connectionMessage, showHomeError } from "../components/status";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { UndoBar, type UndoOffer } from "../components/UndoBar";
@@ -72,19 +73,6 @@ let missionSnapshotEpochSeq = 0;
 function nextMissionSnapshotEpoch(): number {
   missionSnapshotEpochSeq += 1;
   return missionSnapshotEpochSeq;
-}
-
-function age(value: unknown) {
-  if (!value) return "";
-  const date = new Date(
-    typeof value === "number" && value < 1e12 ? value * 1000 : (value as string | number),
-  );
-  const minutes = Math.floor((Date.now() - date.getTime()) / 60000);
-  if (!Number.isFinite(minutes)) return "";
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
-  return `${Math.floor(minutes / 1440)}d`;
 }
 
 function normalizeProjectCwd(value: unknown): string {
@@ -1054,7 +1042,7 @@ function HomeContent({
               accessibilityLabel={
                 value === "running" && state.connection !== "ready"
                   ? "Running, connect to check"
-                  : `${label}, ${inventory.counts[value]} sessions`
+                  : `${label}, ${counted(inventory.counts[value], "session")}`
               }
               onPress={() => {
                 actionHaptic();
@@ -1064,9 +1052,9 @@ function HomeContent({
                 setFilter(value);
               }}
               style={{
-                minHeight: 44,
+                minHeight: 48,
                 paddingHorizontal: 15,
-                borderRadius: 22,
+                borderRadius: 24,
                 justifyContent: "center",
                 backgroundColor: filter === value ? colors.accent : colors.surface,
               }}
@@ -1127,6 +1115,8 @@ function HomeContent({
             {found.map((item) => (
               <Pressable
                 key={item.id}
+                accessibilityRole="button"
+                style={{ minHeight: 48, justifyContent: "center" }}
                 onPress={() => {
                   if (foundEpoch.current !== appManager.getEndpointEpoch()) return;
                   const foundAtEpoch = foundEpoch.current;
@@ -1239,9 +1229,9 @@ function HomeContent({
                     setSelectedProjectId(null);
                   }}
                   style={{
-                    minHeight: 36,
-                    paddingHorizontal: 13,
-                    borderRadius: 18,
+                    minHeight: 48,
+                    paddingHorizontal: 15,
+                    borderRadius: 24,
                     justifyContent: "center",
                     backgroundColor: selectedProjectId === null ? colors.accent : colors.surface,
                     borderWidth: 1,
@@ -1271,9 +1261,9 @@ function HomeContent({
                         setSelectedProjectId(project.id);
                       }}
                       style={{
-                        minHeight: 36,
-                        paddingHorizontal: 13,
-                        borderRadius: 18,
+                        minHeight: 48,
+                        paddingHorizontal: 15,
+                        borderRadius: 24,
                         justifyContent: "center",
                         backgroundColor: active ? colors.accent : colors.surface,
                         borderWidth: 1,
@@ -1312,186 +1302,234 @@ function HomeContent({
           const flags = inventory.flags[item.id];
           const roster = fleet.roster[item.id];
           const starting = !item.unstarted ? "" : flags?.attention ? "Not started" : "Starting";
+          const savedOnPhone = !!(item.session_unavailable || item.local_recovery);
+          const place = [workspaceName(item.cwd || item.workspace), item.model]
+            .filter(Boolean)
+            .join(" · ");
+          const openActions = () => {
+            actionHaptic();
+            selectionGeneration.current++;
+            setSelected(item.id);
+            setRename(item.title || "");
+            setRenaming(false);
+            setRenameError("");
+          };
           return (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Open ${item.title || "Untitled session"}${starting && `, ${starting.toLowerCase()}`}${item.pinned ? ", pinned" : ""}${flags?.attention ? ", needs you" : ""}${flags?.draft ? ", draft saved" : ""}${flags?.unread ? ", unread" : ""}`}
-              onPress={() => {
-                if (item.local_recovery)
-                  void (
-                    item.unstarted
-                      ? appManager.openUnstartedChat(item.id)
-                      : appManager.openLocalRecovery(item.id, endpointEpoch)
-                  ).catch((e) => {
-                    if (appManager.getEndpointEpoch() === endpointEpoch)
-                      Alert.alert("Could not open session", String(e));
-                  });
-                else void appManager.openSession(item.id).catch(() => {});
-              }}
-              onLongPress={() => {
-                if (item.local_recovery) return;
-                actionHaptic();
-                selectionGeneration.current++;
-                setSelected(item.id);
-                setRename(item.title || "");
-                setRenaming(false);
-                setRenameError("");
-              }}
-            >
-              <View
-                style={{
-                  backgroundColor: flags?.attention
-                    ? colors.warningSurface
-                    : flags?.running
-                      ? colors.accentSurface
-                      : colors.surface,
-                  borderRadius: 22,
-                  padding: 15,
-                  gap: 8,
-                  minHeight: 108,
+            <View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={chatRowLabel({
+                  title: item.title || "Untitled session",
+                  starting,
+                  savedOnPhone,
+                  savingTitle: state.pendingSessionTitles[item.id] !== undefined,
+                  flags,
+                  pinned: !!item.pinned,
+                  subagents: roster?.subagents,
+                  processes: roster?.processes,
+                  lastActive: item.last_active_at,
+                  preview: item.preview,
+                  place,
+                })}
+                onPress={() => {
+                  if (item.local_recovery)
+                    void (
+                      item.unstarted
+                        ? appManager.openUnstartedChat(item.id)
+                        : appManager.openLocalRecovery(item.id, endpointEpoch)
+                    ).catch((e) => {
+                      if (appManager.getEndpointEpoch() === endpointEpoch)
+                        Alert.alert("Could not open session", String(e));
+                    });
+                  else void appManager.openSession(item.id).catch(() => {});
                 }}
+                onLongPress={item.local_recovery ? undefined : openActions}
               >
-                <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
-                  <View
-                    style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: 14,
-                      backgroundColor: flags?.attention
-                        ? colors.peachSurface
-                        : flags?.running
-                          ? colors.accentSurface
-                          : colors.lavenderSurface,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Ionicons
-                      name={
-                        flags?.attention
-                          ? "alert-circle-outline"
-                          : flags?.running
-                            ? "sparkles-outline"
-                            : "chatbubble-ellipses-outline"
-                      }
-                      size={20}
-                      color={
-                        flags?.attention
-                          ? colors.warning
-                          : flags?.running
-                            ? colors.accent
-                            : colors.lavender
-                      }
-                    />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <Text
-                        numberOfLines={2}
-                        style={[ui.text, { flex: 1, fontSize: 16, fontWeight: "700" }]}
-                      >
-                        {item.title || "Untitled session"}
-                      </Text>
-                      <Text style={[ui.muted, { fontSize: 12 }]}>{age(item.last_active_at)}</Text>
-                    </View>
-                    {state.pendingSessionTitles[item.id] !== undefined && (
-                      <Text style={[ui.muted, { fontSize: 12 }]}>Saving title…</Text>
-                    )}
-                    <Text numberOfLines={2} style={[ui.muted, { fontSize: 14, lineHeight: 20 }]}>
-                      {flags?.draft ? (
-                        <>
-                          <Text style={{ color: colors.accent, fontWeight: "700" }}>Draft: </Text>
-                          {flags.draft.replace(/\s+/g, " ")}
-                        </>
-                      ) : (
-                        item.preview || "Open conversation"
-                      )}
-                    </Text>
+                <View
+                  style={{
+                    backgroundColor: flags?.attention
+                      ? colors.warningSurface
+                      : flags?.running
+                        ? colors.accentSurface
+                        : colors.surface,
+                    borderRadius: 22,
+                    padding: 15,
+                    gap: 8,
+                    minHeight: 108,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
                     <View
                       style={{
-                        flexDirection: "row",
+                        width: 40,
+                        height: 40,
+                        borderRadius: 14,
+                        backgroundColor: flags?.attention
+                          ? colors.peachSurface
+                          : flags?.running
+                            ? colors.accentSurface
+                            : colors.lavenderSurface,
                         alignItems: "center",
-                        gap: 7,
-                        flexWrap: "wrap",
+                        justifyContent: "center",
                       }}
                     >
-                      {flags?.attention ? (
-                        <Text style={{ color: colors.warning, fontSize: 12, fontWeight: "700" }}>
-                          ● Needs you
-                        </Text>
-                      ) : flags?.running ? (
-                        <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
-                          ● Working
-                        </Text>
-                      ) : null}
-                      {!!flags?.draft && (
-                        <View
-                          style={{
-                            paddingHorizontal: 7,
-                            paddingVertical: 2,
-                            borderRadius: 8,
-                            backgroundColor: colors.lavenderSurface,
-                          }}
+                      <Ionicons
+                        name={
+                          flags?.attention
+                            ? "alert-circle-outline"
+                            : flags?.running
+                              ? "sparkles-outline"
+                              : "chatbubble-ellipses-outline"
+                        }
+                        size={20}
+                        color={
+                          flags?.attention
+                            ? colors.warning
+                            : flags?.running
+                              ? colors.accent
+                              : colors.lavender
+                        }
+                      />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 8,
+                          // Room for the actions button.
+                          marginRight: item.local_recovery ? 0 : 33,
+                        }}
+                      >
+                        <Text
+                          numberOfLines={2}
+                          style={[ui.text, { flex: 1, fontSize: 16, fontWeight: "700" }]}
                         >
-                          <Text style={{ color: colors.lavender, fontSize: 12, fontWeight: "700" }}>
-                            Draft
-                          </Text>
-                        </View>
-                      )}
-                      {!!(item.session_unavailable || item.local_recovery) && (
-                        <Text style={{ color: colors.warning, fontSize: 12 }}>
-                          {starting === "Starting"
-                            ? "Starting…"
-                            : `${starting && "Not started · "}Saved on this phone`}
+                          {item.title || "Untitled session"}
                         </Text>
-                      )}
-                      {flags?.unread && (
-                        <Text style={{ color: colors.peach, fontSize: 12 }}>● Unread</Text>
-                      )}
-                      {!!item.pinned && (
-                        <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
-                          Pinned
+                        <Text style={[ui.muted, { fontSize: 12 }]}>
+                          {age(item.last_active_at).shown}
                         </Text>
+                      </View>
+                      {state.pendingSessionTitles[item.id] !== undefined && (
+                        <Text style={[ui.muted, { fontSize: 12 }]}>Saving title…</Text>
                       )}
-                      {roster && roster.subagents > 0 && (
-                        <View
-                          style={{
-                            paddingHorizontal: 7,
-                            paddingVertical: 2,
-                            borderRadius: 8,
-                            backgroundColor: colors.lavenderSurface,
-                          }}
-                        >
-                          <Text style={{ color: colors.lavender, fontSize: 12, fontWeight: "700" }}>
-                            ⚡ {roster.subagents}{" "}
-                            {roster.subagents === 1 ? "subagent" : "subagents"}
-                          </Text>
-                        </View>
-                      )}
-                      {roster && roster.processes > 0 && (
-                        <View
-                          style={{
-                            paddingHorizontal: 7,
-                            paddingVertical: 2,
-                            borderRadius: 8,
-                            backgroundColor: colors.peachSurface,
-                          }}
-                        >
-                          <Text style={{ color: colors.peach, fontSize: 12, fontWeight: "700" }}>
-                            ⚙ {roster.processes} proc
-                          </Text>
-                        </View>
-                      )}
-                      <Text numberOfLines={1} style={[ui.muted, { flexShrink: 1, fontSize: 12 }]}>
-                        {[workspaceName(item.cwd || item.workspace), item.model]
-                          .filter(Boolean)
-                          .join(" · ")}
+                      <Text numberOfLines={2} style={[ui.muted, { fontSize: 14, lineHeight: 20 }]}>
+                        {flags?.draft ? (
+                          <>
+                            <Text style={{ color: colors.accent, fontWeight: "700" }}>Draft: </Text>
+                            {flags.draft.replace(/\s+/g, " ")}
+                          </>
+                        ) : (
+                          item.preview || "Open conversation"
+                        )}
                       </Text>
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 7,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        {flags?.attention ? (
+                          <Text style={{ color: colors.warning, fontSize: 12, fontWeight: "700" }}>
+                            ● Needs you
+                          </Text>
+                        ) : flags?.running ? (
+                          <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
+                            ● Working
+                          </Text>
+                        ) : null}
+                        {!!flags?.draft && (
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 8,
+                              backgroundColor: colors.lavenderSurface,
+                            }}
+                          >
+                            <Text
+                              style={{ color: colors.lavender, fontSize: 12, fontWeight: "700" }}
+                            >
+                              Draft
+                            </Text>
+                          </View>
+                        )}
+                        {savedOnPhone && (
+                          <Text style={{ color: colors.warning, fontSize: 12 }}>
+                            {starting === "Starting"
+                              ? "Starting…"
+                              : `${starting && "Not started · "}Saved on this phone`}
+                          </Text>
+                        )}
+                        {flags?.unread && (
+                          <Text style={{ color: colors.peach, fontSize: 12 }}>● Unread</Text>
+                        )}
+                        {!!item.pinned && (
+                          <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
+                            Pinned
+                          </Text>
+                        )}
+                        {roster && roster.subagents > 0 && (
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 8,
+                              backgroundColor: colors.lavenderSurface,
+                            }}
+                          >
+                            <Text
+                              style={{ color: colors.lavender, fontSize: 12, fontWeight: "700" }}
+                            >
+                              ⚡ {counted(roster.subagents, "subagent")}
+                            </Text>
+                          </View>
+                        )}
+                        {roster && roster.processes > 0 && (
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 8,
+                              backgroundColor: colors.peachSurface,
+                            }}
+                          >
+                            <Text style={{ color: colors.peach, fontSize: 12, fontWeight: "700" }}>
+                              ⚙ {roster.processes} proc
+                            </Text>
+                          </View>
+                        )}
+                        <Text numberOfLines={1} style={[ui.muted, { flexShrink: 1, fontSize: 12 }]}>
+                          {place}
+                        </Text>
+                      </View>
                     </View>
                   </View>
                 </View>
-              </View>
-            </Pressable>
+              </Pressable>
+              {/* Beside the row and not in it, so that a screen reader finds it. */}
+              {!item.local_recovery && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Actions for ${item.title || "Untitled session"}`}
+                  onPress={openActions}
+                  style={{
+                    position: "absolute",
+                    top: 1,
+                    right: 0,
+                    width: 48,
+                    height: 48,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Ionicons name="ellipsis-vertical" size={18} color={colors.muted} />
+                </Pressable>
+              )}
+            </View>
           );
         }}
       />

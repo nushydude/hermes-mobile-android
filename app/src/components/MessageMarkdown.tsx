@@ -181,7 +181,7 @@ function MarkdownImagePlaceholderCard({
               accessibilityLabel={description.loadAccessibilityLabel}
               onPress={() => onRevealImage(decision.loadableUrl!)}
               style={{
-                minHeight: 40,
+                minHeight: 48,
                 paddingHorizontal: 10,
                 paddingVertical: 6,
                 borderRadius: 10,
@@ -206,7 +206,7 @@ function MarkdownImagePlaceholderCard({
                 )
               }
               style={{
-                minHeight: 40,
+                minHeight: 48,
                 paddingHorizontal: 10,
                 paddingVertical: 6,
                 borderRadius: 10,

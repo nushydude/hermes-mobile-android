@@ -13,9 +13,6 @@ const MONO_FONT = Platform.select({
   default: "monospace",
 });
 
-const ADD_BG = "#20382E";
-const DEL_BG = "#432428";
-
 // Each line is several native views, so a long diff is drawn in parts.
 const FIRST_LINES = 200;
 const MORE_LINES = 500;
@@ -291,6 +288,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
+    minHeight: 48,
     paddingHorizontal: 12,
     paddingVertical: 10,
     backgroundColor: colors.raised,
@@ -316,10 +314,10 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   addBadge: {
-    backgroundColor: ADD_BG,
+    backgroundColor: colors.added,
   },
   delBadge: {
-    backgroundColor: DEL_BG,
+    backgroundColor: colors.removed,
   },
   badgeText: {
     fontFamily: MONO_FONT,
@@ -353,10 +351,10 @@ const styles = StyleSheet.create({
     paddingVertical: 1.5,
   },
   lineAdd: {
-    backgroundColor: ADD_BG,
+    backgroundColor: colors.added,
   },
   lineDel: {
-    backgroundColor: DEL_BG,
+    backgroundColor: colors.removed,
   },
   lineHunk: {
     backgroundColor: colors.lavenderSurface,
@@ -373,7 +371,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 18,
     marginRight: 8,
-    opacity: 0.7,
   },
   sigil: {
     color: colors.muted,
@@ -422,8 +419,8 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderWidth: 1,
     borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    minHeight: 48,
+    paddingHorizontal: 12,
   },
   copyButtonPressed: {
     opacity: 0.72,

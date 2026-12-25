@@ -634,6 +634,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                 </View>
                 <Switch
                   accessibilityLabel="Away-mode edit guardrail"
+                  style={ui.switch}
                   value={guardrailEnabled}
                   disabled={policyBusy}
                   onValueChange={(next) => void handleToggleGuardrail(next)}
@@ -833,7 +834,7 @@ const styles = StyleSheet.create({
   },
   tabButton: {
     flex: 1,
-    minHeight: 44,
+    minHeight: 48,
     borderRadius: 14,
     backgroundColor: colors.raised,
     alignItems: "center",
@@ -891,8 +892,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   iconBtn: {
-    width: 38,
-    height: 38,
+    width: 48,
+    height: 48,
     borderRadius: 12,
     backgroundColor: colors.raised,
     alignItems: "center",

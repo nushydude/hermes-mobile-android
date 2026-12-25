@@ -642,7 +642,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 7,
-    minHeight: 34,
+    minHeight: 48,
     justifyContent: "center",
   },
   timelineActionText: {

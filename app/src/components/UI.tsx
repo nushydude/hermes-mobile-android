@@ -46,12 +46,15 @@ export const ui = StyleSheet.create({
     fontWeight: "700",
     letterSpacing: -0.5,
   },
+  // The touch area that Android gives to a switch without a size is too low.
+  switch: { minWidth: 48, minHeight: 48 },
   input: {
     color: colors.text,
     backgroundColor: colors.raised,
-    borderColor: colors.border,
+    borderColor: colors.outline,
     borderWidth: 1,
     borderRadius: 14,
+    minHeight: 48,
     paddingHorizontal: 14,
     paddingVertical: 11,
     fontSize: 16,

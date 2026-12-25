@@ -18,6 +18,7 @@ import {
 } from "../components/chatActions";
 import { actionHaptic } from "../components/haptics";
 import { FollowLatest, isNearBottom } from "../components/followLatest";
+import { longPress } from "../components/longPress";
 import {
   memo,
   useCallback,
@@ -115,6 +116,17 @@ const timelineKey = (item: TimelineItem) => item.key;
 const timelineStyle = { padding: 18, paddingBottom: 24, flexGrow: 1 };
 const timelineHeaderStyle = { paddingBottom: 14 };
 const timelineFooterStyle = { paddingTop: 10 };
+const headerChip = {
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 6,
+  minHeight: 36,
+  paddingHorizontal: 12,
+  borderRadius: 18,
+  backgroundColor: colors.surface,
+  borderWidth: 1,
+  borderColor: colors.border,
+} as const;
 function TimelineSeparator() {
   // Keep spacing inside each cell so virtual spacers don't add gaps on prepend.
   return <View style={{ height: 14 }} />;
@@ -195,12 +207,10 @@ const StreamingMessage = memo(function StreamingMessage({
   if (!liveText) return null;
   return (
     <Pressable
-      onLongPress={() => {
-        if (liveText) {
-          actionHaptic();
-          onActions({ content: liveText, canRead: false });
-        }
-      }}
+      {...longPress("show message actions", () => {
+        actionHaptic();
+        onActions({ content: liveText, canRead: false });
+      })}
     >
       <View
         style={{
@@ -288,12 +298,11 @@ const Message = memo(function Message({
   if (!content && !extracted.images.length && !m.reasoning) return null;
   return (
     <Pressable
-      onLongPress={() => {
-        if (content) {
+      {...(content &&
+        longPress("show message actions", () => {
           actionHaptic();
           onActions({ content, canRead: !user && m.role === "assistant" && m.row_id != null });
-        }
-      }}
+        }))}
     >
       <View
         style={{
@@ -322,7 +331,13 @@ const Message = memo(function Message({
         )}
         {showActivity && !!m.reasoning && (
           <View>
-            <Pressable onPress={() => setShowReasoning(!showReasoning)}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Reasoning"
+              accessibilityState={{ expanded: showReasoning }}
+              onPress={() => setShowReasoning(!showReasoning)}
+              style={{ minHeight: 48, justifyContent: "center" }}
+            >
               <Text style={{ color: user ? colors.ink : colors.accent }}>
                 {showReasoning ? "▾" : "▸"} Reasoning
               </Text>
@@ -441,17 +456,23 @@ function Activity({ value, sessionId }: { value: unknown; sessionId: string }) {
   if (!/reasoning|thinking|tool\.|todo|subagent|status|error|notice|interim/.test(type))
     return null;
   const isTool = type.startsWith("tool.");
+  const title = isTool ? `Tool · ${payload.name ?? "Working"}` : type.replace(/\./g, " · ");
   return (
     <Card>
-      <Pressable onPress={() => setOpen(!open)} accessibilityRole="button">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(!open)}
+        style={{ minHeight: 48, justifyContent: "center" }}
+      >
         <Text
           style={{
             color: type === "error" ? colors.danger : colors.accent,
             fontWeight: "700",
           }}
         >
-          {open ? "▾" : "▸"}{" "}
-          {isTool ? `Tool · ${payload.name ?? "Working"}` : type.replace(/\./g, " · ")}
+          {open ? "▾" : "▸"} {title}
         </Text>
       </Pressable>
       {isTool && payload.message && <Text style={ui.muted}>{String(payload.message)}</Text>}
@@ -500,12 +521,12 @@ function LocalMessage({
   const item = obj(value);
   return (
     <Pressable
-      onLongPress={() => {
-        if (onActions && item.text) {
+      {...(onActions &&
+        item.text &&
+        longPress("show message actions", () => {
           actionHaptic();
           onActions({ content: String(item.text), canRead: false });
-        }
-      }}
+        }))}
       style={{
         alignSelf: "flex-end",
         maxWidth: "88%",
@@ -1591,14 +1612,24 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       Alert.alert("Mode change queued", `${mode.label} will apply after the current turn.`);
   }
   const usageSummary = chat?.usage ? formatUsage(chat.usage) : "";
+  const subtitle = [
+    currentConversationMode(chat?.snapshot?.info),
+    row?.model || "Default model",
+    state.pendingTitle !== undefined && "Saving title…",
+    chat?.running && state.connection === "ready" && "Running",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const copyDraft = () => void Clipboard.setStringAsync(appManager.getState().drafts[id] ?? "");
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior="padding">
       <View
         style={{
           paddingHorizontal: 12,
-          paddingVertical: 10,
-          gap: 8,
+          paddingTop: 10,
+          // The buttons below the title are taller than they look.
+          paddingBottom: isProvisionalSessionId(id) ? 10 : 4,
+          gap: 2,
         }}
       >
         <View style={ui.row}>
@@ -1618,14 +1649,17 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           >
             <Ionicons name="chevron-back" size={24} color={colors.accent} />
           </Pressable>
-          <Pressable style={{ flex: 1 }} onPress={openSettings}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Chat settings for ${displayedTitle || "Chat"}, ${subtitle}`}
+            onPress={openSettings}
+            style={{ flex: 1, minHeight: 48, justifyContent: "center" }}
+          >
             <Text numberOfLines={1} style={[ui.text, { fontWeight: "700", fontSize: 18 }]}>
               {displayedTitle || "Chat"}
             </Text>
             <Text numberOfLines={1} style={ui.muted}>
-              {currentConversationMode(chat?.snapshot?.info)} · {row?.model || "Default model"}
-              {state.pendingTitle !== undefined ? " · Saving title…" : ""}
-              {chat?.running && state.connection === "ready" ? " · Running" : ""} ▾
+              {subtitle} ▾
             </Text>
           </Pressable>
           <Pressable
@@ -1695,54 +1729,35 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Changes"
-              hitSlop={4}
               onPress={() => {
                 actionHaptic();
                 setChangesOpen(true);
               }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                minHeight: 36,
-                paddingHorizontal: 12,
-                borderRadius: 18,
-                backgroundColor: colors.surface,
-                borderWidth: 1,
-                borderColor: colors.border,
-              }}
+              style={{ minHeight: 48, justifyContent: "center" }}
             >
-              <Ionicons name="git-compare-outline" size={15} color={colors.accent} />
-              <Text style={{ color: colors.text, fontSize: 13, fontWeight: "600" }}>Changes</Text>
+              <View style={headerChip}>
+                <Ionicons name="git-compare-outline" size={15} color={colors.accent} />
+                <Text style={{ color: colors.text, fontSize: 13, fontWeight: "600" }}>Changes</Text>
+              </View>
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Context X-Ray"
-              hitSlop={4}
+              accessibilityLabel={`Context X-Ray${usageSummary ? `, ${usageSummary}` : ""}`}
               onPress={() => {
                 actionHaptic();
                 setContextOpen(true);
               }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                minHeight: 36,
-                paddingHorizontal: 12,
-                borderRadius: 18,
-                backgroundColor: colors.surface,
-                borderWidth: 1,
-                borderColor: colors.border,
-                flexShrink: 1,
-              }}
+              style={{ minHeight: 48, justifyContent: "center", flexShrink: 1 }}
             >
-              <Ionicons name="pie-chart-outline" size={15} color={colors.lavender} />
-              <Text
-                numberOfLines={1}
-                style={{ color: colors.text, fontSize: 13, fontWeight: "600", flexShrink: 1 }}
-              >
-                {usageSummary ? `Context · ${usageSummary}` : "Context"}
-              </Text>
+              <View style={headerChip}>
+                <Ionicons name="pie-chart-outline" size={15} color={colors.lavender} />
+                <Text
+                  numberOfLines={1}
+                  style={{ color: colors.text, fontSize: 13, fontWeight: "600", flexShrink: 1 }}
+                >
+                  {usageSummary ? `Context · ${usageSummary}` : "Context"}
+                </Text>
+              </View>
             </Pressable>
           </View>
         )}
@@ -1816,11 +1831,18 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       )}
       {!!chat?.prompts.length && (
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Needs your response. View request"
           onPress={() => {
             follow.jump();
             setBottom(true);
           }}
-          style={{ backgroundColor: colors.warningSurface, padding: 12 }}
+          style={{
+            backgroundColor: colors.warningSurface,
+            minHeight: 48,
+            justifyContent: "center",
+            paddingHorizontal: 12,
+          }}
         >
           <Text style={{ color: colors.warning, textAlign: "center" }}>
             Needs your response · View request ↓
@@ -1981,6 +2003,8 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           )}
         {!bottom && !findOpen && (
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Jump to latest"
             onPress={() => {
               setBottom(true);
               follow.jump();
@@ -1989,9 +2013,11 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               position: "absolute",
               bottom: 12,
               alignSelf: "center",
-              padding: 9,
+              minHeight: 48,
+              justifyContent: "center",
+              paddingHorizontal: 16,
               backgroundColor: colors.raised,
-              borderRadius: 20,
+              borderRadius: 24,
             }}
           >
             <Text style={{ color: colors.accent }}>↓ Jump to latest</Text>
@@ -2281,6 +2307,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             <Text style={[ui.text, { flex: 1 }]}>Show reasoning and tool activity</Text>
             <Switch
               accessibilityLabel="Show reasoning and tool activity"
+              style={ui.switch}
               value={showActivity}
               onValueChange={(value) => {
                 try {

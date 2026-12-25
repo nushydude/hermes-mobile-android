@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Easier to use with TalkBack and with large fingers (BL-039):** A chat's row says its state, counts, age and preview, and has a button for its actions, which needed a long press. TalkBack offers the actions of a message. Queue actions, slash suggestions, filters, header buttons and the controls in sheets are at least 48 dp and have roles and labels. The edges of input fields and the line numbers of a diff have enough contrast.
 - **Wide tables, long code and long tool output are readable (BL-050):** Tables scroll sideways instead of squeezing their columns. Code has **Scroll long lines** and **Wrap long lines**, and the app remembers the choice. Tool output is shown as plain text, starts with its first 60 lines, and has **Show more**.
 - **Long diffs show every file (BL-040):** **Changes** stopped at 2,000 lines, so later files were missing and the counts were too low. It now lists every file with its full counts, draws long files in parts with **Show more**, and says when Hermes itself sent only the start of a diff.
 - **Watch dependencies for security fixes (BL-043):** Updated `cross-spawn`, `terser` and `node-forge`, which had known advisories. None of them is in the app. Dependabot proposes grouped updates, and a weekly check reports new advisories.

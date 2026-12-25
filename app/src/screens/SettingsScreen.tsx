@@ -220,7 +220,7 @@ function PreferenceSwitch({
         onValueChange={onChange}
         thumbColor={value ? colors.accent : colors.muted}
         trackColor={{ false: colors.border, true: colors.accentSurface }}
-        style={styles.switchControl}
+        style={ui.switch}
       />
     </View>
   );
@@ -544,7 +544,6 @@ const styles = StyleSheet.create({
   connected: { color: colors.accent },
   switchRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   switchCopy: { flex: 1, gap: 5 },
-  switchControl: { minWidth: 48, minHeight: 48 },
   modeOptions: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   mode: {
     backgroundColor: colors.raised,

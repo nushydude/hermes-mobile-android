@@ -5,8 +5,8 @@ import { colors } from "../theme";
 import { connectionNeedsSetup } from "./status";
 
 const button = {
-  minWidth: 44,
-  minHeight: 44,
+  minWidth: 48,
+  minHeight: 48,
   justifyContent: "center",
   alignItems: "center",
 } as const;
