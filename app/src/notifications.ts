@@ -800,9 +800,13 @@ export function setupNotifications() {
     .catch(() => {});
   void notifee
     .getInitialNotification()
-    .then((initial) =>
-      initial?.notification.data ? routeNotification(initial.notification.data) : undefined,
-    )
+    .then((initial) => {
+      // Android also keeps a press on an action that did not open the app, until the next start.
+      const answered = ["deny", "once"].includes(initial?.pressAction?.id ?? "");
+      return initial?.notification.data && !answered
+        ? routeNotification(initial.notification.data)
+        : undefined;
+    })
     .catch(() => {});
   reconcileService();
   return () => {
@@ -872,8 +876,11 @@ async function handleEvent(event: Event) {
   } catch {
     await channels();
     await notifee.displayNotification({
+      // In place of the alert, so that it also goes away when the request is settled.
+      id: event.detail.notification?.id,
       title: "Could not respond to approval",
-      body: "Open Hermes Mobile to check the request.",
+      body: "Open the chat to check the request.",
+      data,
       android: { channelId: urgentChannel, pressAction: { id: "default" } },
     });
   }

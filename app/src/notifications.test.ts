@@ -37,6 +37,7 @@ const m = vi.hoisted(() => ({
   gate: null as null | Promise<void>,
   stopGate: null as null | Promise<void>,
   initialFail: false,
+  initial: null as any,
   openFail: false,
   failDisplay: false,
   queries: [] as string[],
@@ -76,7 +77,7 @@ vi.mock("@notifee/react-native", () => ({
     },
     getInitialNotification: async () => {
       if (m.initialFail) throw Error("initial");
-      return null;
+      return m.initial;
     },
     requestPermission: vi.fn(),
   },
@@ -182,6 +183,7 @@ beforeEach(() => {
   m.failDisplay = false;
   m.openFail = false;
   m.initialFail = false;
+  m.initial = null;
   m.queries = [];
   m.state.activeSessionId = null;
   m.state.sessions = [];
@@ -354,10 +356,18 @@ describe("native notification adapter", () => {
     await press("once");
     expect(m.deny).toHaveBeenCalledTimes(1);
     expect(m.cancel).toHaveBeenCalledTimes(1);
-    expect(m.display.mock.calls[0][0]).toMatchObject({
+    const notice = m.display.mock.calls[0][0];
+    expect(notice).toMatchObject({
+      id: notification.id,
       title: "Could not respond to approval",
-      body: "Open Hermes Mobile to check the request.",
+      body: "Open the chat to check the request.",
     });
+    await m.bg({ type: 1, detail: { notification: notice } });
+    expect(m.openSession).toHaveBeenLastCalledWith("s", expect.anything());
+    // The notice goes away with the request.
+    await reconcileSnapshot(m.origin, "s", { prompts: [] });
+    expect(m.cancel).toHaveBeenLastCalledWith(notification.id);
+    m.cancel.mockClear();
     m.display.mockClear();
     await press("always");
     expect(m.deny).toHaveBeenCalledTimes(1);
@@ -582,6 +592,21 @@ describe("native notification adapter", () => {
     });
     await new Promise((r) => setTimeout(r, 0));
     cleanup();
+  });
+  it("opens the chat that started the app, but not after an answer from its alert", async () => {
+    await notifyEvent(m.origin, event);
+    const notification = m.display.mock.calls[0][0];
+    const start = async (id: string) => {
+      m.openSession.mockClear();
+      m.initial = { notification, pressAction: { id } };
+      setupNotifications()();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return m.openSession.mock.calls.length;
+    };
+    expect(await start("default")).toBe(1);
+    expect(await start("review")).toBe(1);
+    expect(await start("deny")).toBe(0);
+    expect(await start("once")).toBe(0);
   });
   it("registers headless callbacks early and starts only while activity is active", async () => {
     registerNotifications();
