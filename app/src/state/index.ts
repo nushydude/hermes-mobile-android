@@ -39,7 +39,7 @@ import { alertSecureRequest, notifyEvent, reconcileSnapshot } from "../notificat
 import { limitedText, ResponseTooLargeError } from "./voiceHttp";
 import { maxImageDataLength } from "../components/images";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
-import { canDenyFromAlert } from "../notificationCore";
+import { canDenyFromAlert, isSettled } from "../notificationCore";
 import { isQuestionPrompt } from "../components/agentRequest";
 import { placeVisitsNative } from "../components/placeVisitsNative";
 import { buildVersion } from "../buildVersion";
@@ -3399,7 +3399,9 @@ export class AppManager {
     this.assertEndpointEpoch(epoch);
     return result;
   };
-  denyNotificationApproval = async (data: Record<string, unknown>) => {
+  denyNotificationApproval = async (
+    data: Record<string, unknown>,
+  ): Promise<"denied" | "settled"> => {
     const deadline = Date.now() + 15000;
     const timeout = <T>(work: Promise<T>): Promise<T> =>
       new Promise((resolve, reject) => {
@@ -3433,12 +3435,10 @@ export class AppManager {
     if (this.client !== client || Date.now() >= deadline) throw new Error("Gateway changed");
     const snapshot = await timeout(client.refreshSession(data.session));
     this.assertEndpointEpoch(epoch);
-    if (
-      this.client !== client ||
-      Date.now() >= deadline ||
-      !canDenyFromAlert(data, origin, snapshot)
-    )
-      throw new Error("Approval is no longer available");
+    if (this.client !== client || Date.now() >= deadline) throw new Error("Gateway changed");
+    if (isSettled(data, snapshot)) return "settled";
+    if (!canDenyFromAlert(data, origin, snapshot))
+      throw new Error("This request cannot be denied from its alert");
     await timeout(
       client.request("approval.respond", {
         session_id: data.session,
@@ -3448,6 +3448,7 @@ export class AppManager {
       }),
     );
     this.assertEndpointEpoch(epoch);
+    return "denied";
   };
   private async resolveAuthoritativePrompt(
     sessionId: string,

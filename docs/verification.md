@@ -239,7 +239,9 @@ an update failure. The owner requested to perform device behaviour testing perso
   focus after stopping reply audio. Check that a stopped turn produces no auto-play.
 - Local notifications while backgrounded/locked, deep links and channel/watch settings. On an approval alert,
   **Review** opens the chat at the request and **Deny** denies it. Check both with the app open on another
-  chat, in the background and closed. Android may ask for an unlock before either action.
+  chat, in the background and closed. Android may ask for an unlock before either action. **Deny** after the
+  request was answered elsewhere shows **Nothing to deny**. A tapped alert opens its chat once: go to another
+  chat, leave the app with Back and open it again from the launcher.
 - A password, secret or code request while the app is in the background: one alert that names only the chat,
   opens the request, and disappears after an answer or when the agent stops waiting. Repeat with the app
   open when the request arrives, then lock the phone. If the connection drops while a request waits, record

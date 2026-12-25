@@ -5,6 +5,7 @@ import notifee, {
   AndroidVisibility,
   EventType,
   type Event,
+  type Notification,
 } from "@notifee/react-native";
 import { AppState, Linking } from "react-native";
 import * as SQLite from "expo-sqlite";
@@ -395,7 +396,7 @@ async function handleNtfyMessageNow(
     remember(key);
     return;
   }
-  await notifee.displayNotification({
+  await showAlert({
     id: frame.sequence_id ? `ntfy-seq:${frame.sequence_id}` : `ntfy:${frame.id}`,
     title: notificationLiteral(frame.title || "Hermes"),
     body: notificationLiteral(frame.message || "Hermes update"),
@@ -800,9 +801,7 @@ export function setupNotifications() {
     .then((initial) => {
       // Android also keeps a press on an action that did not open the app, until the next start.
       const answered = ["deny", "once"].includes(initial?.pressAction?.id ?? "");
-      return initial?.notification.data && !answered
-        ? routeNotification(initial.notification.data)
-        : undefined;
+      return initial && !answered ? followTap(initial.notification, "start") : undefined;
     })
     .catch(() => {});
   reconcileService();
@@ -849,35 +848,73 @@ async function routeNotification(data: Record<string, unknown>) {
     await route(data.url);
   }
 }
+/** Shows an alert that opens something. IDs are used again, so the data tells one showing from the next. */
+const showAlert = (alert: Notification) =>
+  notifee.displayNotification({ ...alert, data: { ...alert.data, shown: String(Date.now()) } });
+/**
+ * When each tapped alert was followed. Android reports the tap that opened the app twice: as an event
+ * and as the notification that the screen starts with. It keeps the second for later screens too.
+ */
+const tapsFollowed = new Map<string, { at: number; from: "event" | "start" }>();
+const SAME_TAP_MS = 10_000;
+async function followTap(alert: Notification, from: "event" | "start") {
+  const { id, data } = alert;
+  if (!data) return;
+  if (id) {
+    const showing = `${id}\0${data.shown ?? ""}`;
+    const before = tapsFollowed.get(showing);
+    if (
+      before &&
+      (from === "start" || (before.from === "start" && Date.now() - before.at < SAME_TAP_MS))
+    )
+      return;
+    tapsFollowed.set(showing, { at: Date.now(), from });
+  }
+  await routeNotification(data);
+}
 async function handleEvent(event: Event) {
-  const data = event.detail.notification?.data;
-  if (event.type === EventType.PRESS && data) {
-    await routeNotification(data);
+  const { notification: alert, pressAction } = event.detail;
+  if (!alert?.data) return;
+  if (event.type === EventType.PRESS) {
+    await followTap(alert, "event");
     return;
   }
-  const action = event.detail.pressAction?.id;
-  if (event.type !== EventType.ACTION_PRESS || !data) return;
+  const action = pressAction?.id;
+  if (event.type !== EventType.ACTION_PRESS) return;
   if (action === "review") {
-    await routeNotification(data);
-    if (event.detail.notification?.id)
-      await notifee.cancelNotification(event.detail.notification.id);
+    await followTap(alert, "event");
+    if (alert.id) await notifee.cancelNotification(alert.id);
     return;
   }
   // "once" can only come from an alert posted by an older version. It must not approve.
   if (action !== "deny" && action !== "once") return;
   try {
     if (action !== "deny") throw new Error("Approvals need review in the app");
-    await appManager.denyNotificationApproval(data);
-    if (event.detail.notification?.id)
-      await notifee.cancelNotification(event.detail.notification.id);
+    const result = await appManager.denyNotificationApproval(alert.data);
+    if (alert.id) await notifee.cancelNotification(alert.id);
+    if (result === "denied") return;
+    await channels();
+    await showAlert({
+      // Not in place of the alert, because news about its request would remove it unread.
+      id: `settled:${alert.id}`,
+      title: "Nothing to deny",
+      body: "The request was already answered, or its turn ended. Open the chat to see what happened.",
+      data: { url: alert.data.url, origin: alert.data.origin },
+      android: {
+        channelId: eventsChannel,
+        pressAction: { id: "default" },
+        visibility: AndroidVisibility.PRIVATE,
+        timeoutAfter: 10 * 60_000,
+      },
+    });
   } catch {
     await channels();
-    await notifee.displayNotification({
+    await showAlert({
       // In place of the alert, so that it also goes away when the request is settled.
-      id: event.detail.notification?.id,
+      id: alert.id,
       title: "Could not respond to approval",
       body: "Open the chat to check the request.",
-      data,
+      data: alert.data,
       android: { channelId: urgentChannel, pressAction: { id: "default" } },
     });
   }
@@ -965,7 +1002,7 @@ async function notifyEventNow(origin: string, event: any) {
     (info && typeof info === "object" && "title" in info ? info.title : undefined) ||
     event.title;
   const copy = notificationText(event.type, p, title);
-  await notifee.displayNotification({
+  await showAlert({
     id: prompt
       ? idFor(origin, session, prompt)
       : event.type === "subagent.complete"

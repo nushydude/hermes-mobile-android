@@ -53,7 +53,7 @@ const m = vi.hoisted(() => ({
   openSession: vi.fn(async (_sessionId: string, _opts?: any) => {
     if (m.openFail) throw Error("open");
   }),
-  deny: vi.fn(async (_data: any) => {}),
+  deny: vi.fn(async (_data: any): Promise<"denied" | "settled"> => "denied"),
   watching: new Set<string>(),
   findUnwatched: vi.fn(async (_epoch: number): Promise<any> => null),
 }));
@@ -201,7 +201,7 @@ beforeEach(async () => {
   m.ntfyActiveCalls = [];
   m.openSession.mockClear();
   m.deny.mockReset();
-  m.deny.mockResolvedValue(undefined);
+  m.deny.mockResolvedValue("denied");
 });
 describe("native notification adapter", () => {
   it("persists a child terminal identity across replays and ignores unconfirmed outcomes", async () => {
@@ -372,6 +372,30 @@ describe("native notification adapter", () => {
     await press("always");
     expect(m.deny).toHaveBeenCalledTimes(1);
     expect(m.display).not.toHaveBeenCalled();
+  });
+  it("says that a Deny came too late, and keeps that when the request settles", async () => {
+    registerNotifications();
+    await notifyEvent(m.origin, event);
+    const notification = m.display.mock.calls[0][0];
+    m.display.mockClear();
+    m.deny.mockResolvedValueOnce("settled");
+    await m.bg({ type: 2, detail: { notification, pressAction: { id: "deny" } } });
+    expect(m.cancel).toHaveBeenCalledExactlyOnceWith(notification.id);
+    const notice = m.display.mock.calls[0][0];
+    expect(notice).toMatchObject({
+      title: "Nothing to deny",
+      data: { url: "hermesmobile://session/s", origin: m.origin },
+      android: { channelId: "hermes-events" },
+    });
+    await reconcileSnapshot(m.origin, "s", { prompts: [] });
+    await notifyEvent(m.origin, {
+      type: "approval.settled",
+      session_id: "s",
+      payload: { prompt_id: "p" },
+    });
+    expect([...m.shown.keys()]).toEqual([notice.id]);
+    await m.bg({ type: 1, detail: { notification: notice } });
+    expect(m.openSession).toHaveBeenLastCalledWith("s", expect.anything());
   });
   it("previews the final reply, replaces only that session alert, and keeps routing", async () => {
     m.state.sessions = [{ id: "s", title: "PC upgrade" }];
@@ -615,6 +639,8 @@ describe("native notification adapter", () => {
     await notifyEvent(m.origin, event);
     const notification = m.display.mock.calls[0][0];
     const start = async (id: string) => {
+      vi.resetModules(); // Another start of the app.
+      ({ setupNotifications } = await import("./notifications"));
       m.openSession.mockClear();
       m.initial = { notification, pressAction: { id } };
       setupNotifications()();
@@ -625,6 +651,70 @@ describe("native notification adapter", () => {
     expect(await start("review")).toBe(1);
     expect(await start("deny")).toBe(0);
     expect(await start("once")).toBe(0);
+  });
+  it("follows each tap once, though Android reports it twice and keeps it", async () => {
+    const alert = (id: string, shown = "1") => ({
+      id,
+      data: { url: `hermesmobile://session/${id}`, origin: m.origin, shown },
+    });
+    const opened = () => m.openSession.mock.calls.map(([id]: any[]) => id);
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+    const tap = (id: string) => m.bg({ type: 1, detail: { notification: alert(id) } });
+    const screen = async () => {
+      const close = setupNotifications();
+      await settle();
+      return close;
+    };
+    registerNotifications();
+    // The tap starts the app. The event comes after the screen.
+    m.initial = { notification: alert("first"), pressAction: { id: "default" } };
+    (await screen())();
+    await tap("first");
+    expect(opened()).toEqual(["first"]);
+
+    // The app runs. Android keeps this tap for the next screen of the same process.
+    await tap("second");
+    m.initial = { notification: alert("second"), pressAction: { id: "default" } };
+    (await screen())();
+    expect(opened()).toEqual(["first", "second"]);
+
+    // A new alert of the same chat can be tapped again.
+    await tap("second");
+    expect(opened()).toEqual(["first", "second", "second"]);
+
+    // An event that got lost while the screen started is not lost.
+    m.initial = { notification: alert("third"), pressAction: { id: "default" } };
+    (await screen())();
+    expect(opened()).toEqual(["first", "second", "second", "third"]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    await tap("third");
+    now.mockRestore();
+    expect(opened()).toEqual(["first", "second", "second", "third", "third"]);
+
+    // The next alert of that chat has the same ID. Here its event got lost.
+    m.initial = { notification: alert("third", "2"), pressAction: { id: "default" } };
+    (await screen())();
+    expect(opened()).toHaveLength(6);
+  });
+  it("gives each showing of an alert its own mark", async () => {
+    const event = { type: "message.complete", session_id: "s", payload: { status: "complete" } };
+    const now = vi.spyOn(Date, "now");
+    for (const [seq, at] of [
+      [1, 5_000_000],
+      [2, 5_000_900],
+    ]) {
+      now.mockReturnValue(at);
+      await notifyEvent(m.origin, {
+        ...event,
+        seq,
+        replay_epoch: "e",
+        payload: { ...event.payload, turn_id: `t${seq}` },
+      });
+    }
+    now.mockRestore();
+    const [first, second] = m.display.mock.calls.map(([alert]: any[]) => alert);
+    expect(second.id).toBe(first.id);
+    expect([first.data.shown, second.data.shown]).toEqual(["5000000", "5000900"]);
   });
   it("registers headless callbacks early and starts only while activity is active", async () => {
     registerNotifications();

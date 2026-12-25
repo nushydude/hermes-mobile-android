@@ -3408,10 +3408,10 @@ describe("notification approval actions", () => {
     await expect(
       manager.denyNotificationApproval({ ...data, origin: "https://other.test" }),
     ).rejects.toThrow();
-    await expect(manager.denyNotificationApproval({ ...data, generation: "2" })).rejects.toThrow();
-    await expect(manager.denyNotificationApproval({ ...data, prompt: "other" })).rejects.toThrow();
+    expect(await manager.denyNotificationApproval({ ...data, generation: "2" })).toBe("settled");
+    expect(await manager.denyNotificationApproval({ ...data, prompt: "other" })).toBe("settled");
     expect(mocks.wire).toHaveLength(0);
-    await manager.denyNotificationApproval(data);
+    expect(await manager.denyNotificationApproval(data)).toBe("denied");
     expect(mocks.wire).toEqual([
       {
         method: "approval.respond",

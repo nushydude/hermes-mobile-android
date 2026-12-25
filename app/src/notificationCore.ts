@@ -89,6 +89,16 @@ export function offersDeny(choices: unknown): boolean {
     )
   );
 }
+/** Whether the request of an alert was answered or ended, going by the present state of its chat. */
+export function isSettled(data: any, snapshot: any) {
+  if (data?.session !== snapshot?.session_id || !Array.isArray(snapshot?.prompts)) return false;
+  // A later turn can use a request ID again.
+  return (
+    (Number.isSafeInteger(snapshot.execution_generation) &&
+      String(snapshot.execution_generation) !== data.generation) ||
+    !snapshot.prompts.some((p: any) => p?.prompt_id === data.prompt)
+  );
+}
 /** Alerts hide the command, so they can only deny. Approving needs the open chat (ADR 0005). */
 export function canDenyFromAlert(data: any, origin: string, snapshot: any) {
   if (

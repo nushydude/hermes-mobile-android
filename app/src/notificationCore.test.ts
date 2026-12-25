@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canDenyFromAlert,
+  isSettled,
   eventKey,
   offersDeny,
   routeFromUrl,
@@ -64,6 +65,17 @@ describe("notification safety", () => {
     expect(canDenyFromAlert(data, "https://one", withPrompt({}))).toBe(true);
     expect(canDenyFromAlert(data, "https://one", withPrompt({ choices: ["once"] }))).toBe(false);
     expect(canDenyFromAlert(data, "https://one", withPrompt({ question: "?" }))).toBe(false);
+  });
+  it("tells a settled request from one that cannot be checked", () => {
+    const data = { origin: "https://one", session: "s", prompt: "p", generation: "4" };
+    const snap = { session_id: "s", execution_generation: 4, prompts: [{ prompt_id: "p" }] };
+    expect(isSettled(data, snap)).toBe(false);
+    expect(isSettled(data, { ...snap, prompts: [] })).toBe(true);
+    expect(isSettled(data, { ...snap, execution_generation: 5 })).toBe(true);
+    expect(isSettled(data, { ...snap, execution_generation: undefined })).toBe(false);
+    expect(isSettled(data, { ...snap, prompts: undefined })).toBe(false);
+    expect(isSettled(data, { ...snap, session_id: "other", prompts: [] })).toBe(false);
+    expect(isSettled(data, undefined)).toBe(false);
   });
   it("recognises an offered Deny in each choice shape", () => {
     expect(offersDeny(["once", "deny"])).toBe(true);
