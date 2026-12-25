@@ -72,6 +72,7 @@ let state: AppState = {
   outbox: [],
   queuedEdits: [],
   queuedDrafts: {},
+  chatsWithoutUpdates: [],
 };
 const scenario = new URLSearchParams(globalThis.location?.search ?? "").get("scenario");
 if (scenario === "recovery") {
@@ -357,6 +358,7 @@ if (scenario === "many-chats")
     sessionCursor: "200",
     historyTruncated: true,
   };
+if (scenario === "no-updates") state = { ...state, chatsWithoutUpdates: ["travel"] };
 if (scenario === "refused")
   state = {
     ...state,

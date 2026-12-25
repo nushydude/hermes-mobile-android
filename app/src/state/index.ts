@@ -100,6 +100,7 @@ const initial = (): AppState => ({
   activeSessionId: null,
   chats: {},
   drafts: {},
+  chatsWithoutUpdates: [],
   outbox: [],
   queuedEdits: [],
   queuedDrafts: {},
@@ -168,6 +169,8 @@ function restorePosition<T extends { submission_id: string; enqueue_order: numbe
 }
 const id = randomUUID;
 
+/** The waits before another try of a chat that the gateway refused, or did not answer for. */
+const LATER_TRIES_MS = [5_000, 30_000, 120_000, 300_000];
 export class AppManager {
   // Submission ID -> diagnostic trace. `owned` traces were begun by sendWork and end here on
   // completion; others belong to the caller (voice), which marks and ends them itself.
@@ -263,6 +266,9 @@ export class AppManager {
   private draining = false;
   private drainEpoch = -1;
   private drainRequested = false;
+  /** Chats that the gateway refused, or did not answer for, while connected. */
+  private laterTries = new Map<string, { tries: number; due: number }>();
+  private laterTimer: ReturnType<typeof setTimeout> | null = null;
   private recent: string[] = [];
   private events: GatewayEvent[] = [];
   private snapshotCutoffs = new Map<
@@ -1084,9 +1090,17 @@ export class AppManager {
       this.configuring = false;
     }
   };
+  /** The next connection opens every chat again. */
+  private forgetLaterTries() {
+    if (this.laterTimer) clearTimeout(this.laterTimer);
+    this.laterTimer = null;
+    this.laterTries.clear();
+    if (this.state.chatsWithoutUpdates.length) this.update({ chatsWithoutUpdates: [] });
+  }
   /** Forgets everything that belongs to the connection that ended. */
   private endConnection() {
     this.endpointEpoch++;
+    this.forgetLaterTries();
     this.pinStates.clear();
     this.pendingCreates.clear();
     this.promotedCreates.clear();
@@ -1314,6 +1328,7 @@ export class AppManager {
         if (this.state.connection === "ready" && connection !== "ready") {
           this.transcriptConnectionRevision++;
           this.transcriptReads.clear();
+          this.forgetLaterTries();
           chats = { ...chats };
           for (const [id, chat] of Object.entries(chats)) {
             if (chat.cursor != null || chat.transcriptIncomplete || chat.transcriptSyncError)
@@ -1339,6 +1354,7 @@ export class AppManager {
       },
       onSnapshot: (sessionId, snapshot, reason) => {
         if (this.client !== client || !active) return;
+        this.markWithoutUpdates(sessionId, false);
         this.transcriptReads.delete(sessionId);
         this.transcriptVersions.set(sessionId, (this.transcriptVersions.get(sessionId) ?? 0) + 1);
         this.flushEvents();
@@ -1412,7 +1428,9 @@ export class AppManager {
         }
       },
       onSessionRefused: (sessionId) => {
-        if (active) this.reportHistoryOpenFailure(client, sessionId, this.navigationRevision);
+        if (this.client !== client || !active) return;
+        this.reportHistoryOpenFailure(client, sessionId, this.navigationRevision);
+        this.chatRefused(sessionId);
       },
       onPartialUnavailable: (sessionId) => {
         if (this.client !== client || !active) return;
@@ -1597,6 +1615,8 @@ export class AppManager {
     client: CanonicalClient,
     openingHistory = false,
   ) {
+    this.laterTries.delete(alias);
+    this.markWithoutUpdates(alias, false);
     if (alias === canonicalId) {
       const chat = this.state.chats[alias];
       if (chat?.localRecovery) this.setChat(alias, { ...chat, localRecovery: false });
@@ -1696,6 +1716,33 @@ export class AppManager {
       return client.refreshSession(sessionId);
     return client.openSession(sessionId);
   }
+  /** Opens a chat for its updates. False when the connection failed, so the next chat would too. */
+  private async reopenChat(client: CanonicalClient, sessionId: string): Promise<boolean> {
+    const revision = this.navigationRevision;
+    try {
+      const snapshot = await this.openHistory(client, sessionId);
+      if (this.client !== client) return false;
+      await this.resolveSessionAlias(sessionId, snapshot.session_id, client);
+      if (this.client !== client) return false;
+      this.confirmTranscript(snapshot.session_id);
+      void this.recoverReceipts(snapshot.session_id, client);
+      return true;
+    } catch (error) {
+      if (this.client !== client) return false;
+      if (error instanceof SessionUnavailableError) return true;
+      this.reportHistoryOpenFailure(client, sessionId, revision);
+      if (!(error instanceof JsonRpcGatewayError)) return false;
+      // The gateway refused this chat alone; the connection still serves the rest.
+      this.chatRefused(sessionId);
+      return true;
+    }
+  }
+  /** Nothing arrives for this chat now, not even a request for approval, so ask for it again. */
+  private chatRefused(sessionId: string) {
+    this.markWithoutUpdates(sessionId, true);
+    // `drain` counts the tries of a chat with something to send, and says when it gives up.
+    if (!this.laterTries.has(sessionId) || !this.hasUnsent(sessionId)) this.tryChatLater(sessionId);
+  }
   private async reopen() {
     const client = this.client;
     if (!client) return;
@@ -1707,23 +1754,114 @@ export class AppManager {
         this.state.chats[sessionId]?.sessionUnavailable
       )
         continue;
-      const revision = this.navigationRevision;
-      try {
-        const snapshot = await this.openHistory(client, sessionId);
-        if (this.client !== client) return;
-        await this.resolveSessionAlias(sessionId, snapshot.session_id, client);
-        if (this.client !== client) return;
-        this.confirmTranscript(snapshot.session_id);
-        void this.recoverReceipts(snapshot.session_id, client);
-      } catch (error) {
-        if (error instanceof SessionUnavailableError && this.client === client) continue;
-        this.reportHistoryOpenFailure(client, sessionId, revision);
-        // The gateway refused this chat alone; the connection still serves the rest.
-        if (error instanceof JsonRpcGatewayError) continue;
-        break;
-      }
+      if (!(await this.reopenChat(client, sessionId))) break;
     }
     if (this.client === client) await this.drain();
+  }
+  private unsent = () =>
+    [...this.state.outbox, ...this.state.queuedEdits].filter((item) => !item.error);
+  private hasUnsent = (sessionId: string) =>
+    this.unsent().some((item) => item.session_id === sessionId);
+  private async settleMutations() {
+    for (;;) {
+      const barrier = this.mutations;
+      await barrier;
+      if (barrier === this.mutations) return;
+    }
+  }
+  /** Stops sending these messages and edits. Their chat shows the reason and Retry. */
+  private async markUnsent(
+    which: (item: { session_id: string; submission_id: string }) => boolean,
+    refusal: { error: string; reason?: string },
+  ) {
+    const failed = new Set(
+      this.unsent()
+        .filter(which)
+        .map((item) => item.submission_id),
+    );
+    const mark = <T extends { submission_id: string }>(items: T[]) =>
+      items.map((item) => (failed.has(item.submission_id) ? { ...item, ...refusal } : item));
+    const chats = { ...this.state.chats };
+    for (const { session_id, submission_id } of this.state.outbox) {
+      if (!failed.has(submission_id)) continue;
+      this.version(`outbox:${submission_id}`);
+      const chat = chats[session_id] ?? emptyChat();
+      chats[session_id] = {
+        ...chat,
+        localMessages: (chat.localMessages ?? []).map((x) =>
+          x.submission_id === submission_id ? { ...x, status: "failed" } : x,
+        ),
+      };
+    }
+    for (const { submission_id } of this.state.queuedEdits)
+      if (failed.has(submission_id)) this.version(`edit:${submission_id}`);
+    this.update({
+      chats,
+      outbox: mark(this.state.outbox),
+      queuedEdits: mark(this.state.queuedEdits),
+    });
+    await this.checkpointWarning("queue", this.persist(), "Could not save queue status.").catch(
+      () => {},
+    );
+  }
+  private markWithoutUpdates(sessionId: string, stopped: boolean) {
+    const marked = this.state.chatsWithoutUpdates;
+    if (marked.includes(sessionId) === stopped) return;
+    this.update({
+      chatsWithoutUpdates: stopped
+        ? [...marked, sessionId]
+        : marked.filter((marked) => marked !== sessionId),
+    });
+  }
+  /** Plans the next try for a chat. False after the last one, until something else opens the chat. */
+  private tryChatLater(sessionId: string): boolean {
+    const { tries, due } = this.laterTries.get(sessionId) ?? { tries: 0, due: 0 };
+    // A pass for another reason can come between two tries.
+    if (Date.now() >= due) {
+      if (tries === LATER_TRIES_MS.length) {
+        this.laterTries.delete(sessionId);
+        return false;
+      }
+      this.laterTries.set(sessionId, {
+        tries: tries + 1,
+        due: Date.now() + LATER_TRIES_MS[tries],
+      });
+    }
+    this.waitForLaterTry();
+    return true;
+  }
+  private waitForLaterTry() {
+    if (this.laterTimer) clearTimeout(this.laterTimer);
+    this.laterTimer = null;
+    const now = Date.now();
+    // A try that is due belongs to the pass that runs now.
+    const next = Math.min(
+      ...[...this.laterTries.values()].map(({ due }) => due).filter((due) => due > now),
+    );
+    if (Number.isFinite(next))
+      this.laterTimer = setTimeout(() => void this.runLaterTries(), next - now);
+  }
+  /** Hermes took a message. The tries end, unless the chat was refused again meanwhile. */
+  private answered(sessionId: string) {
+    if (!this.state.chatsWithoutUpdates.includes(sessionId)) this.laterTries.delete(sessionId);
+  }
+  private async runLaterTries() {
+    const client = this.client;
+    if (!client || this.state.connection !== "ready") return;
+    for (const [sessionId, { due }] of [...this.laterTries]) {
+      // `drain` opens the chats that have something to send.
+      if (due > Date.now() || this.hasUnsent(sessionId)) continue;
+      const answered = await this.reopenChat(client, sessionId);
+      if (this.client !== client || this.state.connection !== "ready") return;
+      if (!answered) this.tryChatLater(sessionId);
+    }
+    await this.drain();
+    if (this.client === client) this.waitForLaterTry();
+  }
+  /** What the owner asks for does not wait for the next try. */
+  private sendNow(sessionId: string) {
+    this.laterTries.delete(sessionId);
+    void this.drain();
   }
   private async drain() {
     const client = this.client,
@@ -1736,27 +1874,23 @@ export class AppManager {
     this.draining = true;
     this.drainEpoch = epoch;
     this.drainRequested = false;
-    // Chats the gateway would not open. Nothing of theirs was sent, so their items
-    // stay queued for the next pass and must not hold up other chats in this one.
-    const refused = new Set<string>();
+    // The gateway would not open these chats or did not answer for them. What they send waits for
+    // their next try and must not hold up other chats.
+    const waits = (sessionId: string) => (this.laterTries.get(sessionId)?.due ?? 0) > Date.now();
     try {
       while (
         this.client === client &&
         this.endpointEpoch === epoch &&
         this.state.connection === "ready"
       ) {
-        for (;;) {
-          const barrier = this.mutations;
-          await barrier;
-          if (barrier === this.mutations) break;
-        }
+        await this.settleMutations();
         const pick = () =>
           [
             ...this.state.outbox
-              .filter((x) => !x.error && !refused.has(x.session_id))
+              .filter((x) => !x.error && !waits(x.session_id))
               .map((item) => ({ kind: "submit" as const, item })),
             ...this.state.queuedEdits
-              .filter((x) => !x.error && !refused.has(x.session_id))
+              .filter((x) => !x.error && !waits(x.session_id))
               .map((item) => ({ kind: "edit" as const, item })),
           ].sort((a, b) => a.item.enqueue_order - b.item.enqueue_order)[0];
         if (this.client !== client || this.endpointEpoch !== epoch) return;
@@ -1772,19 +1906,20 @@ export class AppManager {
             });
           if (this.client !== client || this.endpointEpoch !== epoch) return;
           if (!snapshot) {
-            refused.add(selected.item.session_id);
-            this.reportHistoryOpenFailure(client, selected.item.session_id, revision);
+            const { session_id } = selected.item;
+            this.reportHistoryOpenFailure(client, session_id, revision);
+            this.markWithoutUpdates(session_id, true);
+            if (!this.tryChatLater(session_id))
+              await this.markUnsent((item) => item.session_id === session_id, {
+                error: "Hermes could not open this chat.",
+              });
             continue;
           }
           if (snapshot.session_id !== selected.item.session_id) {
             await this.resolveSessionAlias(selected.item.session_id, snapshot.session_id, client);
             continue;
           }
-          for (;;) {
-            const barrier = this.mutations;
-            await barrier;
-            if (barrier === this.mutations) break;
-          }
+          await this.settleMutations();
           if (this.client !== client || this.endpointEpoch !== epoch) return;
           const current = pick();
           if (!current || current.kind !== selected.kind || current.item !== selected.item)
@@ -1797,6 +1932,7 @@ export class AppManager {
               text,
               ...(attachments ? { attachments } : {}),
             });
+            this.answered(session_id);
           } else {
             const { session_id, submission_id, admission_id, text, attachments } = current.item;
             const receipt = await client.request("prompt.replace_queued", {
@@ -1807,6 +1943,7 @@ export class AppManager {
               ...(attachments ? { attachments } : {}),
             });
             if (this.client !== client || this.endpointEpoch !== epoch) return;
+            this.answered(session_id);
             const key = `edit:${submission_id}`,
               version = this.version(key);
             const chat = this.state.chats[session_id];
@@ -1840,57 +1977,37 @@ export class AppManager {
             this.endpointEpoch === epoch
           )
             continue;
-          if (!(error instanceof JsonRpcGatewayError)) return;
-          for (;;) {
-            const barrier = this.mutations;
-            await barrier;
-            if (barrier === this.mutations) break;
+          if (!(error instanceof JsonRpcGatewayError)) {
+            // The next connection sends what this one could not.
+            if (this.client !== client || this.endpointEpoch !== epoch) return;
+            if (this.state.connection !== "ready") return;
+            // No answer, or the phone could not save. The message can have been discarded meanwhile.
+            const { session_id, submission_id } = selected.item;
+            if (
+              this.unsent().some((item) => item.submission_id === submission_id) &&
+              !this.tryChatLater(session_id)
+            ) {
+              await this.markUnsent((item) => item.submission_id === submission_id, {
+                error:
+                  "The gateway did not confirm it, so it may have arrived. Retry does not send it twice.",
+              });
+              await this.markUnsent((item) => item.session_id === session_id, {
+                error: "The message before it was not confirmed, so this one was not sent.",
+              });
+            }
+            continue;
           }
+          await this.settleMutations();
           if (this.client !== client || this.endpointEpoch !== epoch) return;
           const current = pick();
           if (!current || current.kind !== selected.kind || current.item !== selected.item)
             continue;
-          if (selected.kind === "submit") {
-            this.version(`outbox:${selected.item.submission_id}`);
-            const chat = this.state.chats[selected.item.session_id] ?? emptyChat();
-            this.update({
-              chats: {
-                ...this.state.chats,
-                [selected.item.session_id]: {
-                  ...chat,
-                  localMessages: (chat.localMessages ?? []).map((x) =>
-                    x.submission_id === selected.item.submission_id
-                      ? { ...x, status: "failed" }
-                      : x,
-                  ),
-                },
-              },
-              outbox: this.state.outbox.map((x) =>
-                x.submission_id === selected.item.submission_id
-                  ? {
-                      ...x,
-                      error:
-                        "The gateway rejected this message. Copy it to the draft or discard it.",
-                    }
-                  : x,
-              ),
-            });
-          } else {
-            this.version(`edit:${selected.item.submission_id}`);
-            this.update({
-              queuedEdits: this.state.queuedEdits.map((x) =>
-                x.submission_id === selected.item.submission_id
-                  ? { ...x, ...queuedEditRefusal(error) }
-                  : x,
-              ),
-            });
-          }
-          try {
-            await this.persist();
-          } catch {
-            this.update({ error: "Could not save queue status." });
-            return;
-          }
+          await this.markUnsent(
+            (item) => item.submission_id === selected.item.submission_id,
+            selected.kind === "submit"
+              ? { error: "The gateway rejected this message. Copy it to the draft or discard it." }
+              : queuedEditRefusal(error),
+          );
         }
       }
     } finally {
@@ -2447,19 +2564,7 @@ export class AppManager {
     });
     if (!this.state.chats[sessionId]?.sessionUnavailable)
       this.recent = [sessionId, ...this.recent.filter((x) => x !== sessionId)];
-    while (this.recent.length > 8) {
-      const index = this.recent.findLastIndex(
-        (x) =>
-          x !== sessionId &&
-          !this.state.chats[x]?.running &&
-          !this.state.chats[x]?.prompts.length &&
-          !this.state.chats[x]?.pending.length,
-      );
-      if (index < 0) break;
-      const [old] = this.recent.splice(index, 1);
-      void this.client?.detachSession(old).catch(() => {});
-    }
-    this.trimIdleChats();
+    this.detachIdleChats(sessionId);
     if (
       this.state.connection !== "ready" ||
       this.state.chats[sessionId]?.sessionUnavailable ||
@@ -2481,12 +2586,7 @@ export class AppManager {
       if (sessionId === snapshot.session_id) await this.persistOpenedHistory();
       if (this.client !== client) return;
       // Messages wait here when an earlier attempt to open this chat was refused.
-      if (
-        [...this.state.outbox, ...this.state.queuedEdits].some(
-          (item) => item.session_id === snapshot.session_id && !item.error,
-        )
-      )
-        void this.drain();
+      this.sendNow(snapshot.session_id);
       return snapshot.session_id;
     } catch (error) {
       this.reportHistoryOpenFailure(client, sessionId, revision);
@@ -2531,16 +2631,22 @@ export class AppManager {
   }
   private trackRecentSession(sessionId: string) {
     this.recent = [sessionId, ...this.recent.filter((x) => x !== sessionId)];
+    this.detachIdleChats(sessionId);
+  }
+  private detachIdleChats(openId: string) {
     while (this.recent.length > 8) {
       const index = this.recent.findLastIndex(
         (x) =>
-          x !== sessionId &&
+          x !== openId &&
           !this.state.chats[x]?.running &&
           !this.state.chats[x]?.prompts.length &&
           !this.state.chats[x]?.pending.length,
       );
       if (index < 0) break;
       const [old] = this.recent.splice(index, 1);
+      // It gets no updates by choice now. What it still has to send keeps its tries.
+      this.markWithoutUpdates(old, false);
+      if (!this.hasUnsent(old)) this.laterTries.delete(old);
       void this.client?.detachSession(old).catch(() => {});
     }
     this.trimIdleChats();
@@ -2977,13 +3083,15 @@ export class AppManager {
     if (shouldClearCaptured && (this.draftVersions.get(sessionId) ?? 0) === draftVersion) {
       this.draftVersions.set(sessionId, draftVersion + 1);
     }
-    void this.drain();
+    this.sendNow(sessionId);
     return submission.submission_id;
   };
   forgetSession = async (sessionId: string, preserveLocal = false, discardDraft = false) => {
     this.inventoryRevision++;
     this.transcriptVersions.set(sessionId, (this.transcriptVersions.get(sessionId) ?? 0) + 1);
     this.recent = this.recent.filter((x) => x !== sessionId);
+    this.laterTries.delete(sessionId);
+    this.markWithoutUpdates(sessionId, false);
     const before = this.state.chats[sessionId] ?? emptyChat();
     const drafts = { ...this.state.drafts };
     const queuedDrafts = { ...this.state.queuedDrafts };
@@ -3816,7 +3924,7 @@ export class AppManager {
       } catch {}
       throw error;
     }
-    void this.drain();
+    this.sendNow(sessionId);
   };
   /** Undo for discarded work. It comes back as it was, so a refused message is not sent again. */
   private putBack(epoch: number, sessionId: string, restore: () => void) {
@@ -3949,7 +4057,7 @@ export class AppManager {
       }
       throw error;
     }
-    void this.drain();
+    this.sendNow(old.session_id);
   };
   private discardQueuedEditWork = async (submissionId: string, epoch: number) => {
     const key = `edit:${submissionId}`,
@@ -4006,7 +4114,7 @@ export class AppManager {
       }
       throw error;
     }
-    void this.drain();
+    this.sendNow(old.session_id);
   };
   modelOptions = (sessionId?: string) =>
     this.request<unknown>("model.options", {
@@ -4342,6 +4450,7 @@ export class AppManager {
     }
   };
   dispose = () => {
+    this.forgetLaterTries();
     this.flushDrafts();
     if (this.draftTimer) clearTimeout(this.draftTimer);
     this.draftTimer = null;

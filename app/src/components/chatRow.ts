@@ -33,6 +33,8 @@ export function chatRowLabel(row: {
   starting?: "" | "Starting" | "Not started";
   savedOnPhone?: boolean;
   savingTitle?: boolean;
+  /** Hermes refused to open the chat again, so its state here can be old. */
+  withoutUpdates?: boolean;
   flags?: SessionFlags;
   pinned?: boolean;
   subagents?: number;
@@ -46,6 +48,7 @@ export function chatRowLabel(row: {
     `Open ${row.title}`,
     row.starting?.toLowerCase(),
     flags?.attention ? "needs you" : flags?.running && "working",
+    row.withoutUpdates && "no live updates",
     flags?.unread && "unread",
     row.savingTitle && "saving title",
     age(row.lastActive).said,

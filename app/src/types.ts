@@ -104,6 +104,8 @@ export interface AppState {
   pendingSessionTitles: Record<string, string>;
   activeSessionId: string | null;
   historyOpenError?: boolean;
+  /** Chats that send this phone nothing, because the gateway refused to open them again. */
+  chatsWithoutUpdates: readonly string[];
   chats: Record<string, ChatState>;
   drafts: Record<string, string>;
   outbox: Array<PendingSubmission & { enqueue_order: number; error?: string }>;

@@ -2114,6 +2114,264 @@ it("keeps other chats and queued messages moving when the gateway refuses one ch
   manager.dispose();
 });
 
+describe("a chat that the gateway refuses or does not answer for while connected", () => {
+  const connected = async () => {
+    mocks.secure.set("hermes.baseUrl", "https://a.test");
+    mocks.secure.set("hermes.token", "fixture");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    return { manager, client: mocks.clients[0] };
+  };
+  const pass = async (seconds: number) => {
+    await vi.advanceTimersByTimeAsync(seconds * 1000);
+    await flush();
+  };
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends a message again after no answer, while others go on", async () => {
+    const { manager, client } = await connected();
+    const submit = client.submit.bind(client);
+    const tried: string[] = [];
+    client.submit = async (item: any) => {
+      tried.push(item.submission_id);
+      if (item.session_id === "slow" && tried.length < 4) throw new Error("request timed out");
+      return submit(item);
+    };
+    await manager.send("slow", "first");
+    await manager.send("other", "second");
+    await flush();
+    expect(client.submissions.map((item: any) => item.text)).toEqual(["second"]);
+    expect(manager.getState().outbox).toHaveLength(1);
+    await pass(5);
+    await pass(30);
+    expect(client.submissions.map((item: any) => item.text)).toEqual(["second", "first"]);
+    // One message, whichever try arrived.
+    expect(new Set(tried).size).toBe(2);
+    expect(manager.getState().outbox).toEqual([]);
+    await pass(3600);
+    expect(tried).toHaveLength(4);
+    manager.dispose();
+  });
+
+  it("stops after four more tries and offers Retry", async () => {
+    const { manager, client } = await connected();
+    let tries = 0;
+    client.submit = async () => {
+      tries++;
+      throw new Error("request timed out");
+    };
+    const first = (await manager.send("s", "first"))!;
+    const second = await manager.send("s", "second");
+    await flush();
+    const early = tries;
+    expect(early).toBeLessThanOrEqual(2);
+    await pass(5);
+    await pass(30);
+    await pass(120);
+    expect(manager.getState().outbox.some((item) => item.error)).toBe(false);
+    await pass(300);
+    expect(tries).toBe(early + 4);
+    expect(manager.getState().outbox.map((item) => [item.submission_id, item.error])).toEqual([
+      [first, expect.stringContaining("may have arrived")],
+      [second, "The message before it was not confirmed, so this one was not sent."],
+    ]);
+    expect(manager.getState().chats.s.localMessages.map((row) => row.status)).toEqual([
+      "failed",
+      "failed",
+    ]);
+    await pass(3600);
+    expect(tries).toBe(early + 4);
+    const sent: string[] = [];
+    client.submit = async (item: any) => {
+      sent.push(item.submission_id);
+      await client.opts.acknowledgeSubmission(item, { admission_id: item.submission_id });
+    };
+    await manager.retryOutbox(first);
+    await flush();
+    expect(sent).toEqual([first]);
+    manager.dispose();
+  });
+
+  it("does not try a message again that was discarded, or on another connection", async () => {
+    const { manager, client } = await connected();
+    let tries = 0;
+    client.submit = async () => {
+      tries++;
+      throw new Error("request timed out");
+    };
+    const message = (await manager.send("s", "first"))!;
+    await flush();
+    await manager.discardOutbox(message);
+    await pass(3600);
+    expect(tries).toBe(1);
+    await manager.send("s", "second");
+    await flush();
+    client.opts.onState("reconnecting");
+    await pass(3600);
+    expect(tries).toBe(2);
+    expect(manager.getState().outbox[0].error).toBeUndefined();
+    manager.dispose();
+  });
+
+  it("marks a chat whose updates stopped until it opens again", async () => {
+    const { manager, client } = await connected();
+    const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+    await manager.openSession("background");
+    await manager.openSession("open");
+    let refuse = true;
+    const opened: string[] = [];
+    client.openSession = async (id: string) => {
+      opened.push(id);
+      if (refuse) throw new JsonRpcGatewayError("busy", { code: 4009 });
+      const snapshot = { session_id: id, messages: [], pending: [], prompts: [] };
+      client.opts.onSnapshot(id, snapshot, "resume");
+      return snapshot;
+    };
+    client.opts.onSessionRefused("background");
+    expect(manager.getState().chatsWithoutUpdates).toEqual(["background"]);
+    expect(manager.getState().historyOpenError).toBe(false);
+    await pass(5);
+    expect(opened).toEqual(["background"]);
+    expect(manager.getState().chatsWithoutUpdates).toEqual(["background"]);
+    refuse = false;
+    await pass(30);
+    expect(opened).toEqual(["background", "background"]);
+    expect(manager.getState().chatsWithoutUpdates).toEqual([]);
+    await pass(3600);
+    expect(opened).toHaveLength(2);
+    client.opts.onSessionRefused("background");
+    client.opts.onState("reconnecting");
+    expect(manager.getState().chatsWithoutUpdates).toEqual([]);
+    manager.dispose();
+  });
+
+  /** Opens every chat but those in `refused`, and records what was asked for. */
+  const opens = async (client: any) => {
+    const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+    const refused = new Set<string>();
+    const asked: string[] = [];
+    client.openSession = async (id: string) => {
+      asked.push(id);
+      if (refused.has(id)) throw new JsonRpcGatewayError("busy", { code: 4009 });
+      const snapshot = { session_id: id, messages: [], pending: [], prompts: [] };
+      client.opts.onSnapshot(id, snapshot, "resume");
+      return snapshot;
+    };
+    return { refused, asked };
+  };
+
+  it("asks for each refused chat again, whatever becomes of the others", async () => {
+    const { manager, client } = await connected();
+    await manager.openSession("one");
+    await manager.openSession("two");
+    const { asked } = await opens(client);
+    client.opts.onSessionRefused("one");
+    await pass(2);
+    client.opts.onSessionRefused("two");
+    await pass(60);
+    expect(asked).toEqual(["one", "two"]);
+    expect(manager.getState().chatsWithoutUpdates).toEqual([]);
+    manager.dispose();
+  });
+
+  it("asks for a chat again that was refused while its message was on the way", async () => {
+    const { manager, client } = await connected();
+    const submit = client.submit.bind(client);
+    let arrive!: () => void;
+    const onTheWay = new Promise<void>((resolve) => (arrive = resolve));
+    client.submit = async (item: any) => {
+      await onTheWay;
+      return submit(item);
+    };
+    await manager.send("s", "message");
+    await flush();
+    const { asked } = await opens(client);
+    client.opts.onSessionRefused("s");
+    arrive();
+    await flush();
+    expect(manager.getState().outbox).toEqual([]);
+    expect(manager.getState().chatsWithoutUpdates).toEqual(["s"]);
+    await pass(60);
+    expect(asked).toEqual(["s"]);
+    expect(manager.getState().chatsWithoutUpdates).toEqual([]);
+    manager.dispose();
+  });
+
+  it("does not follow a refused chat again that is no longer a recent one", async () => {
+    const { manager, client } = await connected();
+    await manager.openSession("old");
+    const { asked } = await opens(client);
+    client.opts.onSessionRefused("old");
+    for (let n = 0; n < 8; n++) await manager.openSession(`new-${n}`);
+    expect(manager.getState().chatsWithoutUpdates).toEqual([]);
+    await pass(3600);
+    expect(asked).not.toContain("old");
+    manager.dispose();
+  });
+
+  it("tries a waiting chat only when its try is due or the owner sends there", async () => {
+    const { manager, client } = await connected();
+    const submit = client.submit.bind(client);
+    let slow = 0;
+    client.submit = async (item: any) => {
+      if (item.session_id !== "slow") return submit(item);
+      slow++;
+      throw new Error("request timed out");
+    };
+    await manager.send("slow", "first");
+    await flush();
+    for (const text of ["a", "b", "c"]) await manager.send("other", text);
+    await flush();
+    expect(client.submissions.map((item: any) => item.text)).toEqual(["a", "b", "c"]);
+    expect(slow).toBe(1);
+    await manager.send("slow", "second");
+    await flush();
+    expect(slow).toBe(2);
+    manager.dispose();
+  });
+
+  it("forgets that a chat was refused when it opens by itself, is gone or has another ID", async () => {
+    const { manager, client } = await connected();
+    for (const id of ["reopened", "gone", "alias"]) await manager.openSession(id);
+    for (const id of ["reopened", "gone", "alias"]) client.opts.onSessionRefused(id);
+    const marked = () => manager.getState().chatsWithoutUpdates;
+    const snapshot = { session_id: "reopened", messages: [], pending: [], prompts: [] };
+    client.opts.onSnapshot("reopened", snapshot, "rebuild");
+    expect(marked()).toEqual(["gone", "alias"]);
+    client.opts.onSessionUnavailable("gone", { reason: "not_found", code: 4001 });
+    expect(marked()).toEqual(["alias"]);
+    const asked: string[] = [];
+    client.openSession = async (id: string) => {
+      asked.push(id);
+      return { session_id: id === "alias" ? "owner" : id, execution_generation: 1 };
+    };
+    await pass(5);
+    expect(asked).not.toContain("gone");
+    expect(marked()).toEqual([]);
+    await pass(3600);
+    expect(asked.filter((id) => id === "alias")).toHaveLength(1);
+    manager.dispose();
+  });
+
+  it("says why the messages of a refused chat were not sent", async () => {
+    const { manager, client } = await connected();
+    const { JsonRpcGatewayError } = await import("@hermes-mobile/protocol");
+    client.openSession = async () => {
+      throw new JsonRpcGatewayError("denied", { code: 4001 });
+    };
+    await manager.send("s", "waiting");
+    await flush();
+    expect(manager.getState().chatsWithoutUpdates).toEqual(["s"]);
+    for (const seconds of [5, 30, 120, 300]) await pass(seconds);
+    expect(manager.getState().outbox[0].error).toBe("Hermes could not open this chat.");
+    manager.dispose();
+  });
+});
+
 it("offers a retry when the gateway refuses the open chat while connected", async () => {
   mocks.secure.set("hermes.baseUrl", "https://a.test");
   mocks.secure.set("hermes.token", "fixture");

@@ -521,6 +521,14 @@ test("keeps a chat that did not start on Home until it is empty and discarded", 
   await expect(row).toHaveCount(0);
 });
 
+test("Home marks a chat that gets no updates", async ({ page }) => {
+  await page.goto("/?scenario=no-updates");
+  await expect(
+    page.getByRole("button", { name: /^Open Travel planning, no live updates/ }),
+  ).toContainText("No live updates");
+  await expect(page.getByText("No live updates", { exact: true })).toHaveCount(1);
+});
+
 test("a rejected token offers Retry and connection setup on Home and in a chat", async ({
   page,
 }) => {

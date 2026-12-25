@@ -291,6 +291,7 @@ function HomeContent({
     error: s.error,
     historyTruncated: s.historyTruncated,
     sessionCursor: s.sessionCursor,
+    chatsWithoutUpdates: s.chatsWithoutUpdates,
   }));
   const drafts = useHomeDrafts();
   const monitorPulse = useAppStore((s) => formatMonitorPulse(s));
@@ -1303,6 +1304,7 @@ function HomeContent({
           const roster = fleet.roster[item.id];
           const starting = !item.unstarted ? "" : flags?.attention ? "Not started" : "Starting";
           const savedOnPhone = !!(item.session_unavailable || item.local_recovery);
+          const withoutUpdates = state.chatsWithoutUpdates.includes(item.id);
           const place = [workspaceName(item.cwd || item.workspace), item.model]
             .filter(Boolean)
             .join(" · ");
@@ -1322,6 +1324,7 @@ function HomeContent({
                   title: item.title || "Untitled session",
                   starting,
                   savedOnPhone,
+                  withoutUpdates,
                   savingTitle: state.pendingSessionTitles[item.id] !== undefined,
                   flags,
                   pinned: !!item.pinned,
@@ -1456,6 +1459,11 @@ function HomeContent({
                               Draft
                             </Text>
                           </View>
+                        )}
+                        {withoutUpdates && (
+                          <Text style={{ color: colors.warning, fontSize: 12, fontWeight: "700" }}>
+                            No live updates
+                          </Text>
                         )}
                         {savedOnPhone && (
                           <Text style={{ color: colors.warning, fontSize: 12 }}>

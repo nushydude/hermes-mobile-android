@@ -65,6 +65,9 @@ describe("chatRowLabel", () => {
     );
     expect(chatRowLabel(row)).toBe("Open New chat, saved on this phone");
     expect(chatRowLabel({ title: "Trip", savingTitle: true })).toBe("Open Trip, saving title");
+    expect(chatRowLabel({ title: "Trip", withoutUpdates: true })).toBe(
+      "Open Trip, no live updates",
+    );
   });
 
   it("reads only the start of a long draft or preview", () => {
