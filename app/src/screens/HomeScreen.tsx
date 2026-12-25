@@ -50,10 +50,7 @@ import {
   type SessionFilter,
 } from "../components/sessionFilters";
 import { useConnectionGrace } from "../components/useConnectionGrace";
-import {
-  missionControlNative,
-  type MissionControlSnapshotPayload,
-} from "../components/missionControlNative";
+import { clearWidget, showInWidget, stopWidgetUpdates } from "../components/widgetSnapshot";
 import { formatMonitorPulse } from "../components/monitorPulse";
 import { buildSinceYouLeft } from "../components/sinceYouLeft";
 import {
@@ -68,12 +65,6 @@ import { age, chatRowLabel, counted } from "../components/chatRow";
 import { connectionMessage, showHomeError } from "../components/status";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { UndoBar, type UndoOffer } from "../components/UndoBar";
-
-let missionSnapshotEpochSeq = 0;
-function nextMissionSnapshotEpoch(): number {
-  missionSnapshotEpochSeq += 1;
-  return missionSnapshotEpochSeq;
-}
 
 function normalizeProjectCwd(value: unknown): string {
   if (typeof value !== "string") return "";
@@ -322,7 +313,6 @@ function HomeContent({
   const widgetShowTitles = useWidgetShowTitles();
   const configuredOrigin = appManager.getConfiguredOrigin();
   const lastReviewedAt = useSinceYouLeftLastReviewedAt(configuredOrigin);
-  const lastMissionSnapshotKey = useRef("");
   const connectionGrace = useConnectionGrace();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<SessionFilter>("all");
@@ -382,12 +372,7 @@ function HomeContent({
     setSelectedProjectId(null);
     setBriefingOpen(false);
     setAttentionOpen(false);
-    lastMissionSnapshotKey.current = "";
-    if (epochChanged && missionControlNative.available) {
-      void missionControlNative
-        .clearSnapshot({ snapshotEpoch: nextMissionSnapshotEpoch() })
-        .catch(() => {});
-    }
+    if (epochChanged) clearWidget();
   }, [endpointEpoch, setAttentionOpen]);
   useEffect(() => {
     if (!visible) {
@@ -523,14 +508,8 @@ function HomeContent({
     ],
   );
   useEffect(() => {
-    if (!missionControlNative.available) return;
     if (!state.credentialsConfigured) {
-      if (lastMissionSnapshotKey.current !== "cleared") {
-        lastMissionSnapshotKey.current = "cleared";
-        void missionControlNative
-          .clearSnapshot({ snapshotEpoch: nextMissionSnapshotEpoch() })
-          .catch(() => {});
-      }
+      clearWidget();
       return;
     }
     const attentionCount = Math.max(monitorPulse.urgentCount, attentionItems.length);
@@ -542,7 +521,7 @@ function HomeContent({
       },
       { showTitles: widgetShowTitles, attentionCount },
     );
-    const snapshotBody = {
+    showInWidget(endpointEpoch, {
       runningCount: widgetPulse.runningCount,
       attentionCount,
       subagentCount: fleet.activeSubagents,
@@ -560,16 +539,7 @@ function HomeContent({
           : ""
         : widgetPulse.body,
       showTitles: widgetShowTitles,
-    };
-    const key = JSON.stringify([endpointEpoch, snapshotBody]);
-    if (key === lastMissionSnapshotKey.current) return;
-    lastMissionSnapshotKey.current = key;
-    const payload: MissionControlSnapshotPayload = {
-      ...snapshotBody,
-      updatedAtMs: Date.now(),
-      snapshotEpoch: nextMissionSnapshotEpoch(),
-    };
-    void missionControlNative.updateSnapshot(payload).catch(() => {});
+    });
   }, [
     endpointEpoch,
     widgetShowTitles,
@@ -584,6 +554,7 @@ function HomeContent({
     fleet.activeProcesses,
     fleet.delegationPaused,
   ]);
+  useEffect(() => stopWidgetUpdates, []);
   const handleTogglePause = useCallback(() => {
     const nextPaused = !fleet.delegationPaused;
     const epoch = endpointEpoch;

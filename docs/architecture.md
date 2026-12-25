@@ -140,6 +140,13 @@ checkpoints the combined draft before discarding the native source. Retry uses t
 to avoid appending twice. No automatic send. A freshly redelivered OS intent can still produce
 another reviewable item; identical intentional shares are not collapsed by content.
 
+## Home screen widget
+
+The app writes a small snapshot of its state, and the [widget](../app/modules/hermes-mission-control/android/src/main/java/net/taild39a23/hermesmobile/missioncontrol/HermesWidgetProvider.kt)
+draws it. While Home knows a status it repeats it every five minutes, so a long quiet task stays
+current. The widget names the time of the status. The app cannot say that it was stopped, so an alarm
+that does not wake the phone draws the widget as **Last known** when the status is 15 minutes old.
+
 ## Private place visits
 
 The Android Expo module owns opt-in geofencing, an app-private store excluded from Android

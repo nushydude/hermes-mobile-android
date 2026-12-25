@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **The widget says how old its status is (BL-052):** The widget kept showing **Online** after Android stopped the app, called a long task old while it still ran, and ignored new statuses after an app restart. It now shows the time of its status, and **Last known** once that is 15 minutes old.
 - **An error in a location event no longer closes the app (BL-061):** An unexpected error while Android delivered a reading, an arrival or a restart ended the whole app. It is now contained, and the other part of the same event still runs.
 - **Fewer permissions (BL-055):** The app no longer declares access to Do Not Disturb, exact alarms, drawing over other apps or reading shared storage, which it never used. It no longer asks for access to your photos before it opens Android's photo picker.
 - **Copies of sent images are deleted (BL-054):** Copies of shared, picked and recorded files stayed in the app's cache after you sent or discarded them. When the app goes to the background, it now deletes those older than an hour that no draft shows.

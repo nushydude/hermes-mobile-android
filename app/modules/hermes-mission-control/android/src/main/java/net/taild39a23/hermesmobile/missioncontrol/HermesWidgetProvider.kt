@@ -1,5 +1,6 @@
 package net.taild39a23.hermesmobile.missioncontrol
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -7,11 +8,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.text.format.DateFormat
 import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Date
 
 class HermesWidgetProvider : AppWidgetProvider() {
   override fun onUpdate(
@@ -19,13 +22,15 @@ class HermesWidgetProvider : AppWidgetProvider() {
     appWidgetManager: AppWidgetManager,
     appWidgetIds: IntArray,
   ) {
-    val snapshot = loadSnapshot(context)
-    for (appWidgetId in appWidgetIds) {
-      appWidgetManager.updateAppWidget(appWidgetId, buildRemoteViews(context, appWidgetId, snapshot))
-    }
+    draw(context, appWidgetManager, appWidgetIds)
+  }
+
+  override fun onReceive(context: Context, intent: Intent) {
+    if (intent.action == ACTION_REDRAW) requestUpdate(context) else super.onReceive(context, intent)
   }
 
   companion object {
+    private const val ACTION_REDRAW = "net.taild39a23.hermesmobile.REDRAW_WIDGET"
     private const val SNAPSHOT_FILE_NAME = "hermes_mission_control_snapshot.json"
     private const val SNAPSHOT_TMP_FILE_NAME = "hermes_mission_control_snapshot.json.tmp"
     private val storageLock = Any()
@@ -144,11 +149,31 @@ class HermesWidgetProvider : AppWidgetProvider() {
       val manager = AppWidgetManager.getInstance(context) ?: return
       val component = ComponentName(context, HermesWidgetProvider::class.java)
       val appWidgetIds = manager.getAppWidgetIds(component)
-      if (appWidgetIds.isEmpty()) return
+      if (appWidgetIds.isNotEmpty()) draw(context, manager, appWidgetIds)
+    }
+
+    private fun draw(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
       val snapshot = loadSnapshot(context)
       for (appWidgetId in appWidgetIds) {
         manager.updateAppWidget(appWidgetId, buildRemoteViews(context, appWidgetId, snapshot))
       }
+      drawAgainWhenStale(context, snapshot)
+    }
+
+    /**
+     * The app can stop without a last word. This alarm needs no permission and does not wake the
+     * phone. It comes when the phone is next in use, and each new status moves it.
+     */
+    private fun drawAgainWhenStale(context: Context, snapshot: MissionControlSnapshot) {
+      val alarms = context.getSystemService(AlarmManager::class.java) ?: return
+      val redraw = PendingIntent.getBroadcast(
+        context,
+        0,
+        Intent(context, HermesWidgetProvider::class.java).setAction(ACTION_REDRAW),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      val staleAt = snapshot.staleAtMs()
+      if (staleAt == null) alarms.cancel(redraw) else alarms.set(AlarmManager.RTC, staleAt, redraw)
     }
 
     internal fun buildLaunchIntent(context: Context, snapshot: MissionControlSnapshot): Intent {
@@ -174,8 +199,9 @@ class HermesWidgetProvider : AppWidgetProvider() {
     ): RemoteViews {
       val nowMs = System.currentTimeMillis()
       val views = RemoteViews(context.packageName, R.layout.hermes_widget)
-      views.setTextViewText(R.id.hermes_widget_headline, snapshot.formatWidgetHeadline(nowMs))
-      views.setTextViewText(R.id.hermes_widget_subtitle, snapshot.formatWidgetSubtitle(nowMs))
+      val clock = { time: Long -> DateFormat.getTimeFormat(context).format(Date(time)) }
+      views.setTextViewText(R.id.hermes_widget_headline, snapshot.formatWidgetHeadline(nowMs, clock))
+      views.setTextViewText(R.id.hermes_widget_subtitle, snapshot.formatWidgetSubtitle(nowMs, clock))
 
       val badge = snapshot.formatAttentionBadge()
       if (badge != null) {

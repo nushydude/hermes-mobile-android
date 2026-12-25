@@ -25,6 +25,10 @@ data class MissionControlSnapshot(
     return ageMs >= STALE_THRESHOLD_MS
   }
 
+  /** When a status that nobody repeats starts to count as old. Null when it already does. */
+  fun staleAtMs(nowMs: Long = System.currentTimeMillis()): Long? =
+    if (updatedAtMs <= 0L || isStale(nowMs)) null else updatedAtMs + STALE_THRESHOLD_MS
+
   fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean =
     !isStale(nowMs) && (runningCount > 0 || attentionCount > 0)
 
@@ -52,9 +56,14 @@ data class MissionControlSnapshot(
     return if (age.isNotEmpty()) "Last known · $age" else "Last known"
   }
 
-  fun formatWidgetHeadline(nowMs: Long = System.currentTimeMillis()): String {
+  /** The widget can stay as it is for half an hour, which would make an age in minutes wrong. */
+  private fun staleWidgetPrefix(nowMs: Long, clock: (Long) -> String): String =
+    if (updatedAtMs > 0L && nowMs - updatedAtMs < DAY_MS) "Last known at ${clock(updatedAtMs)}" else stalePrefix(nowMs)
+
+  /** [clock] writes a time of day. The status names its time, because Android draws a widget rarely. */
+  fun formatWidgetHeadline(nowMs: Long = System.currentTimeMillis(), clock: (Long) -> String): String {
     if (isStale(nowMs)) {
-      val prefix = stalePrefix(nowMs)
+      val prefix = staleWidgetPrefix(nowMs, clock)
       return when {
         showTitles && headline.isNotEmpty() -> "$prefix · $headline"
         attentionCount == 1 -> "$prefix · 1 needed attention"
@@ -78,8 +87,12 @@ data class MissionControlSnapshot(
     }
   }
 
-  fun formatWidgetSubtitle(nowMs: Long = System.currentTimeMillis()): String {
-    val statusLead = if (isStale(nowMs)) stalePrefix(nowMs) else connectionLabel()
+  fun formatWidgetSubtitle(nowMs: Long = System.currentTimeMillis(), clock: (Long) -> String): String {
+    val statusLead = when {
+      isStale(nowMs) -> staleWidgetPrefix(nowMs, clock)
+      updatedAtMs > 0L -> "${connectionLabel()} at ${clock(updatedAtMs)}"
+      else -> connectionLabel()
+    }
     val parts = mutableListOf(statusLead)
     if (runningCount > 0) {
       parts.add("$runningCount running")
@@ -124,6 +137,7 @@ data class MissionControlSnapshot(
     const val PREFS_NAME = "hermes_mission_control"
     const val MAX_HEADLINE_LENGTH = 96
     const val STALE_THRESHOLD_MS = 15L * 60L * 1000L
+    private const val DAY_MS = 24L * 60L * 60L * 1000L
 
     const val CONNECTION_ONLINE = "online"
     const val CONNECTION_RECONNECTING = "reconnecting"
