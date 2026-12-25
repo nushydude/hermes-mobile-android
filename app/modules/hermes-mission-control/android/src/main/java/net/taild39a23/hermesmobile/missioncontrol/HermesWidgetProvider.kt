@@ -45,17 +45,11 @@ class HermesWidgetProvider : AppWidgetProvider() {
         val json = JSONObject(raw)
         val highWaterEpoch = json.optLong(MissionControlSnapshot.KEY_SNAPSHOT_EPOCH, 0L).coerceAtLeast(0L)
         val cleared = json.optBoolean(MissionControlSnapshot.KEY_CLEARED, false)
-        val originHash = if (json.isNull(MissionControlSnapshot.KEY_ORIGIN_HASH)) {
-          ""
-        } else {
-          json.optString(MissionControlSnapshot.KEY_ORIGIN_HASH, "")
-        }
         if (cleared) {
           return SnapshotStoreState(
             snapshot = MissionControlSnapshot.EMPTY,
             highWaterEpoch = highWaterEpoch,
             cleared = true,
-            originHash = originHash,
           )
         }
         val connection = if (json.isNull(MissionControlSnapshot.KEY_CONNECTION)) {
@@ -85,7 +79,6 @@ class HermesWidgetProvider : AppWidgetProvider() {
           snapshot = snapshot,
           highWaterEpoch = highWaterEpoch,
           cleared = false,
-          originHash = originHash,
         )
       } catch (_: Exception) {
         SnapshotStoreState()
@@ -106,7 +99,6 @@ class HermesWidgetProvider : AppWidgetProvider() {
         .put(MissionControlSnapshot.KEY_SHOW_TITLES, clean.showTitles)
         .put(MissionControlSnapshot.KEY_SNAPSHOT_EPOCH, state.highWaterEpoch)
         .put(MissionControlSnapshot.KEY_CLEARED, state.cleared)
-        .put(MissionControlSnapshot.KEY_ORIGIN_HASH, state.originHash)
       val dir = context.noBackupFilesDir
       if (!dir.exists()) dir.mkdirs()
       val temporary = tempSnapshotFile(context)
@@ -131,10 +123,9 @@ class HermesWidgetProvider : AppWidgetProvider() {
     fun saveSnapshot(
       context: Context,
       snapshot: MissionControlSnapshot,
-      origin: String? = null,
     ): Boolean = synchronized(storageLock) {
       val current = loadStoreStateLocked(context)
-      val next = SnapshotStoreFence.applyWrite(current, snapshot, origin) ?: return false
+      val next = SnapshotStoreFence.applyWrite(current, snapshot) ?: return false
       writeStoreStateLocked(context, next)
       true
     }
@@ -142,10 +133,9 @@ class HermesWidgetProvider : AppWidgetProvider() {
     fun clearSnapshot(
       context: Context,
       snapshotEpoch: Long? = null,
-      origin: String? = null,
     ): Boolean = synchronized(storageLock) {
       val current = loadStoreStateLocked(context)
-      val next = SnapshotStoreFence.applyClear(current, snapshotEpoch, origin) ?: return false
+      val next = SnapshotStoreFence.applyClear(current, snapshotEpoch) ?: return false
       writeStoreStateLocked(context, next)
       true
     }

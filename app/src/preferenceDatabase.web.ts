@@ -5,6 +5,7 @@ if (scenario === "broken-chat" || scenario === "long-output") values.set("show_a
 export function readPreference(key: string): string | undefined | null {
   return values.get(key);
 }
+export function vacuumPreferences() {}
 export function writePreference(key: string, value: string) {
   values.set(key, value);
   return true;

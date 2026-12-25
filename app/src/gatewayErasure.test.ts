@@ -125,6 +125,9 @@ const stored = () => {
   return rows;
 };
 const about = (origin: string) => stored().filter((row) => row.includes(origin));
+/** Pages that deleted rows left in the file of each database. */
+const leftovers = () =>
+  [...m.databases].map(([name, db]) => [name, db.prepare("PRAGMA freelist_count").get()]);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 /** Leaves a trace of the gateway in every store. */
@@ -147,6 +150,13 @@ async function use(origin: string, draft: string) {
   app.preferences.markSinceYouLeftReviewed(origin, 1000);
   await settle();
 }
+/** The lists of the connected gateway that exist in memory only. */
+const watchLists = async () =>
+  [
+    (await import("./state/fleetStore")).fleetStore,
+    (await import("./state/opsStore")).opsStore,
+    (await import("./state/projectsStore")).projectsStore,
+  ].map((store) => vi.spyOn(store, "reset"));
 const stores = [
   "hermes-mobile.db app_cache",
   "hermes-tasks.db task_cache",
@@ -196,6 +206,11 @@ describe("erasing a gateway", () => {
     }));
     expect(app.manager.unsentWork()).toMatchObject([{ items: ["Draft: Not sent yet"] }]);
     const client = m.clients.at(-1);
+    expect(m.databases.size).toBe(4);
+    for (const db of m.databases.values())
+      db.exec("CREATE TABLE old (x); INSERT INTO old VALUES (zeroblob(9000)); DROP TABLE old");
+    for (const [, { freelist_count }] of leftovers()) expect(freelist_count).toBeGreaterThan(0);
+    const resets = await watchLists();
 
     await app.eraseGateway(B);
     await settle();
@@ -205,6 +220,10 @@ describe("erasing a gateway", () => {
     const others = (rows: string[]) => rows.filter((row) => !row.includes("since_you_left"));
     expect(others(about(A))).toEqual(others(kept));
     expect(app.preferences.getSinceYouLeftLastReviewedAt(A)).toBe(1000);
+    expect(leftovers()).toEqual([...m.databases.keys()].map((n) => [n, { freelist_count: 0 }]));
+    for (const db of m.databases.values())
+      expect(db.prepare("PRAGMA secure_delete").get()).toEqual({ secure_delete: 1 });
+    for (const reset of resets) expect(reset).toHaveBeenCalledTimes(1);
     expect(m.secure.size).toBe(0);
     expect(removed).toEqual(["hermes-voice-1.mp3", "ImagePicker"]);
     expect(client.close).toHaveBeenCalled();
@@ -292,7 +311,9 @@ describe("erasing a gateway", () => {
     expect(await app.manager.savedGateways()).toMatchObject([
       { origin: A, unsent: [{ items: ["Draft: Left behind"] }] },
     ]);
+    const resets = await watchLists();
     await app.eraseGateway(A);
+    for (const reset of resets) expect(reset).not.toHaveBeenCalled();
     expect(removed).toEqual([
       "file:///cache/ImagePicker/a.jpg",
       "file:///cache/hermes-voice-1.mp3",

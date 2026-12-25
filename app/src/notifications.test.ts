@@ -110,6 +110,7 @@ vi.mock("react-native", () => ({
 vi.mock("expo-sqlite", () => ({
   openDatabaseSync: () => ({
     execSync() {},
+    execAsync: async () => {},
     getFirstSync: (_sql: string, key: string) => (m.seen.has(key) ? { key } : null),
     runSync: (sql: string, key: string) => {
       m.queries.push(sql);
@@ -158,6 +159,7 @@ vi.mock("./ntfyClient", () => ({
 import { AppState } from "react-native";
 // A new start of the app for each test: the channels, the monitor and its listeners belong to one.
 let alertSecureRequest: typeof import("./notifications").alertSecureRequest;
+let eraseGatewayAlerts: typeof import("./notifications").eraseGatewayAlerts;
 let getMonitorStatus: typeof import("./notifications").getMonitorStatus;
 let notifyEvent: typeof import("./notifications").notifyEvent;
 let reconcileSnapshot: typeof import("./notifications").reconcileSnapshot;
@@ -177,6 +179,7 @@ beforeEach(async () => {
   vi.resetModules();
   ({
     alertSecureRequest,
+    eraseGatewayAlerts,
     getMonitorStatus,
     notifyEvent,
     reconcileSnapshot,
@@ -1052,6 +1055,23 @@ describe("native notification adapter", () => {
       payload: { prompt_id: "prompt-a", choices: ["once", "deny"] },
     });
     expect(m.display).toHaveBeenCalledTimes(4);
+
+    // After its gateway was erased, nothing remembers that an event was announced.
+    m.origin = "https://example.test";
+    const again = {
+      event: "message",
+      title: "Hermes",
+      message: "Hermes turn finished",
+      priority: 3,
+      click: "hermesmobile://session/sess-order-b",
+      sequence_id: `turn-${turnHash}`,
+      tags: ["white_check_mark", `hermes-event:turn:${turnHash}`],
+    };
+    await m.ntfyHandlers.onMessage?.({ ...again, id: "before" });
+    expect(m.display).toHaveBeenCalledTimes(4);
+    await eraseGatewayAlerts(m.origin);
+    await m.ntfyHandlers.onMessage?.({ ...again, id: "after" });
+    expect(m.display).toHaveBeenCalledTimes(5);
 
     cleanup();
   });

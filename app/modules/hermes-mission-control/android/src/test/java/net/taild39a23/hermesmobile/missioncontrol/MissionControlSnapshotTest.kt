@@ -195,38 +195,38 @@ class MissionControlSnapshotTest {
       snapshotEpoch = 2L,
     )
 
-    state = SnapshotStoreFence.applyWrite(state, epoch2, "https://one.ts.net")!!
+    state = SnapshotStoreFence.applyWrite(state, epoch2)!!
     assertEquals(2L, state.highWaterEpoch)
     assertFalse(state.cleared)
 
     // Stale write from older epoch is rejected.
-    assertNull(SnapshotStoreFence.applyWrite(state, epoch1, "https://old.ts.net"))
+    assertNull(SnapshotStoreFence.applyWrite(state, epoch1))
 
     // Clear at epoch 2 succeeds and blocks late completion at epoch <= 2.
-    state = SnapshotStoreFence.applyClear(state, snapshotEpoch = 2L, origin = "https://one.ts.net")!!
+    state = SnapshotStoreFence.applyClear(state, snapshotEpoch = 2L)!!
     assertTrue(state.cleared)
     assertEquals(MissionControlSnapshot.EMPTY, state.snapshot)
-    assertNull(SnapshotStoreFence.applyWrite(state, epoch2, "https://one.ts.net"))
-    assertNull(SnapshotStoreFence.applyWrite(state, epoch1, "https://old.ts.net"))
+    assertNull(SnapshotStoreFence.applyWrite(state, epoch2))
+    assertNull(SnapshotStoreFence.applyWrite(state, epoch1))
 
     // Newer epoch 3 restores snapshot; stale clear from epoch 2 cannot wipe epoch 3.
     val epoch3 = epoch2.copy(runningCount = 3, updatedAtMs = 3_000L, snapshotEpoch = 3L)
-    state = SnapshotStoreFence.applyWrite(state, epoch3, "https://two.ts.net")!!
+    state = SnapshotStoreFence.applyWrite(state, epoch3)!!
     assertFalse(state.cleared)
     assertEquals(3, state.snapshot.runningCount)
-    assertNull(SnapshotStoreFence.applyClear(state, snapshotEpoch = 2L, origin = "https://one.ts.net"))
+    assertNull(SnapshotStoreFence.applyClear(state, snapshotEpoch = 2L))
     assertEquals(3, state.snapshot.runningCount)
 
     // Un-epoched clear (e.g. sign-out path) clears snapshot while preserving highWaterEpoch = 3.
-    state = SnapshotStoreFence.applyClear(state, snapshotEpoch = null, origin = null)!!
+    state = SnapshotStoreFence.applyClear(state, snapshotEpoch = null)!!
     assertTrue(state.cleared)
     assertEquals(3L, state.highWaterEpoch)
-    assertNull(SnapshotStoreFence.applyWrite(state, epoch3, "https://two.ts.net"))
+    assertNull(SnapshotStoreFence.applyWrite(state, epoch3))
     assertNull(SnapshotStoreFence.applyWrite(state, MissionControlSnapshot.sanitize(runningCount = 1, connection = "online")))
 
     // Epoch 4 succeeds cleanly after clear.
     val epoch4 = epoch3.copy(runningCount = 1, updatedAtMs = 4_000L, snapshotEpoch = 4L)
-    state = SnapshotStoreFence.applyWrite(state, epoch4, "https://two.ts.net")!!
+    state = SnapshotStoreFence.applyWrite(state, epoch4)!!
     assertFalse(state.cleared)
     assertEquals(1, state.snapshot.runningCount)
 

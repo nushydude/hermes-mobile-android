@@ -1,6 +1,5 @@
 package net.taild39a23.hermesmobile.missioncontrol
 
-import java.security.MessageDigest
 
 /**
  * Privacy-preserving mission-control summary persisted for the home-screen widget
@@ -144,7 +143,6 @@ data class MissionControlSnapshot(
     const val KEY_SHOW_TITLES = "show_titles"
     const val KEY_SNAPSHOT_EPOCH = "snapshot_epoch"
     const val KEY_CLEARED = "cleared"
-    const val KEY_ORIGIN_HASH = "origin_hash"
 
     private val CONTROL_CHARS = Regex("[\\u0000-\\u001F\\u007F-\\u009F]+")
     private val WHITESPACE = Regex("\\s+")
@@ -239,22 +237,12 @@ internal data class SnapshotStoreState(
   val snapshot: MissionControlSnapshot = MissionControlSnapshot.EMPTY,
   val highWaterEpoch: Long = 0L,
   val cleared: Boolean = false,
-  val originHash: String = "",
 )
 
 internal object SnapshotStoreFence {
-  fun hashOrigin(origin: String?): String {
-    val normalized = origin?.trim().orEmpty()
-    if (normalized.isEmpty()) return ""
-    return MessageDigest.getInstance("SHA-256")
-      .digest(normalized.toByteArray(Charsets.UTF_8))
-      .joinToString("") { "%02x".format(it) }
-  }
-
   fun applyWrite(
     current: SnapshotStoreState,
     incoming: MissionControlSnapshot,
-    origin: String? = null,
   ): SnapshotStoreState? {
     val clean = MissionControlSnapshot.sanitize(
       runningCount = incoming.runningCount,
@@ -276,7 +264,6 @@ internal object SnapshotStoreFence {
         snapshot = clean,
         highWaterEpoch = incomingEpoch,
         cleared = false,
-        originHash = hashOrigin(origin),
       )
     }
     if (current.highWaterEpoch > 0L) return null
@@ -284,14 +271,12 @@ internal object SnapshotStoreFence {
       snapshot = clean,
       highWaterEpoch = 0L,
       cleared = false,
-      originHash = hashOrigin(origin),
     )
   }
 
   fun applyClear(
     current: SnapshotStoreState,
     snapshotEpoch: Long? = null,
-    origin: String? = null,
   ): SnapshotStoreState? {
     val incomingEpoch = snapshotEpoch?.takeIf { it > 0L }
     if (incomingEpoch != null) {
@@ -300,14 +285,12 @@ internal object SnapshotStoreFence {
         snapshot = MissionControlSnapshot.EMPTY,
         highWaterEpoch = incomingEpoch,
         cleared = true,
-        originHash = hashOrigin(origin),
       )
     }
     return SnapshotStoreState(
       snapshot = MissionControlSnapshot.EMPTY,
       highWaterEpoch = current.highWaterEpoch,
       cleared = true,
-      originHash = if (origin.isNullOrBlank()) current.originHash else hashOrigin(origin),
     )
   }
 }

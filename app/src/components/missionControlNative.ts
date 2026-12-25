@@ -9,12 +9,10 @@ export type MissionControlSnapshotPayload = {
   updatedAtMs?: number;
   showTitles?: boolean;
   snapshotEpoch?: number;
-  origin?: string;
 };
 
 export type MissionControlClearOptions = {
   snapshotEpoch?: number;
-  origin?: string;
 };
 
 type HermesMissionControlModule = {

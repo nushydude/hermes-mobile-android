@@ -1,7 +1,11 @@
 import { clearGatewayAlerts, eraseGatewayAlerts } from "./notifications";
 import { clearNtfySubscription } from "./ntfyClient";
+import { vacuumPreferences } from "./preferenceDatabase";
 import { clearSinceYouLeftHistory } from "./preferences";
 import { appManager } from "./state";
+import { fleetStore } from "./state/fleetStore";
+import { opsStore } from "./state/opsStore";
+import { projectsStore } from "./state/projectsStore";
 import { taskStore } from "./state/taskStore";
 import { eraseTemporaryFiles } from "./temporaryFiles";
 
@@ -12,7 +16,10 @@ async function eraseSaved(origin: string) {
   const results = await Promise.allSettled([
     taskStore.erase(origin),
     eraseGatewayAlerts(origin),
-    (async () => clearSinceYouLeftHistory(origin))(),
+    (async () => {
+      clearSinceYouLeftHistory(origin);
+      vacuumPreferences();
+    })(),
     // The files do not say whose they are, so only those of the connected gateway's drafts stay.
     (async () =>
       eraseTemporaryFiles(
@@ -26,11 +33,17 @@ async function eraseSaved(origin: string) {
   await appManager.eraseSavedGateway(origin);
 }
 
+/** Home does this when it is shown for another gateway, and setup replaces Home. */
+function forgetLists() {
+  for (const store of [fleetStore, opsStore, projectsStore]) store.reset();
+}
+
 /** Removes a gateway and all that this phone keeps of it. After a failure it can be called again. */
 export async function eraseGateway(origin: string) {
   if (appManager.getConfiguredOrigin() === origin) {
     await clearNtfySubscription();
     await appManager.disconnect();
+    forgetLists();
   }
   await eraseSaved(origin);
 }
@@ -47,6 +60,7 @@ export async function connectGateway(
     await clearGatewayAlerts(previous).catch(() => {});
     return null;
   }
+  forgetLists();
   try {
     await clearNtfySubscription();
     await eraseSaved(previous);

@@ -90,7 +90,8 @@ the app shows the full address first. Links of any other kind can be copied but 
 - Native Place Visits storage: backup-excluded databases and an encrypted Dashboard enrollment protected by Android Keystore.
 - Cache: temporary capture/playback files and image previews; Android may evict these.
 
-Chat and location databases are app-private and unencrypted by application code. Gateway credentials use SecureStore. Origin scoping separates saved work across gateway endpoints. The gateway serves one profile.
+Chat and location databases are app-private and unencrypted by application code. Each one is opened
+with [SECURE_DELETE](../app/src/secureDelete.ts), so SQLite overwrites deleted rows. Gateway credentials use SecureStore. Origin scoping separates saved work across gateway endpoints. The gateway serves one profile.
 
 Connection setup can erase a gateway: [gatewayErasure](../app/src/gatewayErasure.ts) ends the connection and then clears each of these stores for that origin. A new store that keeps data of a gateway belongs there too. The chat rows go last, because setup lists the gateways that still have some, so an interrupted erase can be repeated.
 

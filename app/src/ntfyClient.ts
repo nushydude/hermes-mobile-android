@@ -10,6 +10,7 @@ import {
   type NtfyMessageFrame,
   type ParsedNtfySubscription,
 } from "./ntfyCore";
+import { SECURE_DELETE } from "./secureDelete";
 import { vpnStatus } from "./state/vpnStatus";
 
 export type NtfyStatus = "unconfigured" | "connecting" | "connected" | "reconnecting" | "error";
@@ -65,7 +66,8 @@ function getMetaDb(): SQLite.SQLiteDatabase | null {
   try {
     const opened = SQLite.openDatabaseSync("hermes-notifications.db");
     opened.execSync(
-      "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);" +
+      SECURE_DELETE +
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);" +
         "CREATE TABLE IF NOT EXISTS ntfy_failed_frames (frame_id TEXT PRIMARY KEY NOT NULL, attempts INTEGER NOT NULL, dead_letter INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);",
     );
     db = opened;

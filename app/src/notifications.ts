@@ -25,6 +25,7 @@ import { missionControlNative } from "./components/missionControlNative";
 import { secureRequestChat } from "./components/secureRequest";
 import { APPROVAL_CHECK_MINUTES } from "./components/alertCoverage";
 import { fleetStore } from "./state/fleetStore";
+import { SECURE_DELETE } from "./secureDelete";
 import type { SecureRequest } from "./types";
 import {
   checkNtfyConnection,
@@ -42,7 +43,8 @@ function getDb(): SQLite.SQLiteDatabase | null {
   try {
     const opened = SQLite.openDatabaseSync("hermes-notifications.db");
     opened.execSync(
-      "CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY NOT NULL, created INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS seen_created ON seen(created);",
+      SECURE_DELETE +
+        "CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY NOT NULL, created INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS seen_created ON seen(created);",
     );
     db = opened;
   } catch {
@@ -1044,10 +1046,13 @@ export async function eraseGatewayAlerts(origin: string) {
   await clearGatewayAlerts(origin);
   await enqueue(async () => {
     const quoted = JSON.stringify(origin);
-    for (const key of seenFallback) if (key.includes(quoted)) seenFallback.delete(key);
+    for (const keys of [seenFallback, recentGatewayCrossKeys, recentNtfyCrossKeys])
+      for (const key of keys.keys()) if (key.includes(quoted)) keys.delete(key);
     const database = getDb();
     if (!database) throw new Error("Local storage is unavailable");
     database.runSync("DELETE FROM seen WHERE instr(key, ?) > 0", quoted);
+    // Versions without SECURE_DELETE left deleted rows in the file.
+    await database.execAsync("VACUUM").catch(() => {});
   });
 }
 /**

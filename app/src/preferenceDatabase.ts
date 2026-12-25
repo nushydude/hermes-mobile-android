@@ -1,4 +1,5 @@
 import * as SQLite from "expo-sqlite";
+import { SECURE_DELETE } from "./secureDelete";
 
 const RETRY_MS = 5_000;
 let db: SQLite.SQLiteDatabase | null = null;
@@ -14,7 +15,8 @@ function open(read = false) {
   retryAt = performance.now() + RETRY_MS;
   const opened = SQLite.openDatabaseSync("hermes-preferences.db");
   opened.execSync(
-    "CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
+    SECURE_DELETE +
+      "CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
   );
   db = opened;
   return db;
@@ -29,6 +31,12 @@ export function readPreference(key: string): string | undefined | null {
   } catch {
     return null;
   }
+}
+/** Versions without SECURE_DELETE left replaced values in the file. */
+export function vacuumPreferences() {
+  try {
+    open().execSync("VACUUM");
+  } catch {}
 }
 /** Throws when the value could not be saved. */
 export function writePreference(key: string, value: string) {

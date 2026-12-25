@@ -18,8 +18,7 @@ class HermesMissionControlModule : Module() {
       } else {
         parsed
       }
-      val origin = payload["origin"] as? String
-      if (!HermesWidgetProvider.saveSnapshot(context, snapshot, origin)) {
+      if (!HermesWidgetProvider.saveSnapshot(context, snapshot)) {
         return@AsyncFunction false
       }
       HermesWidgetProvider.requestUpdate(context)
@@ -30,8 +29,7 @@ class HermesMissionControlModule : Module() {
     AsyncFunction("clearSnapshot") { options: Map<String, Any?>? ->
       val context = appContextOrNull() ?: return@AsyncFunction false
       val snapshotEpoch = MissionControlSnapshot.parseLongOrNull(options?.get("snapshotEpoch"))
-      val origin = options?.get("origin") as? String
-      if (!HermesWidgetProvider.clearSnapshot(context, snapshotEpoch, origin)) {
+      if (!HermesWidgetProvider.clearSnapshot(context, snapshotEpoch)) {
         return@AsyncFunction false
       }
       HermesWidgetProvider.requestUpdate(context)

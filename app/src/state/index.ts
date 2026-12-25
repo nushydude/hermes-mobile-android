@@ -43,6 +43,7 @@ import { canDenyFromAlert, isSettled } from "../notificationCore";
 import { isQuestionPrompt } from "../components/agentRequest";
 import { placeVisitsNative } from "../components/placeVisitsNative";
 import { buildVersion } from "../buildVersion";
+import { SECURE_DELETE } from "../secureDelete";
 import { vpnStatus } from "./vpnStatus";
 
 const BASE = "hermes.baseUrl",
@@ -568,7 +569,8 @@ export class AppManager {
   private async init() {
     this.db = await SQLite.openDatabaseAsync("hermes-mobile.db");
     await this.db.execAsync(
-      "CREATE TABLE IF NOT EXISTS app_cache (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
+      SECURE_DELETE +
+        "CREATE TABLE IF NOT EXISTS app_cache (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
     );
     const raw = await SecureStore.getItemAsync(CONFIG);
     let credentials: Credentials | null = null;
@@ -1055,7 +1057,7 @@ export class AppManager {
             `drafts:${origin}`,
             `sessions:${origin}`,
           );
-          // Deleted text stays readable in the file until its pages are used again.
+          // Versions without SECURE_DELETE left deleted text in the file.
           await this.db.execAsync("VACUUM").catch(() => {});
         });
       this.writes = write;

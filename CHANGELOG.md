@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Erased data leaves the phone's files (BL-094):** The app's databases now overwrite what they delete. Erasing a gateway also cleans what older versions left behind, and drops its alerts and lists from memory. The widget no longer keeps a hash of the gateway's address, which nothing used.
 - **PC alerts when a background task fails (BL-098):** The PC hook waited for an event that Hermes never sends. It now uses the one that Hermes does send. A connected phone still shows one alert. Copy the `phone-notify` folder to the PC again to get this.
 - **Deny says when it came too late (BL-097):** If the request was already answered, or its turn had ended, the notice said "Could not respond to approval". It now says that there was nothing to deny, stays until you read it or ten minutes pass, and opens the chat.
 - **Limit for images in a chat (BL-068):** The app read an image of any size into memory. It now stops above 16 MB and shows **Image too large**.

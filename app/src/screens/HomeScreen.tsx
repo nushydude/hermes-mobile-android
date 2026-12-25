@@ -385,10 +385,7 @@ function HomeContent({
     lastMissionSnapshotKey.current = "";
     if (epochChanged && missionControlNative.available) {
       void missionControlNative
-        .clearSnapshot({
-          snapshotEpoch: nextMissionSnapshotEpoch(),
-          origin: appManager.getConfiguredOrigin(),
-        })
+        .clearSnapshot({ snapshotEpoch: nextMissionSnapshotEpoch() })
         .catch(() => {});
     }
   }, [endpointEpoch, setAttentionOpen]);
@@ -531,10 +528,7 @@ function HomeContent({
       if (lastMissionSnapshotKey.current !== "cleared") {
         lastMissionSnapshotKey.current = "cleared";
         void missionControlNative
-          .clearSnapshot({
-            snapshotEpoch: nextMissionSnapshotEpoch(),
-            origin: appManager.getConfiguredOrigin(),
-          })
+          .clearSnapshot({ snapshotEpoch: nextMissionSnapshotEpoch() })
           .catch(() => {});
       }
       return;
@@ -566,7 +560,6 @@ function HomeContent({
           : ""
         : widgetPulse.body,
       showTitles: widgetShowTitles,
-      origin: configuredOrigin,
     };
     const key = JSON.stringify([endpointEpoch, snapshotBody]);
     if (key === lastMissionSnapshotKey.current) return;
@@ -579,7 +572,6 @@ function HomeContent({
     void missionControlNative.updateSnapshot(payload).catch(() => {});
   }, [
     endpointEpoch,
-    configuredOrigin,
     widgetShowTitles,
     state.credentialsConfigured,
     state.connection,
