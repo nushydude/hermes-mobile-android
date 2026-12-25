@@ -584,13 +584,15 @@ export function runCli(argv = process.argv.slice(2)) {
   throw new Error(`Unknown subcommand "${cmd}".`);
 }
 
+// Node resolves links in import.meta.url but not in argv, so a checkout reached through a junction
+// or symbolic link would look like an import and the command would do nothing, with exit code 0.
 function isMainModule() {
   if (!process.argv[1]) return false;
-  const entry = path.resolve(process.argv[1]);
-  const self = path.resolve(__filename);
-  return process.platform === "win32"
-    ? entry.toLowerCase() === self.toLowerCase()
-    : entry === self;
+  try {
+    return fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(__filename);
+  } catch {
+    return false;
+  }
 }
 
 if (isMainModule()) {

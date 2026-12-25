@@ -349,3 +349,18 @@ test("CLI --help and -h exit 0 and print usage", () => {
     assert.match(cli.stdout, /tools\/backlog\.mjs/);
   }
 });
+
+test("CLI runs when the checkout is reached through a link", () => {
+  const link = path.join(tempRoot, "linked-checkout");
+  fs.symlinkSync(REPO, link, process.platform === "win32" ? "junction" : "dir");
+  try {
+    const cli = spawnSync(process.execPath, [path.join(link, "tools", "backlog.mjs"), "--help"], {
+      encoding: "utf8",
+    });
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.match(cli.stdout, /Usage:/);
+  } finally {
+    // The link itself, never what it points to.
+    fs.unlinkSync(link);
+  }
+});
