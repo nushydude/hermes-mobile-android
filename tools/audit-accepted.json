@@ -1,0 +1,18 @@
+[
+  {
+    "advisory": "GHSA-g3hv-75wg-m249",
+    "package": "minimatch",
+    "nodes": [
+      "node_modules/minimatch"
+    ],
+    "reason": "Only in @expo/fingerprint, a build tool that reads the patterns of this repository. No fixed version satisfies Expo 58."
+  },
+  {
+    "advisory": "GHSA-c859-jr93-m5j4",
+    "package": "minimatch",
+    "nodes": [
+      "node_modules/minimatch"
+    ],
+    "reason": "Only in @expo/fingerprint, a build tool that reads the patterns of this repository. No fixed version satisfies Expo 58."
+  }
+]

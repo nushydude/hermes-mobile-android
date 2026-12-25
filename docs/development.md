@@ -109,6 +109,17 @@ owner-side Play Protect step. [APK verification](verification.md#apk-checks) · 
 - Review dependency advisories against the lockfile and the affected runtime or build path before
   changing dependency versions.
 
+## Dependency updates
+
+Dependabot proposes grouped updates each week. It leaves the versions of Expo, React and React Native
+packages alone, because an Expo SDK decides them: update those with `npx expo install --fix` in `app/`.
+Security fixes are proposed for all packages if the repository has Dependabot security updates on.
+
+`npm run audit:packages` lists known advisories in the lockfile and runs on GitHub every week. Fix one
+with `npm update <package>`. If no fixed version fits, add the advisory with the reason to
+[audit-accepted.json](../tools/audit-accepted.json). Do not run `npm audit fix --force`: it can downgrade
+Expo by several SDKs.
+
 ## Change workflow
 
 1. Read the applicable ADR, design or protocol observations. Consult the relevant section of
