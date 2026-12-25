@@ -20,8 +20,9 @@ npm ci
 & tools/android/install-sdk.ps1
 ```
 
-Bootstrap checksum-verifies downloads, installs command-line tools under ignored `.toolchain/`
-and accepts SDK licences. `install-sdk.ps1` requires exactly one authorized device and installs
+Bootstrap downloads a pinned JDK 17 and the Android command-line tools, checks their checksums,
+installs them under ignored `.toolchain/` and accepts SDK licences. If it is interrupted, run it
+again. `install-sdk.ps1` requires exactly one authorized device and installs
 both its platform and the React Native requirements. With an existing local toolchain, load the
 environment in the current PowerShell session:
 

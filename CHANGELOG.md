@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Android toolchain setup can be repeated (BL-057):** An interrupted or damaged download no longer has to be deleted by hand, and the JDK version is pinned.
 - **Contract sync copies all files or none (BL-058):** `npm run sync:contract` reads everything first, puts the old files back when a step fails, and records the upstream commit.
 - **Cleanup finds all native build output (BL-067):** `tools/cleanup-generated.ps1` now lists the output of all app modules and of installed packages.
 - **The backlog command works through a linked folder (BL-091):** It did nothing, without an error, when the checkout was reached through a junction or symbolic link.

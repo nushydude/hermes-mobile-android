@@ -16,7 +16,7 @@
     "build:android:bundle": "node tools/web/expo.mjs android",
     "test:android": "pwsh -NoProfile -File tools/android/check.ps1",
     "test:android:release": "pwsh -NoProfile -File tools/android/check.ps1 -Release",
-    "test:android:cleanup": "node --test tools/android/cleanup.test.mjs tools/android/prebuild.test.mjs tools/android/release-check.test.mjs",
+    "test:android:cleanup": "node --test tools/android/archive.test.mjs tools/android/cleanup.test.mjs tools/android/prebuild.test.mjs tools/android/release-check.test.mjs",
     "test:offline": "npm run test:android:cleanup && npm run verify:provenance && npm run typecheck && npm run format:check && npm run test:host && npm run bench && npm run test:web && npm run build:android:bundle && npm run test:android",
     "typecheck": "npm run typecheck --workspaces --if-present && tsc -p tsconfig.tools.json",
     "test": "npm run test --workspace @hermes-mobile/protocol",

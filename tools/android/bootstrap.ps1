@@ -4,33 +4,33 @@ $toolchainRoot = Join-Path $workspaceRoot '.toolchain'
 $downloadsRoot = Join-Path $toolchainRoot 'downloads'
 New-Item -ItemType Directory -Path $downloadsRoot -Force | Out-Null
 
-function Get-VerifiedArchive([string]$Uri, [string]$Target, [string]$Sha256) {
-    if (-not (Test-Path -LiteralPath $Target)) {
-        Invoke-WebRequest -Uri $Uri -OutFile $Target
-    }
-    $actualHash = (Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash
-    if ($actualHash -ne $Sha256) { throw "Download checksum mismatch: $Target" }
-    Write-Output "Verified archive: $(Split-Path $Target -Leaf)"
-}
+. (Join-Path $PSScriptRoot 'archive.ps1')
 
+# Pinned, so that every new toolchain gets the same compiler. To update it, take the archive name and
+# checksum from the release page of the same address: the checksum is in <archive>.sha256.txt.
+$jdkName = 'jdk-17.0.21+9'
+$jdkFile = 'OpenJDK17U-jdk_x64_windows_hotspot_17.0.21_9.zip'
+$jdkSha256 = '98518ecf554465057ee5509462631deeee374bc368c12a411d225cd29381f84b'
+
+# A complete JDK that is already there stays, whatever its version.
 $jdkRoot = Join-Path $toolchainRoot 'java'
-if (-not (Get-ChildItem -LiteralPath $jdkRoot -Directory -ErrorAction SilentlyContinue)) {
-    $jdkMetadata = Invoke-RestMethod 'https://api.adoptium.net/v3/assets/latest/17/hotspot?architecture=x64&image_type=jdk&os=windows&vendor=eclipse'
-    $jdkRelease = $jdkMetadata | Select-Object -First 1
-    $jdkArchive = Join-Path $downloadsRoot $jdkRelease.binary.package.name
-    Get-VerifiedArchive $jdkRelease.binary.package.link $jdkArchive $jdkRelease.binary.package.checksum
-    Expand-Archive -LiteralPath $jdkArchive -DestinationPath $jdkRoot -Force
-    $jdkRelease | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $toolchainRoot 'jdk-provenance.json')
+$jdks = @(Get-ChildItem -LiteralPath $jdkRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin\javac.exe') })
+if ($jdks.Count -eq 0) {
+    $jdkArchive = Join-Path $downloadsRoot $jdkFile
+    $jdkUri = "https://github.com/adoptium/temurin17-binaries/releases/download/$([uri]::EscapeDataString($jdkName))/$jdkFile"
+    Get-VerifiedArchive $jdkUri $jdkArchive $jdkSha256
+    New-Item -ItemType Directory -Path $jdkRoot -Force | Out-Null
+    Expand-VerifiedArchive $jdkArchive $jdkName (Join-Path $jdkRoot $jdkName)
 }
 
-$commandToolsRoot = Join-Path $toolchainRoot 'android-sdk\cmdline-tools\latest'
+$commandToolsParent = Join-Path $toolchainRoot 'android-sdk\cmdline-tools'
+$commandToolsRoot = Join-Path $commandToolsParent 'latest'
 if (-not (Test-Path -LiteralPath (Join-Path $commandToolsRoot 'bin\sdkmanager.bat'))) {
     $androidArchive = Join-Path $downloadsRoot 'commandlinetools-win-15859902_latest.zip'
     Get-VerifiedArchive 'https://dl.google.com/android/repository/commandlinetools-win-15859902_latest.zip' $androidArchive '90ae805d20434428bffcb699c290860f19bb5f66a67e6b330067e3de801fb04a'
-    $stagingRoot = Join-Path $downloadsRoot 'android-command-tools'
-    Expand-Archive -LiteralPath $androidArchive -DestinationPath $stagingRoot -Force
-    New-Item -ItemType Directory -Path $commandToolsRoot -Force | Out-Null
-    Get-ChildItem -LiteralPath (Join-Path $stagingRoot 'cmdline-tools') | Copy-Item -Destination $commandToolsRoot -Recurse -Force
+    New-Item -ItemType Directory -Path $commandToolsParent -Force | Out-Null
+    Expand-VerifiedArchive $androidArchive 'cmdline-tools' $commandToolsRoot
 }
 
 . (Join-Path $PSScriptRoot 'env.ps1')
