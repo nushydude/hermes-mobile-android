@@ -26,6 +26,9 @@ Use one recorder metering stream for feedback and detection. Preserve the typed 
 model/reasoning; do not use `voice_turn` or `voice_context` to silently select auxiliary settings.
 Never infer an approval from voice. Ending voice stops local audio, not already accepted Hermes work.
 
+The first sheet and its **Review first** step were later removed (noted 26 December 2026). Voice now
+always starts hands-free and sends without a review of the transcript. The other limits above hold.
+
 ## Alternatives
 
 Speaking provisional deltas was rejected: they can be interim commentary before further tool work,

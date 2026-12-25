@@ -234,7 +234,7 @@ an update failure. The owner requested to perform device behaviour testing perso
 - Camera/gallery and cold/warm Android shares, multiple images, HEIC, offline/cancel recovery and correct recipient.
 - Explicit model/provider/reasoning choices, effective effort, deferred change and favourites after restart.
 - Hands-free calibration, speech/pause feedback, automatic exactly-once send, quiet/noisy rooms and fallback.
-- Review-first long wait, matching reply playback, controls, headset routing and background/navigation cleanup.
+- Long wait for a voice reply, matching reply playback, controls, headset routing and background/navigation cleanup.
 - With **Read typed replies aloud** enabled, check the compact controls, composer focus and TalkBack
   focus after stopping reply audio. Check that a stopped turn produces no auto-play.
 - Local notifications while backgrounded/locked, deep links and channel/watch settings. On an approval alert,

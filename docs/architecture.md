@@ -103,8 +103,8 @@ replaces only that part with a notice.
 ## Voice
 
 Voice is foreground, half-duplex and continuity-first: capture -> gateway complete-file STT ->
-review or hands-free endpoint -> ordinary durable text submission -> exactly matched final reply ->
-gateway TTS -> playback -> optional next capture. It does not use auxiliary `voice_turn` routing,
+ordinary durable text submission -> exactly matched final reply -> gateway TTS -> playback ->
+optional next capture. It does not use auxiliary `voice_turn` routing,
 change selected settings, create a replacement session, or treat spoken assent as approval.
 
 One native meter stream drives the timer and detector. Initial room calibration, sustained speech

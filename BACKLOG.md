@@ -76,7 +76,6 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-048 | P2 | feature | release | S | open | Script the APK checks for permissions, signer, version and exports | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-15). `docs/verification.md` |
 | BL-005 | P3 | feature | place-visits | M | open | Wire opt-in **Commute brief** arrival/departure briefing triggers (`placeTriggers.ts`, currently `Helper-only`, switch hidden under AUD-624) with local counts and renewed opt-in | `docs/audits/2026-12-14-hermes-mobile-audit.md` (Roadmap #5, AUD-624), `docs/STATUS.md`, `app/src/components/placeTriggers.ts` |
 | BL-006 | P3 | feature | voice | M | open | Evaluate or pilot streaming sentence-boundary TTS chunking (`streamingTts.ts`, currently `Helper-only`) with cancellation, edit, code-block, and final-reply reconciliation guards | `docs/audits/2026-12-14-hermes-mobile-audit.md` (AUD-625), `docs/STATUS.md`, `app/src/components/streamingTts.ts` |
-| BL-049 | P3 | cleanup | docs | S | open | Correct README and STATUS, which describe voice as review-first | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-719). Matches ADR 0006. `README.md`, `docs/STATUS.md` |
 | BL-064 | P3 | ux | app-ui | S | open | Separate Stop from Tasks in the chat header and give it a distinct style | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-752). `app/src/screens/ChatScreen.tsx` |
 | BL-065 | P3 | ux | app-ui | M | open | Show slash command results in the chat and use one readable error format | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-753). `app/src/screens/ChatScreen.tsx` |
 | BL-066 | P3 | security | app-ui | S | open | Show the host and ask before connecting from a setup QR | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-754). `app/src/screens/SetupScreen.tsx` |
@@ -100,11 +99,13 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-092 | P3 | perf | app-ui | M | open | Keep chat rows still when reasoning or tool text arrives | app/src/screens/ChatScreen.tsx; found in the BL-028 review: reasoning and tool deltas still draw the whole chat screen, and each draw calls the row renderer for every mounted row |
 | BL-093 | P3 | feature | app-ui | M | open | Find archived chats on the phone | Found in the BL-035 review. `session.list` has no archived rows, but `ProjectTreeSession` has an `archived` field, so `projects.tree` may list them. Needs a check with a live gateway first. |
 | BL-095 | P3 | arch | protocol | M | open | Sync the vendored protocol files with the current Hermes version | packages/hermes-protocol/src/vendor/provenance.json |
+| BL-099 | P3 | cleanup | voice | S | open | Remove the transcript review from the voice code | Found in BL-049: no control leads to it any more. Voice always starts with startConversation, so the review phase, Record again and the start and send without automatic mode only run in tests. app/src/components/voiceController.ts, app/src/components/VoiceSheet.tsx |
 
 ## Completed
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-049 | P3 | cleanup | docs | S | done | Correct README and STATUS, which describe voice as review-first | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-719). Matches ADR 0006. `README.md`, `docs/STATUS.md`; 2026-12-25: Guides describe hands-free voice; removing the unused review is BL-099 |
 | BL-052 | P3 | bug | android-native | M | done | Make widget freshness accurate after the app stops and during long tasks | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-733). Finishes AUD-605. `MissionControlSnapshot.kt`, `HomeScreen.tsx`; 2026-12-25: Clock time on the widget, Last known after 15 minutes by an inexact alarm |
 | BL-061 | P3 | bug | place-visits | S | done | Contain unexpected errors in the location receivers | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-747). `AutomaticReadingCapture.kt`, `PlaceVisitCapture.kt`; 2026-12-25: Receivers contain and log errors; each tested with a forced error |
 | BL-059 | P3 | bug | place-visits | S | done | Prune expired location readings while the phone is offline | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-744). `AutomaticReadingSync.kt`; 2026-12-25: Six-hourly job without a network condition |
