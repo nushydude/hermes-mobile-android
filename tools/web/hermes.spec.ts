@@ -1681,6 +1681,43 @@ test("renders only the composer while typing, and only the live text while it st
     message_input: expect.any(Number),
   });
 
+  // A reasoning or tool card is a row, and what then arrives for it draws that card only.
+  const activity = (type: string, payload: object) =>
+    page.evaluate(
+      (detail) => globalThis.dispatchEvent(new CustomEvent("hermes-fixture-activity", { detail })),
+      { type, session_id: "design", payload: { turn_id: "t1", ...payload } },
+    );
+  await activity("reasoning.delta", { text: "First the colours" });
+  await activity("tool.start", { tool_call_id: "c1", name: "read_file" });
+  expect((await renders()).timeline_item).toBe(typed.timeline_item); // hidden unless switched on
+  await page.getByRole("button", { name: /^Chat settings for/ }).click();
+  await page.getByRole("switch", { name: "Show reasoning and tool activity" }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /reasoning/ }).click();
+  await expect(page.getByText("First the colours", { exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  // The list scrolls to its new end after it has grown, which draws the screen once more.
+  let cards = await renders();
+  await expect(async () => {
+    const before = cards;
+    await page.waitForTimeout(250);
+    cards = await renders();
+    expect(cards).toEqual(before);
+  }).toPass();
+  expect(cards.timeline_item).toBeGreaterThan(typed.timeline_item);
+  await activity("reasoning.delta", { text: ", then the text." });
+  await activity("tool.progress", { tool_call_id: "c1", message: "Reading", percent: 40 });
+  await expect(page.getByText("First the colours, then the text.", { exact: true })).toBeVisible();
+  await expect(page.getByText("40%")).toBeVisible();
+  expect(await renders()).toEqual({ ...cards, message_input: expect.any(Number) });
+  // What else changes on the screen leaves the messages as they are.
+  await page.getByRole("button", { name: /^Background tasks/ }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  const opened = await renders();
+  expect(opened.chat_screen).toBeGreaterThan(cards.chat_screen);
+  expect(opened.timeline_item).toBe(cards.timeline_item);
+  await page.keyboard.press("Escape");
+
   // Home was mounted all along. It shows what was typed when it is back.
   await page.getByRole("button", { name: "Back to sessions" }).click();
   await expect(page.getByRole("button", { name: /Open Design review/ })).toContainText("hello");

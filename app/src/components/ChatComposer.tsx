@@ -36,8 +36,8 @@ import { useChatReset } from "./useChatReset";
 import { showError } from "./showError";
 
 export type Attachment = { uri: string; path: string; mime: string };
-/** A chat without its streaming text, which changes many times a second and has its own row. */
-export type ShownChat = Omit<ChatState, "liveText"> & { streaming: boolean };
+/** A chat without what changes many times a second in a turn. The rows that show it read it. */
+export type ShownChat = Omit<ChatState, "liveText" | "blocks"> & { streaming: boolean };
 
 /**
  * Everything below the messages: status, failed and queued messages, attachments and the text field.

@@ -2,7 +2,8 @@ import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { AppState, ChatState, SecureRequest } from "../types";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { withCommandResult } from "../components/commandResult";
-import { emptyChat } from "./reducer";
+import type { GatewayEvent } from "@hermes-mobile/protocol";
+import { appendActivity, emptyChat } from "./reducer";
 import { savedChats } from "./savedChats";
 import { conversationDiagnostics } from "./conversationDiagnostics";
 import { unsentWork } from "./unsentWork";
@@ -596,6 +597,11 @@ if (scenario === "streaming" && typeof globalThis.addEventListener === "function
     const chat = state.chats.design;
     const liveText = chat.liveText + (event as CustomEvent<string>).detail;
     update({ chats: { ...state.chats, design: { ...chat, liveText } } });
+  });
+  globalThis.addEventListener("hermes-fixture-activity", (event) => {
+    const chat = state.chats.design;
+    const blocks = appendActivity(chat.blocks, (event as CustomEvent<GatewayEvent>).detail);
+    update({ chats: { ...state.chats, design: { ...chat, blocks } } });
   });
 }
 const setQueue = (change: (pending: any[]) => any[]) => {

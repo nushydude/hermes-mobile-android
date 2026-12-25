@@ -65,11 +65,7 @@ import {
   getBackgroundAudio,
   subscribeBackgroundAudio,
 } from "../preferences";
-import {
-  showActivityEvent,
-  showHistoryMessage,
-  historyMessageContent,
-} from "../components/activityVisibility";
+import { showHistoryMessage, historyMessageContent } from "../components/activityVisibility";
 import { ModelPicker, type LoadState } from "../components/ModelPicker";
 import { mobileModelChoices, type ModelChoice } from "../components/selections";
 import { SpeechOwner, type SpeechLease } from "../components/speechOwner";
@@ -109,9 +105,10 @@ import {
   TodoProgressPill,
 } from "../components/ChatSupervisionBanners";
 import { showError } from "../components/showError";
+import { activityRows, objectKey, type ActivityRow } from "../components/activityRows";
 const EMPTY_ALIAS_DRAFTS: Record<string, string> = {};
 type Obj = Record<string, any>;
-type TimelineItem = { key: string; kind: string; value: unknown };
+type TimelineItem = { key: string; kind: string; value?: unknown };
 /** The place of the text that streams in. Its row reads the text itself. */
 const STREAMING_ITEM: TimelineItem = { key: "live", kind: "message", value: null };
 const timelineKey = (item: TimelineItem) => item.key;
@@ -451,6 +448,20 @@ const ToolImage = memo(function ToolImage({
     </Text>
   );
 });
+const ActivityItem = memo(function ActivityItem({
+  index,
+  sessionId,
+}: {
+  index: number;
+  sessionId: string;
+}) {
+  const value = useAppStore((s) => s.chats[sessionId]?.blocks[index]);
+  return (
+    <ErrorBoundary name="Message" fallback={unreadableRow("activity")} resetKey={value}>
+      <Activity value={value} sessionId={sessionId} />
+    </ErrorBoundary>
+  );
+});
 function Activity({ value, sessionId }: { value: unknown; sessionId: string }) {
   const event = obj(value),
     payload = obj(event.payload),
@@ -628,7 +639,7 @@ function Prompt({
 function shownChat(state: StoreState): ShownChat | undefined {
   const chat = state.chats[state.activeSessionId ?? ""];
   if (!chat) return undefined;
-  const { liveText, ...shown } = chat;
+  const { liveText, blocks: _blocks, ...shown } = chat;
   return { ...shown, streaming: !!liveText };
 }
 export function ChatScreen({ onSetup }: { onSetup: () => void }) {
@@ -1141,18 +1152,6 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       if (appManager.getEndpointEpoch() === endpointEpoch && isShown()) setUploading(false);
     }
   }
-  const objectIds = useRef(new WeakMap<object, number>());
-  const nextObjectId = useRef(0);
-  const stableObjectId = (value: unknown) => {
-    if (!value || typeof value !== "object") return String(value);
-    const object = value as object;
-    let key = objectIds.current.get(object);
-    if (key === undefined) {
-      key = ++nextObjectId.current;
-      objectIds.current.set(object, key);
-    }
-    return String(key);
-  };
   const historyItems = useMemo(
     () =>
       (chat?.messages ?? [])
@@ -1160,7 +1159,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         .map((value) => ({
           key:
             historyRowKey(value) ??
-            `m:${obj(value).turn_id ?? obj(value).message_id ?? stableObjectId(value)}`,
+            `m:${obj(value).turn_id ?? obj(value).message_id ?? objectKey(value)}`,
           kind: "message",
           value,
         })),
@@ -1183,22 +1182,12 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         })),
     [chat?.localMessages, sessionOutbox],
   );
-  const activityItems = useMemo(
-    () =>
-      (chat?.blocks ?? [])
-        .filter((value) => showActivityEvent(value, showActivity))
-        .map((value) => {
-          const event = obj(value),
-            payload = obj(event.payload);
-          return {
-            key: `b:${payload.turn_id ?? event.admission_id ?? event.execution_generation ?? ""}:${payload.tool_call_id ?? payload.tool_id ?? payload.id ?? (/^(reasoning|thinking)\./.test(String(event.type)) ? "reasoning" : (event.seq ?? stableObjectId(value)))}`,
-            kind: "activity",
-            value,
-          };
-        }),
-    [chat?.blocks, showActivity],
-  );
-  const items = useMemo(
+  const shownActivity = useMemo(() => {
+    const rows = activityRows(showActivity);
+    return (s: StoreState) => rows(s.chats[id]?.blocks);
+  }, [id, showActivity]);
+  const activityItems = useAppStore(shownActivity);
+  const items = useMemo<(TimelineItem | ActivityRow)[]>(
     () => [
       ...historyItems,
       ...localItems,
@@ -1377,8 +1366,9 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   );
   const onReadReply = useCallback((reply: string) => openVoice(reply), [speechOwner]);
   const renderTimelineItem = useCallback(
-    ({ item }: { item: TimelineItem }) => {
+    ({ item }: { item: TimelineItem | ActivityRow }) => {
       conversationDiagnostics.countRender("timeline_item");
+      if ("index" in item) return <ActivityItem index={item.index} sessionId={id} />;
       const row =
         item === STREAMING_ITEM ? (
           <StreamingMessage
@@ -1405,10 +1395,8 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             searchQuery={findOpen ? findQuery : ""}
             focused={findOpen && !!findQuery.trim() && item.key === findKey}
           />
-        ) : item.kind === "prompt" ? (
-          <Prompt value={item.value} id={id} endpointEpoch={endpointEpoch} />
         ) : (
-          <Activity value={item.value} sessionId={id} />
+          <Prompt value={item.value} id={id} endpointEpoch={endpointEpoch} />
         );
       // One row that cannot be drawn must not take the whole chat with it.
       return (
@@ -1495,6 +1483,60 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       />
     );
   }, [id, chat?.reviewSummaries]);
+  // The screen draws again for much that does not concern the messages, such as progress and tasks.
+  const timeline = useMemo(
+    () => (
+      <FlatList
+        key={`${endpointEpoch}:${id}`}
+        ref={list}
+        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+        onScrollBeginDrag={() => {
+          cancelFindJump();
+          follow.dragStart();
+          setBottom(false);
+        }}
+        onScrollEndDrag={(event) => {
+          const near = isNearBottom(event.nativeEvent);
+          setBottom(near);
+          follow.dragEnd(findOpenRef.current ? false : near);
+        }}
+        onMomentumScrollBegin={() => follow.momentumStart()}
+        onMomentumScrollEnd={(event) => {
+          const near = isNearBottom(event.nativeEvent);
+          setBottom(near);
+          follow.momentumEnd(findOpenRef.current ? false : near);
+        }}
+        onScrollToIndexFailed={onSearchJumpFailed}
+        data={items}
+        keyExtractor={timelineKey}
+        contentContainerStyle={timelineStyle}
+        ItemSeparatorComponent={TimelineSeparator}
+        keyboardShouldPersistTaps="handled"
+        onLayout={onListSize}
+        onContentSizeChange={onListSize}
+        onScroll={onListScroll}
+        scrollEventThrottle={100}
+        ListHeaderComponent={historyHeader}
+        ListHeaderComponentStyle={items.length ? timelineHeaderStyle : undefined}
+        ListFooterComponent={timelineFooter}
+        ListFooterComponentStyle={timelineFooter ? timelineFooterStyle : undefined}
+        renderItem={renderTimelineItem}
+      />
+    ),
+    [
+      id,
+      endpointEpoch,
+      items,
+      follow,
+      cancelFindJump,
+      onSearchJumpFailed,
+      onListSize,
+      onListScroll,
+      historyHeader,
+      timelineFooter,
+      renderTimelineItem,
+    ],
+  );
   async function changeModel(
     payload: { model: string; provider?: string },
     confirm?: string,
@@ -1921,44 +1963,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       </View>
       {/* A third of the space at least. The notices above the input shrink, and the input is capped. */}
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: "34%" }} testID="chat-messages">
-        <MessageLinks chatId={id}>
-          <FlatList
-            key={`${endpointEpoch}:${id}`}
-            ref={list}
-            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-            onScrollBeginDrag={() => {
-              cancelFindJump();
-              follow.dragStart();
-              setBottom(false);
-            }}
-            onScrollEndDrag={(event) => {
-              const near = isNearBottom(event.nativeEvent);
-              setBottom(near);
-              follow.dragEnd(findOpenRef.current ? false : near);
-            }}
-            onMomentumScrollBegin={() => follow.momentumStart()}
-            onMomentumScrollEnd={(event) => {
-              const near = isNearBottom(event.nativeEvent);
-              setBottom(near);
-              follow.momentumEnd(findOpenRef.current ? false : near);
-            }}
-            onScrollToIndexFailed={onSearchJumpFailed}
-            data={items}
-            keyExtractor={timelineKey}
-            contentContainerStyle={timelineStyle}
-            ItemSeparatorComponent={TimelineSeparator}
-            keyboardShouldPersistTaps="handled"
-            onLayout={onListSize}
-            onContentSizeChange={onListSize}
-            onScroll={onListScroll}
-            scrollEventThrottle={100}
-            ListHeaderComponent={historyHeader}
-            ListHeaderComponentStyle={items.length ? timelineHeaderStyle : undefined}
-            ListFooterComponent={timelineFooter}
-            ListFooterComponentStyle={timelineFooter ? timelineFooterStyle : undefined}
-            renderItem={renderTimelineItem}
-          />
-        </MessageLinks>
+        <MessageLinks chatId={id}>{timeline}</MessageLinks>
         {!items.length &&
           (!!chat?.snapshot || !!chat?.creating) &&
           !state.historyOpenError &&
