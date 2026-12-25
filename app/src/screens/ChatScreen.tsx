@@ -46,6 +46,7 @@ import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
 import {
   appManager,
+  IMAGE_TOO_LARGE,
   isProvisionalSessionId,
   useAppStore,
   type AppState as StoreState,
@@ -416,19 +417,20 @@ const ToolImage = memo(function ToolImage({
   light?: boolean;
 }) {
   const [uri, setUri] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState("");
   useEffect(() => {
     let live = true;
     const controller = new AbortController();
     setUri(null);
-    setFailed(false);
+    setFailed("");
     void appManager
       .readImage(sessionId, path, controller.signal)
       .then((result: string) => {
         if (live) setUri(result);
       })
-      .catch(() => {
-        if (live) setFailed(true);
+      .catch((error) => {
+        if (live)
+          setFailed(error?.message === IMAGE_TOO_LARGE ? IMAGE_TOO_LARGE : "Image unavailable");
       });
     return () => {
       live = false;
@@ -444,7 +446,7 @@ const ToolImage = memo(function ToolImage({
     />
   ) : (
     <Text style={light ? { color: colors.ink, fontSize: 13 } : ui.muted}>
-      {failed ? "Image unavailable" : "Loading image…"}
+      {failed || "Loading image…"}
     </Text>
   );
 });

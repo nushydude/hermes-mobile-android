@@ -8,6 +8,7 @@ import { unsentWork } from "./unsentWork";
 
 type DraftImages = NonNullable<ChatState["draftAttachments"]>;
 export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
+export const IMAGE_TOO_LARGE = "Image too large";
 export const PROVISIONAL_SESSION_PREFIX = "creating:";
 export function isProvisionalSessionId(id: string | null | undefined): boolean {
   return typeof id === "string" && id.startsWith(PROVISIONAL_SESSION_PREFIX);

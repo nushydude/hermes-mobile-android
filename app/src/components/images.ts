@@ -61,7 +61,9 @@ const nativeInputImage =
   /^(?:[a-z]:\/|\/)(?:[^/\u0000-\u001f]+\/)*cache\/documents\/native-inputs\/[a-f0-9]{64}\/[^/\u0000-\u001f]+\.(?:png|jpe?g|gif|webp)$/i;
 const legacyImageSuffix =
   /(?:^|\n\n)(\[Image attached at: [^\n]+\](?:\n\[Image attached at: [^\n]+\])*)((?:\n\[screenshot\])*)$/;
-const maxImageDataLength = Math.ceil((16 * 1024 * 1024) / 3) * 4 + "data:image/jpeg;base64,".length;
+/** 16 MB of image as a data URL. The gateway has the same limit. */
+export const maxImageDataLength =
+  Math.ceil((16 * 1024 * 1024) / 3) * 4 + "data:image/jpeg;base64,".length;
 
 export function extractUserImages(value: unknown): { text: string; images: (string | null)[] } {
   const extracted = extractImages(value);

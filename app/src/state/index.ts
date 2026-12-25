@@ -36,7 +36,8 @@ import { savedChats } from "./savedChats";
 import { queuedEditRefusal, savedQueuedDrafts, withAcceptedEdit } from "./queuedEdits";
 import { unsentWork, type UnsentWork } from "./unsentWork";
 import { alertSecureRequest, notifyEvent, reconcileSnapshot } from "../notifications";
-import { limitedText } from "./voiceHttp";
+import { limitedText, ResponseTooLargeError } from "./voiceHttp";
+import { maxImageDataLength } from "../components/images";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
 import { canDenyFromAlert } from "../notificationCore";
 import { isQuestionPrompt } from "../components/agentRequest";
@@ -170,6 +171,7 @@ function restorePosition<T extends { submission_id: string; enqueue_order: numbe
 }
 const id = randomUUID;
 
+export const IMAGE_TOO_LARGE = "Image too large";
 /** The waits before another try of a chat that the gateway refused, or did not answer for. */
 const LATER_TRIES_MS = [5_000, 30_000, 120_000, 300_000];
 export class AppManager {
@@ -4322,8 +4324,13 @@ export class AppManager {
           signal: sharedSignal,
         });
         this.assertEndpointEpoch(epoch);
+        if (response.status === 413) throw new Error(IMAGE_TOO_LARGE);
         if (!response.ok) throw new Error("Image could not be loaded");
-        const result = await response.json();
+        const result = JSON.parse(
+          await limitedText(response, maxImageDataLength + 1024).catch((error) => {
+            throw error instanceof ResponseTooLargeError ? new Error(IMAGE_TOO_LARGE) : error;
+          }),
+        );
         this.assertEndpointEpoch(epoch);
         if (typeof result.dataUrl !== "string" || !result.dataUrl.startsWith("data:image/"))
           throw new Error("Invalid image response");

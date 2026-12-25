@@ -3299,13 +3299,36 @@ it("shares image reads and rejects stale in-flight results on a verified endpoin
   await manager.configure({ baseUrl: "https://b.test", token: "fixture-b" });
   await rejected;
   expect(signal.aborted).toBe(true);
-  release({ ok: true, json: async () => ({ dataUrl: "data:image/png;base64,b2xk" }) });
+  release(Response.json({ dataUrl: "data:image/png;base64,b2xk" }));
   await flush();
-  vi.stubGlobal("fetch", async () => ({
-    ok: true,
-    json: async () => ({ dataUrl: "data:image/png;base64,bmV3" }),
-  }));
+  vi.stubGlobal("fetch", async () => Response.json({ dataUrl: "data:image/png;base64,bmV3" }));
   expect(await manager.readImage("s", "C:/image.png")).toBe("data:image/png;base64,bmV3");
+  manager.dispose();
+  vi.unstubAllGlobals();
+});
+
+it("stops reading a chat image that is too large", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  let read = 0;
+  const endless = () =>
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        read++;
+        controller.enqueue(new Uint8Array(1024 * 1024).fill(65));
+      },
+    });
+  const answers = [
+    () => new Response(endless()),
+    () => new Response("{}", { headers: { "content-length": String(64 * 1024 * 1024) } }),
+    () => new Response("", { status: 413 }),
+  ];
+  vi.stubGlobal("fetch", async () => answers.shift()!());
+  for (const name of ["endless", "declared", "refused"])
+    await expect(manager.readImage("s", `C:/${name}.png`)).rejects.toThrow("Image too large");
+  expect(read).toBeLessThan(30);
   manager.dispose();
   vi.unstubAllGlobals();
 });
