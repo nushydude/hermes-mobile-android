@@ -6,12 +6,8 @@ import { appManager, useAppStore } from "../state";
 import { Sheet } from "../components/Sheet";
 import { Button, ui } from "../components/UI";
 import { colors } from "../theme";
-import {
-  discardShare,
-  getPendingShares,
-  subscribeIncomingShares,
-  type IncomingShare,
-} from "./nativeSharing";
+import { discardShare, subscribeIncomingShares, type IncomingShare } from "./nativeSharing";
+import { readPendingShares } from "./pendingShares";
 
 export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
   const state = useAppStore((s) => ({ sessions: s.sessions, connection: s.connection }));
@@ -58,21 +54,11 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
       try {
         do {
           again = false;
-          const pending = await getPendingShares();
-          if (!live || appManager.getEndpointEpoch() !== epoch) return;
-          const remaining: IncomingShare[] = [];
-          for (const share of pending) {
-            const prior = Object.entries(appManager.getState().chats).find(([, chat]) =>
-              chat.importedShareIds?.includes(share.id),
-            );
-            if (prior) {
-              // Re-checkpoint before deleting the inbox source, including after an earlier save failed.
-              await appManager.importSharedDraft(prior[0], share.id, "", []);
-              if (!live || appManager.getEndpointEpoch() !== epoch) return;
-              await discardShare(share.id);
-            } else remaining.push(share);
-          }
-          if (live) setItems(remaining);
+          const shares = await readPendingShares(
+            () => live && appManager.getEndpointEpoch() === epoch,
+          );
+          if (!shares) return;
+          setItems(shares);
         } while (again && live);
       } catch {
         if (live) {

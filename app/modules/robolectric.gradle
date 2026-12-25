@@ -1,0 +1,21 @@
+// Runs a module's tests on the JVM against a real Android runtime.
+// Gradle fetches that runtime, so it is pinned, cached, and available to offline runs.
+// The version must match the SDK in each module's src/test/resources/robolectric.properties.
+configurations { robolectricRuntime { transitive = false } }
+def robolectricRuntimeDir = layout.buildDirectory.dir('robolectric-runtime')
+def copyRobolectricRuntime = tasks.register('copyRobolectricRuntime', Sync) {
+  from configurations.robolectricRuntime
+  into robolectricRuntimeDir
+}
+android {
+  testOptions.unitTests.all {
+    dependsOn copyRobolectricRuntime
+    systemProperty 'robolectric.offline', 'true'
+    systemProperty 'robolectric.dependency.dir', robolectricRuntimeDir.get().asFile.path
+  }
+}
+dependencies {
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.robolectric:robolectric:4.18.1'
+  robolectricRuntime 'org.robolectric:android-all-instrumented:14-robolectric-10818077-i7'
+}

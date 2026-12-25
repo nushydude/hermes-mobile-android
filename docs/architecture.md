@@ -127,6 +127,8 @@ types/signatures and byte limits are checked. Provider work has a 15-second whol
 and two bounded daemon workers. Timed-out workers cannot commit and clean late staging files.
 Two non-returning providers can occupy both workers. Further image shares can report busy until
 a worker returns or the app process restarts. Other inbox and text work can continue.
+Each waiting intent is saved on its own, so one that fails does not hide the others. The owner is told
+about it once.
 The inbox budgets 256 MiB, with image intake accounting for retained and staged files against a
 240 MiB threshold. The remaining 16 MiB covers bounded text manifests and metadata. Image writes
 also leave 64 MiB of device storage free. A limit rejection keeps previously saved items available
