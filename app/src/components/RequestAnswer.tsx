@@ -12,6 +12,7 @@ import { visibleText } from "./agentText";
 import type { CommandRiskNotice } from "./approvalRisk";
 import { CommandRisk } from "./CommandRisk";
 import { isSecondTap } from "./tapGuard";
+import { TimeLeft } from "./TimeLeft";
 import { Button, ui } from "./UI";
 import { useBack } from "./useBack";
 import { describeError } from "./describeError";
@@ -90,6 +91,7 @@ export function RequestAnswer({
 
   return (
     <>
+      <TimeLeft expiresAt={request.expiresAt} />
       {request.kind === "approval" ? (
         <Approval request={request} risk={risk} controls={controls} onApprove={onApprove} />
       ) : (request.questions?.length ?? 0) > 1 ? (

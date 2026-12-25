@@ -24,8 +24,8 @@ import { Button, Card, ui } from "../components/UI";
 import { useBack } from "../components/useBack";
 import { MissionStrip } from "../components/MissionStrip";
 import { PlaceVisitNotices } from "../components/PlaceVisitNotices";
-import { readAgentRequest } from "../components/agentRequest";
-import { AttentionInboxSheet, type AttentionItem } from "../components/AttentionInboxSheet";
+import { AttentionInboxSheet } from "../components/AttentionInboxSheet";
+import { attentionItems as attentionItemsOf } from "../components/attentionItems";
 import { BriefingSheet } from "../components/BriefingSheet";
 import { Sheet } from "../components/Sheet";
 import { VoiceEntryTransaction } from "../components/voiceEntryTransaction";
@@ -299,6 +299,7 @@ function HomeContent({
           chat!.prompts!.map((p: any) => [
             String(p?.prompt_id ?? p?.id ?? ""),
             typeof p?.execution_generation === "number" ? p.execution_generation : null,
+            p?.expiresAt ?? null,
             Array.isArray(p?.questions)
               ? p.questions.map((q: any) => [q?.id ?? "", !!q?.locked])
               : null,
@@ -387,97 +388,24 @@ function HomeContent({
     void fleetStore.refresh(endpointEpoch);
     void projectsStore.refresh(endpointEpoch);
   }, [visible, state.connection, endpointEpoch]);
-  const attentionItems = useMemo<AttentionItem[]>(() => {
-    const titleBySession = new Map<string, string>();
-    for (const s of state.sessions) {
-      if (s.title) titleBySession.set(s.id, s.title);
-    }
-    const titleFor = (sid: string) =>
-      state.pendingSessionTitles[sid] ?? titleBySession.get(sid) ?? "Session";
-    const merged = new Map<string, AttentionItem>();
-    const origin = configuredOrigin || undefined;
-    const chats = appManager.getState().chats;
-    for (const [sid, chat] of Object.entries(chats)) {
-      if (!chat?.prompts?.length) continue;
-      const snapshotGen =
-        typeof chat.snapshot?.execution_generation === "number" &&
-        Number.isSafeInteger(chat.snapshot.execution_generation) &&
-        chat.snapshot.execution_generation >= 0
-          ? chat.snapshot.execution_generation
-          : undefined;
-      for (const raw of chat.prompts) {
-        if (!raw || typeof raw !== "object") continue;
-        const p = raw as Record<string, unknown>;
-        const promptId = String(p.prompt_id ?? p.id ?? "").trim();
-        if (!promptId) continue;
-        const key = `${sid}:${promptId}`;
-        const promptGen =
-          typeof p.execution_generation === "number" &&
-          Number.isSafeInteger(p.execution_generation) &&
-          p.execution_generation >= 0
-            ? p.execution_generation
-            : snapshotGen;
-        const verified = promptGen !== undefined && chat.snapshot !== null;
-        merged.set(key, {
-          sessionId: sid,
-          sessionTitle: titleFor(sid),
-          promptId,
-          ...readAgentRequest(p),
-          ...(promptGen !== undefined ? { executionGeneration: promptGen } : {}),
-          origin,
-          source: "canonical",
-          verified,
-          stale: false,
-        });
-      }
-    }
-    for (const entry of fleet.pendingApprovals) {
-      const key = `${entry.session_id}:${entry.prompt_id}`;
-      const existing = merged.get(key);
-      if (existing) {
-        // Preserve cached local canonical prompt fields & execution_generation; only fill missing metadata
-        merged.set(key, {
-          ...existing,
-          command: existing.command ?? entry.command,
-          description: existing.description ?? entry.description,
-          question: existing.question ?? entry.question,
-          choices: existing.choices ?? entry.choices,
-          multiSelect: existing.multiSelect ?? entry.multi_select,
-          questions: existing.questions ?? entry.questions,
-          executionGeneration: existing.executionGeneration ?? entry.execution_generation,
-          origin: existing.origin ?? entry.origin ?? origin,
-          lastCheckedAt: entry.lastCheckedAt ?? null,
-        });
-      } else {
-        merged.set(key, {
-          sessionId: entry.session_id,
-          sessionTitle: titleFor(entry.session_id),
-          promptId: entry.prompt_id,
-          kind: entry.kind,
-          command: entry.command,
-          description: entry.description,
-          question: entry.question,
-          choices: entry.choices,
-          multiSelect: entry.multi_select,
-          questions: entry.questions,
-          executionGeneration: entry.execution_generation,
-          origin: entry.origin ?? origin,
-          source: entry.source ?? "legacy",
-          verified: entry.verified ?? false,
-          stale: entry.stale ?? false,
-          lastCheckedAt: entry.lastCheckedAt ?? null,
-        });
-      }
-    }
-    return [...merged.values()];
-  }, [
-    fleet.pendingApprovals,
-    attentionKey,
-    promptKey,
-    state.sessions,
-    state.pendingSessionTitles,
-    configuredOrigin,
-  ]);
+  const attentionItems = useMemo(
+    () =>
+      attentionItemsOf({
+        chats: appManager.getState().chats,
+        sessions: state.sessions,
+        pendingTitles: state.pendingSessionTitles,
+        approvals: fleet.pendingApprovals,
+        origin: configuredOrigin || undefined,
+      }),
+    [
+      fleet.pendingApprovals,
+      attentionKey,
+      promptKey,
+      state.sessions,
+      state.pendingSessionTitles,
+      configuredOrigin,
+    ],
+  );
   const sinceYouLeftModel = useMemo(
     () =>
       buildSinceYouLeft({
@@ -1147,6 +1075,7 @@ function HomeContent({
               subagentCount={fleet.activeSubagents}
               processCount={fleet.activeProcesses}
               attentionCount={attentionItems.length}
+              nextExpiresAt={attentionItems[0]?.expiresAt}
               delegationPaused={fleet.delegationPaused}
               refreshing={fleet.refreshing}
               connected={state.connection === "ready"}

@@ -66,7 +66,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | `/?scenario=not-started` | A new chat that failed to start: Home row, Retry and Discard. |
 | `/?scenario=setup` | Connection setup, with another gateway's saved data. The token `good` connects. |
 | `/?scenario=token-rejected` | A rejected token: Retry and connection setup on Home and in a chat. |
-| `/?scenario=approvals` | Approvals with each risk level and a question, answered from Chat or the Inbox. |
+| `/?scenario=approvals` | Approvals with each risk level and a question, answered from Chat or the Inbox. Add `&limits` for requests that run out of time. |
 | `/?scenario=broken-chat` | A chat whose screen fails until `hermesFixtureRepaired` is set, and one message that always fails. |
 | `/?scenario=long-output` | Tool output of 5,000 lines, a wide and a narrow table, and code with long lines. |
 | `/?scenario=many-chats` | 450 stored chats, of which Home loads 200 at a time. |

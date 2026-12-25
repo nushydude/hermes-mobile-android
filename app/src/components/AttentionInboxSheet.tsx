@@ -1,25 +1,22 @@
-import { useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type Ref } from "react";
+import {
+  AccessibilityInfo,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
-import type { AgentRequest } from "./agentRequest";
+import { attentionItemKey, keepOrder, type AttentionItem } from "./attentionItems";
 import { useCommandRisk } from "./CommandRisk";
 import { RequestAnswer, type LockClarifyOutcome } from "./RequestAnswer";
 import { Sheet } from "./Sheet";
+import { holdTaps } from "./tapGuard";
 import { Button, Card, ui } from "./UI";
 import { describeError } from "./describeError";
-
-export interface AttentionItem extends AgentRequest {
-  sessionId: string;
-  sessionTitle: string;
-  promptId: string;
-  executionGeneration?: number;
-  origin?: string;
-  source?: "canonical" | "legacy";
-  verified?: boolean;
-  stale?: boolean;
-  lastCheckedAt?: number | null;
-}
 
 export interface AttentionInboxSheetProps {
   visible: boolean;
@@ -46,7 +43,11 @@ export interface AttentionInboxSheetProps {
   onApprovalViewed?: (sessionId: string, promptId: string) => void;
 }
 
+type ViewRef = ComponentRef<typeof View>;
+
 const DANGER_SURFACE = "#331E21";
+/** The space above a heading that the list moved to: the edge of its card stays in view. */
+const HEADING_GAP = 32;
 
 function hasValidGeneration(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -54,6 +55,7 @@ function hasValidGeneration(value: unknown): value is number {
 
 function AttentionItemCard({
   item,
+  headingRef,
   onJumpToSession,
   onRespondApproval,
   onRespondClarify,
@@ -61,6 +63,7 @@ function AttentionItemCard({
   onRevalidateItem,
 }: {
   item: AttentionItem;
+  headingRef: Ref<ViewRef>;
   onJumpToSession: (sessionId: string) => void;
   onRespondApproval: (item: AttentionItem, choice: string) => Promise<void>;
   onRespondClarify: (item: AttentionItem, answer: string) => Promise<void>;
@@ -105,7 +108,13 @@ function AttentionItemCard({
       }
     >
       <View style={styles.itemHeader}>
-        <View style={styles.itemHeaderLeft}>
+        <View
+          ref={headingRef}
+          accessible
+          accessibilityRole="header"
+          accessibilityLabel={`${isApproval ? "Approval" : "Question"}, ${item.sessionTitle || "Session"}`}
+          style={styles.itemHeaderLeft}
+        >
           <View
             style={[
               styles.kindBadge,
@@ -185,9 +194,72 @@ function AttentionItemCard({
   );
 }
 
+/**
+ * Keeps the list still while it is open, and moves to the next request once an answered one goes
+ * away. That one takes the place of the answered one, so without this the list can show its answers
+ * and not the command that they are for.
+ */
+function useRequestList(visible: boolean, waiting: AttentionItem[]) {
+  const [shown, setShown] = useState<string[]>([]);
+  const items = keepOrder(visible ? shown : [], waiting);
+  const keys = items.map(attentionItemKey);
+  if (keys.join("\n") !== shown.join("\n")) setShown(keys);
+
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const content = useRef<ViewRef>(null);
+  const headings = useRef(new Map<string, ViewRef>());
+  const answered = useRef<string | null>(null);
+  const before = useRef<string[]>([]);
+  useLayoutEffect(() => {
+    const previous = before.current;
+    before.current = keys;
+    if (!visible) {
+      answered.current = null;
+      return;
+    }
+    // Another card can now be under a finger that is on its way.
+    if (previous.some((key) => !keys.includes(key))) holdTaps();
+    const left = answered.current;
+    if (left === null || keys.includes(left)) return;
+    answered.current = null;
+    // After the last one, start again with those that were passed over.
+    const later = previous.slice(previous.indexOf(left) + 1).find((key) => keys.includes(key));
+    const heading = headings.current.get(later ?? keys[0]);
+    if (!heading || !content.current) return;
+    heading.measureLayout(content.current, (_x, y) =>
+      scroll.current?.scrollTo({ y: Math.max(0, y - HEADING_GAP), animated: true }),
+    );
+    if (Platform.OS !== "web")
+      requestAnimationFrame(() => AccessibilityInfo.sendAccessibilityEvent(heading, "focus"));
+  });
+  return {
+    items,
+    scroll,
+    content,
+    heading: (key: string) => (view: ViewRef | null) => {
+      if (view) headings.current.set(key, view);
+      else headings.current.delete(key);
+    },
+    /** Send an answer. The function says whether it settles the whole request. */
+    answer: async <T,>(item: AttentionItem, send: () => Promise<T>, settles = (_: T) => true) => {
+      const key = attentionItemKey(item);
+      // The request can go away before the answer is confirmed.
+      answered.current = key;
+      let settled = false;
+      try {
+        const result = await send();
+        settled = settles(result);
+        return result;
+      } finally {
+        if (!settled && answered.current === key) answered.current = null;
+      }
+    },
+  };
+}
+
 export function AttentionInboxSheet({
   visible,
-  items,
+  items: waiting,
   checkedCount = 0,
   totalEligibleCount = 0,
   failedSessionIds = [],
@@ -206,6 +278,7 @@ export function AttentionInboxSheet({
   onApprovalViewed,
 }: AttentionInboxSheetProps) {
   const viewedKeysRef = useRef<Set<string>>(new Set());
+  const { items, scroll, content, heading, answer } = useRequestList(visible, waiting);
 
   useEffect(() => {
     if (!visible) {
@@ -213,14 +286,14 @@ export function AttentionInboxSheet({
       return;
     }
     if (!onApprovalViewed) return;
-    for (const item of items) {
+    for (const item of waiting) {
       if (item.kind !== "approval") continue;
       const key = `${item.sessionId}:${item.promptId}`;
       if (viewedKeysRef.current.has(key)) continue;
       viewedKeysRef.current.add(key);
       onApprovalViewed(item.sessionId, item.promptId);
     }
-  }, [visible, items, onApprovalViewed]);
+  }, [visible, waiting, onApprovalViewed]);
 
   const title =
     items.length > 0 ? `Needs your attention (${items.length})` : "Needs your attention";
@@ -247,71 +320,89 @@ export function AttentionInboxSheet({
 
   return (
     <Sheet visible={visible} title={title} onClose={onClose}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scrollContent}>
-        {(totalEligibleCount > 0 || hasCoverageIssue) && (
-          <View style={[styles.coverageBar, hasCoverageIssue && styles.coverageBarWarning]}>
-            <View style={styles.coverageTextCol}>
-              <Text style={hasCoverageIssue ? styles.coverageWarningText : ui.muted}>
-                {coverageSummary}
-              </Text>
-              {fleetError && approvalDiscoverySupported !== false ? (
-                <Text style={styles.coverageErrorDetail}>{fleetError}</Text>
-              ) : null}
-            </View>
-            {onRetrySessions &&
-            failedSessionIds.length > 0 &&
-            approvalDiscoverySupported !== false ? (
-              <Button
-                label={refreshing ? "Retrying…" : "Retry"}
-                secondary
-                disabled={refreshing}
-                onPress={() => void onRetrySessions(failedSessionIds)}
-              />
-            ) : null}
-          </View>
-        )}
-
-        {items.length === 0 ? (
-          hasCoverageIssue ? (
-            <View style={styles.emptyState}>
-              <Ionicons name="alert-circle-outline" size={30} color={colors.warning} />
-              <Text style={styles.emptyTitle}>Inbox coverage incomplete</Text>
-              <Text style={[ui.muted, styles.centeredMuted]}>
-                {approvalDiscoverySupported === false
-                  ? "This gateway does not support cross-session prompt discovery. Open a chat to inspect active prompts."
-                  : `${checkedCount} of ${totalEligibleCount} sessions checked · ${missingCount} could not be checked. Some sessions may still need your attention.`}
-              </Text>
+      <ScrollView ref={scroll} keyboardShouldPersistTaps="handled">
+        <View ref={content} style={styles.scrollContent}>
+          {(totalEligibleCount > 0 || hasCoverageIssue) && (
+            <View style={[styles.coverageBar, hasCoverageIssue && styles.coverageBarWarning]}>
+              <View style={styles.coverageTextCol}>
+                <Text style={hasCoverageIssue ? styles.coverageWarningText : ui.muted}>
+                  {coverageSummary}
+                </Text>
+                {fleetError && approvalDiscoverySupported !== false ? (
+                  <Text style={styles.coverageErrorDetail}>{fleetError}</Text>
+                ) : null}
+              </View>
               {onRetrySessions &&
               failedSessionIds.length > 0 &&
               approvalDiscoverySupported !== false ? (
                 <Button
-                  label={refreshing ? "Retrying…" : "Retry failed sessions"}
+                  label={refreshing ? "Retrying…" : "Retry"}
                   secondary
                   disabled={refreshing}
                   onPress={() => void onRetrySessions(failedSessionIds)}
                 />
               ) : null}
             </View>
+          )}
+
+          {items.length === 0 ? (
+            hasCoverageIssue ? (
+              <View style={styles.emptyState}>
+                <Ionicons name="alert-circle-outline" size={30} color={colors.warning} />
+                <Text style={styles.emptyTitle}>Inbox coverage incomplete</Text>
+                <Text style={[ui.muted, styles.centeredMuted]}>
+                  {approvalDiscoverySupported === false
+                    ? "This gateway does not support cross-session prompt discovery. Open a chat to inspect active prompts."
+                    : `${checkedCount} of ${totalEligibleCount} sessions checked · ${missingCount} could not be checked. Some sessions may still need your attention.`}
+                </Text>
+                {onRetrySessions &&
+                failedSessionIds.length > 0 &&
+                approvalDiscoverySupported !== false ? (
+                  <Button
+                    label={refreshing ? "Retrying…" : "Retry failed sessions"}
+                    secondary
+                    disabled={refreshing}
+                    onPress={() => void onRetrySessions(failedSessionIds)}
+                  />
+                ) : null}
+              </View>
+            ) : (
+              <View style={styles.emptyState}>
+                <Ionicons name="checkmark-circle-outline" size={30} color={colors.accent} />
+                <Text style={styles.emptyTitle}>All caught up</Text>
+                <Text style={ui.muted}>No pending approvals or questions right now.</Text>
+              </View>
+            )
           ) : (
-            <View style={styles.emptyState}>
-              <Ionicons name="checkmark-circle-outline" size={30} color={colors.accent} />
-              <Text style={styles.emptyTitle}>All caught up</Text>
-              <Text style={ui.muted}>No pending approvals or questions right now.</Text>
-            </View>
-          )
-        ) : (
-          items.map((item) => (
-            <AttentionItemCard
-              key={`${item.sessionId}:${item.promptId}`}
-              item={item}
-              onJumpToSession={onJumpToSession}
-              onRespondApproval={onRespondApproval}
-              onRespondClarify={onRespondClarify}
-              onLockClarify={onLockClarify}
-              onRevalidateItem={onRevalidateItem}
-            />
-          ))
-        )}
+            items.map((item) => {
+              const key = attentionItemKey(item);
+              return (
+                <AttentionItemCard
+                  key={key}
+                  item={item}
+                  headingRef={heading(key)}
+                  onJumpToSession={onJumpToSession}
+                  onRespondApproval={(item, choice) =>
+                    answer(item, () => onRespondApproval(item, choice))
+                  }
+                  onRespondClarify={(item, text) =>
+                    answer(item, () => onRespondClarify(item, text))
+                  }
+                  onLockClarify={
+                    onLockClarify &&
+                    ((item, questionId, text) =>
+                      answer(
+                        item,
+                        () => onLockClarify(item, questionId, text),
+                        (outcome) => !!outcome && outcome.locked && outcome.remaining === 0,
+                      ))
+                  }
+                  onRevalidateItem={onRevalidateItem}
+                />
+              );
+            })
+          )}
+        </View>
       </ScrollView>
     </Sheet>
   );

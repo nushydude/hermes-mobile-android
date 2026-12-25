@@ -1,5 +1,6 @@
 import type { GatewayEvent, Snapshot } from "@hermes-mobile/protocol";
 import type { ChatState, SessionRow } from "../types";
+import { withDeadlines } from "./promptDeadline";
 
 const obj = (v: unknown): Record<string, any> =>
   v && typeof v === "object" ? (v as Record<string, any>) : {};
@@ -126,7 +127,7 @@ export function snapshotChat(
     snapshot: leanSnapshot as Snapshot,
     messages: rows,
     pending: Array.isArray(s.pending) ? s.pending : [],
-    prompts: Array.isArray(s.prompts) ? s.prompts : [],
+    prompts: Array.isArray(s.prompts) ? withDeadlines(s.prompts, previous.prompts ?? []) : [],
     running: !!s.running,
     usage: obj(s.info).usage ?? previous.usage,
     ...(clearStream
@@ -203,12 +204,12 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
       next.snapshot = { ...next.snapshot, info: { ...obj(next.snapshot.info), ...p } };
     if (typeof p.running === "boolean") next.running = p.running;
     if (Array.isArray(p.pending)) next.pending = p.pending;
-    if (Array.isArray(p.prompts)) next.prompts = p.prompts;
+    if (Array.isArray(p.prompts)) next.prompts = withDeadlines(p.prompts, next.prompts);
   } else if (type === "session.usage") next.usage = p;
   else if (type === "approval.request" || type === "clarify.request")
     next.prompts = [
       ...next.prompts.filter((x) => obj(x).prompt_id !== p.prompt_id),
-      { ...p, kind: type.split(".")[0] },
+      ...withDeadlines([{ ...p, kind: type.split(".")[0] }], next.prompts),
     ];
   else if (["approval.settled", "approval.cancelled", "clarify.settled"].includes(type))
     next.prompts = next.prompts.filter((x) => obj(x).prompt_id !== p.prompt_id);

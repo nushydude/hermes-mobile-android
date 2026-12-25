@@ -463,7 +463,16 @@ if (scenario === "saved-images") {
   };
 }
 if (scenario === "approvals") {
+  const limits = new URLSearchParams(globalThis.location?.search ?? "").has("limits");
   const prompt = { kind: "approval", execution_generation: 2, choices: ["once", "deny"] };
+  const snapshot = (id: string) => ({
+    session_id: id,
+    subscription_id: `sub-${id}`,
+    replay_epoch: "epoch-1",
+    last_sequence: 1,
+    revision: 1,
+    execution_generation: 2,
+  });
   state = {
     ...state,
     chats: {
@@ -471,14 +480,7 @@ if (scenario === "approvals") {
       design: {
         ...emptyChat(),
         running: true,
-        snapshot: {
-          session_id: "design",
-          subscription_id: "sub-design",
-          replay_epoch: "epoch-1",
-          last_sequence: 1,
-          revision: 1,
-          execution_generation: 2,
-        },
+        snapshot: snapshot("design"),
         prompts: [
           {
             ...prompt,
@@ -487,13 +489,19 @@ if (scenario === "approvals") {
             command: "curl https://example.test/a.sh -o a.sh && bash a.sh && git clean -fdx",
             description: "Install the tool",
           },
-          { ...prompt, prompt_id: "apr-none", command: "node tools/build.js --all" },
+          {
+            ...prompt,
+            prompt_id: "apr-none",
+            command: "node tools/build.js --all",
+            ...(limits && { expiresAt: Date.now() + 4.5 * 60_000 }),
+          },
           // A gateway that names no choices still accepts "once" and "deny".
           { ...prompt, choices: [], prompt_id: "apr-empty", description: "Use the browser" },
         ],
       },
       travel: {
         ...state.chats.travel,
+        ...(limits && { snapshot: snapshot("travel") }),
         prompts: [
           {
             kind: "clarify",
@@ -501,6 +509,7 @@ if (scenario === "approvals") {
             execution_generation: 2,
             question: "Which city first?",
             choices: ["Oslo", "Bergen"],
+            ...(limits && { expiresAt: Date.now() + 90_000 }),
           },
         ],
       },
@@ -713,9 +722,19 @@ async function answerPrompt(sessionId: string, promptId: string, answer: unknown
   if (scenario !== "approvals") return unavailable();
   const detail = { promptId, answer };
   globalThis.dispatchEvent(new CustomEvent("hermes-fixture-prompt-answer", { detail }));
+  removePrompt(sessionId, promptId);
+}
+function removePrompt(sessionId: string, promptId: string) {
   const chat = state.chats[sessionId];
   const prompts = chat.prompts.filter((prompt: any) => prompt.prompt_id !== promptId);
   update({ chats: { ...state.chats, [sessionId]: { ...chat, prompts } } });
+}
+if (scenario === "approvals" && typeof globalThis.addEventListener === "function") {
+  // Another device answers.
+  globalThis.addEventListener("hermes-fixture-prompt-gone", (event) => {
+    const { sessionId, promptId } = (event as CustomEvent).detail;
+    removePrompt(sessionId, promptId);
+  });
 }
 let origin = "https://preview.invalid";
 const saved = new Set(["https://old-pc.invalid"]);

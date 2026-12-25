@@ -1,12 +1,15 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
+import { TimeLeft } from "./TimeLeft";
 
 export interface MissionStripProps {
   runningCount: number;
   subagentCount: number;
   processCount: number;
   attentionCount: number;
+  /** When the most urgent request stops waiting. */
+  nextExpiresAt?: number;
   delegationPaused: boolean;
   refreshing: boolean;
   connected: boolean;
@@ -55,6 +58,7 @@ export function MissionStrip({
   subagentCount,
   processCount,
   attentionCount,
+  nextExpiresAt,
   delegationPaused,
   refreshing,
   connected,
@@ -117,6 +121,7 @@ export function MissionStrip({
           </View>
         </Pressable>
       </View>
+      <TimeLeft expiresAt={nextExpiresAt} label="Next request" />
 
       <View style={styles.actionsRow}>
         <Pressable

@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
-import { compactActivity, emptyChat, mergeSessions, reduceEvent, snapshotChat } from "./reducer.ts";
+import { compactActivity, emptyChat, mergeSessions, reduceEvent, snapshotChat } from "./reducer";
 
 test("inventory merges stored aliases into live owner and preserves live fields", () => {
   const rows = mergeSessions(

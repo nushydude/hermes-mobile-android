@@ -2040,8 +2040,23 @@ test("approvals and questions send one plain answer from Chat and from the Inbox
     expect(answers.slice(1)).toEqual([{ promptId: "apr-none", answer: "once" }]);
   }
 
-  // An empty answer needs the separate Skip.
+  // An answer from another device moves the next request under the finger as well.
   answers.length = 0;
+  await page.goto("/?scenario=approvals");
+  await page.getByRole("button", { name: /Open attention inbox/ }).click();
+  const inbox = page.getByRole("dialog");
+  await expect(inbox.getByRole("button", { name: "Allow once" })).toHaveCount(3);
+  await inbox.evaluate(async (screen) => {
+    const detail = { sessionId: "design", promptId: "apr-match" };
+    dispatchEvent(new CustomEvent("hermes-fixture-prompt-gone", { detail }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    screen.querySelector<HTMLElement>('[role=button][aria-label="Allow once"]')!.click();
+  });
+  await expect(inbox.getByRole("button", { name: "Allow once" })).toHaveCount(2);
+  await page.waitForTimeout(650);
+  expect(answers).toEqual([]);
+
+  // An empty answer needs the separate Skip.
   await page.goto("/?scenario=approvals");
   await page.getByRole("button", { name: /Open Travel planning/ }).click();
   const answer = page.getByRole("button", { name: "Answer", exact: true });
@@ -2051,6 +2066,73 @@ test("approvals and questions send one plain answer from Chat and from the Inbox
   await page.getByRole("button", { name: "Skip" }).dblclick();
   await expect(answer).toHaveCount(0);
   expect(answers).toEqual([{ promptId: "ask-1", answer: "" }]);
+});
+
+test("shows the time left on requests, the most urgent first, and moves to the next one", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.goto("/?scenario=approvals&limits");
+  await expect(page.getByText("Next request: 1 minute left")).toBeVisible();
+  await page.getByRole("button", { name: /Open attention inbox/ }).click();
+  const inbox = page.getByRole("dialog");
+  const cards = inbox.getByRole("heading", { name: /^(Approval|Question), / });
+  await expect(cards).toHaveText([/Travel planning/, /Design/, /Design/, /Design/]);
+  await expect(inbox.getByText("1 minute left", { exact: true })).toBeVisible();
+  await expect(inbox.getByText("4 minutes left", { exact: true })).toHaveCount(1);
+  await page.clock.fastForward(45_000);
+  await expect(inbox.getByText("Less than a minute left", { exact: true })).toBeVisible();
+  await expect(inbox.getByText("3 minutes left", { exact: true })).toHaveCount(1);
+  await page.clock.fastForward(60_000);
+  // Only the PC knows that it is over, so it can still be answered.
+  await expect(inbox.getByText("Time may be up", { exact: true })).toBeVisible();
+  await expect(inbox.getByRole("button", { name: "Oslo" })).toBeEnabled();
+
+  // The buttons of a request are at its end. The next one starts at its top. Android does not hold
+  // the content in place as a browser does.
+  await page.addStyleTag({ content: "* { overflow-anchor: none !important; }" });
+  await page.setViewportSize({ width: 320, height: 340 });
+  await page.clock.resume();
+  const skip = inbox.getByRole("button", { name: "Skip" });
+  const allow = inbox.getByRole("button", { name: "Allow once" });
+  for (const [button, left] of [
+    [skip, 3],
+    [allow.first(), 2],
+  ] as const) {
+    await button.evaluate((el) => el.scrollIntoView({ block: "end" }));
+    await page.waitForTimeout(650);
+    await button.click();
+    await expect(cards).toHaveCount(left);
+    await expect(cards.first()).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test("Chat offers the next request of another chat after an answer", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/?scenario=approvals&limits");
+  await openDesign(page);
+  const next = page.getByRole("button", { name: /^Next request: Travel planning/ });
+  const once = page.getByRole("button", { name: "Allow once" });
+  for (const left of [2, 1, 0]) {
+    await expect(next).toHaveCount(0);
+    await page.waitForTimeout(650);
+    await once.last().click();
+    await expect(once).toHaveCount(left);
+  }
+  await expect(next).toBeVisible();
+  await expect(next).toHaveAccessibleName(
+    /^Next request: Travel planning\. 1 minute left\. Open chat$/,
+  );
+  await expectUsableControls(page);
+  await page.waitForTimeout(650);
+  await next.click();
+  await expect(page.getByRole("button", { name: "Oslo" })).toBeVisible();
+  await expect(next).toHaveCount(0);
+  await page.waitForTimeout(650);
+  await page.getByRole("button", { name: "Oslo" }).click();
+  await expect(page.getByText("Question from Hermes")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Next request/ })).toHaveCount(0);
 });
 
 test("every approval has a risk line in Chat and in the Inbox", async ({ page }) => {

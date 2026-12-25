@@ -14,6 +14,8 @@ export interface AgentRequest {
   choices?: unknown[];
   multiSelect?: boolean;
   questions?: AgentQuestion[];
+  /** When it stops waiting, on this phone's clock. Absent when it has no time limit. */
+  expiresAt?: number;
 }
 
 const record = (value: unknown): Record<string, unknown> =>
@@ -54,6 +56,7 @@ export function readAgentRequest(prompt: unknown): AgentRequest {
     ...(Array.isArray(p.choices) ? { choices: p.choices } : {}),
     ...(typeof p.multi_select === "boolean" ? { multiSelect: p.multi_select } : {}),
     ...(questions.length ? { questions } : {}),
+    ...(typeof p.expiresAt === "number" ? { expiresAt: p.expiresAt } : {}),
   };
 }
 

@@ -3,7 +3,7 @@ import { createTapGuard, DOUBLE_TAP_MS } from "./tapGuard";
 
 it("ignores taps that follow a counted tap too closely, and only those", () => {
   let time = 0;
-  const isSecondTap = createTapGuard(() => time);
+  const { isSecondTap, holdTaps } = createTapGuard(() => time);
   expect(isSecondTap()).toBe(false);
   time = DOUBLE_TAP_MS - 1;
   expect(isSecondTap()).toBe(true);
@@ -17,4 +17,11 @@ it("ignores taps that follow a counted tap too closely, and only those", () => {
   expect(isSecondTap(false)).toBe(false);
   expect(isSecondTap()).toBe(false);
   expect(isSecondTap(false)).toBe(true);
+  // Buttons that move start the wait again.
+  time += DOUBLE_TAP_MS - 1;
+  holdTaps();
+  time += DOUBLE_TAP_MS - 1;
+  expect(isSecondTap()).toBe(true);
+  time += 1;
+  expect(isSecondTap()).toBe(false);
 });

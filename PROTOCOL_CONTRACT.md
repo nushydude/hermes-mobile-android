@@ -302,6 +302,12 @@ How far `always` reaches and where it is undone are not recorded in the contract
 that it is permanent, is not limited to the chat and cannot be undone from the phone. An empty
 `clarify.respond` answer means skipped.
 
+The time limit of a request comes from the Hermes Agent source of 24 December 2026 (`062877be89`),
+**not from a live gateway**. The contract types have only `timeout_s`. A snapshot adds `remaining_s`,
+and an event can carry `created_at` and `deadline_at` on the clock of the PC. The app counts from
+`remaining_s` where it can. `approval.pending` and turns from messaging platforms give no limit, so
+those requests show no time.
+
 ## Refused sessions (24 December 2026, client behaviour)
 
 A JSON-RPC error in reply to `session.resume` is an answer about that session, so the client keeps

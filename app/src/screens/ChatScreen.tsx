@@ -68,6 +68,7 @@ import {
 } from "../preferences";
 import { showHistoryMessage, historyMessageContent } from "../components/activityVisibility";
 import { ModelPicker, type LoadState } from "../components/ModelPicker";
+import { NextRequest } from "../components/NextRequest";
 import { mobileModelChoices, type ModelChoice } from "../components/selections";
 import { SpeechOwner, type SpeechLease } from "../components/speechOwner";
 import { VoicePlayback } from "../components/voicePlayback";
@@ -600,10 +601,12 @@ function Prompt({
   value,
   id,
   endpointEpoch,
+  onAnswered,
 }: {
   value: unknown;
   id: string;
   endpointEpoch: number;
+  onAnswered: () => void;
 }) {
   const p = obj(value);
   const promptId = String(p.prompt_id ?? p.id ?? "");
@@ -632,11 +635,15 @@ function Prompt({
         request={request}
         risk={risk}
         disabled={!connected}
-        onApprove={(choice) => appManager.respondApproval(id, promptId, choice)}
-        onAnswer={(answer) => appManager.respondClarify(id, promptId, answer)}
-        onLock={(questionId, answer) =>
-          appManager.lockClarifyQuestion(id, promptId, questionId, { answer })
-        }
+        onApprove={(choice) => appManager.respondApproval(id, promptId, choice).then(onAnswered)}
+        onAnswer={(answer) => appManager.respondClarify(id, promptId, answer).then(onAnswered)}
+        onLock={async (questionId, answer) => {
+          const outcome = await appManager.lockClarifyQuestion(id, promptId, questionId, {
+            answer,
+          });
+          if (outcome.locked && outcome.remaining === 0) onAnswered();
+          return outcome;
+        }}
       />
     </Card>
   );
@@ -1370,6 +1377,12 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     [id, isCurrentChat],
   );
   const onReadReply = useCallback((reply: string) => openVoice(reply), [speechOwner]);
+  const [answeredIn, setAnsweredIn] = useState<string | null>(null);
+  const onAnswered = useCallback(() => {
+    if (!isCurrentChat()) return;
+    setAnsweredIn(id);
+    void fleetStore.refresh(endpointEpoch);
+  }, [isCurrentChat, id, endpointEpoch]);
   // Nothing that is under way or waits can be left behind the message that goes.
   const settled =
     !!chat &&
@@ -1427,7 +1440,12 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             focused={findOpen && !!findQuery.trim() && item.key === findKey}
           />
         ) : (
-          <Prompt value={item.value} id={id} endpointEpoch={endpointEpoch} />
+          <Prompt
+            value={item.value}
+            id={id}
+            endpointEpoch={endpointEpoch}
+            onAnswered={onAnswered}
+          />
         );
       // One row that cannot be drawn must not take the whole chat with it.
       return (
@@ -1436,7 +1454,17 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         </ErrorBoundary>
       );
     },
-    [id, endpointEpoch, showActivity, onReadReply, onActions, findOpen, findQuery, findKey],
+    [
+      id,
+      endpointEpoch,
+      showActivity,
+      onReadReply,
+      onActions,
+      onAnswered,
+      findOpen,
+      findQuery,
+      findKey,
+    ],
   );
   const onListSize = useCallback(() => {
     if (!findOpenRef.current) follow.changed();
@@ -1907,6 +1935,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           </Text>
         </Pressable>
       )}
+      {answeredIn === id && !chat?.prompts.length && <NextRequest sessionId={id} />}
       {state.error && (
         <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
           <Text style={{ color: colors.warning }}>{state.error}</Text>
