@@ -31,6 +31,7 @@ import { VoiceController, DefiniteVoiceSendError } from "./voiceController";
 import { VoiceMeterBridge } from "./voiceMeterBridge";
 import { voiceVisualLevel } from "./voiceVisual";
 import { roomMotion, roomMotionSpec } from "./voiceRoomMotion";
+import { useScreenOn, voiceNeedsScreen } from "./screenAwake";
 import { VoiceCorrelation } from "./voiceCorrelation";
 import { speechParts, speechText } from "./voiceText";
 import { voiceLeaseValid, type SpeechOwner, type SpeechLease } from "./speechOwner";
@@ -453,6 +454,7 @@ export function VoiceSheet({
     onClose();
   };
   const audio = useSyncExternalStore(playback.subscribe, playback.getState, playback.getState);
+  useScreenOn(voiceNeedsScreen(state.phase, audio.phase, handsFree));
   const replay = () => {
     const text = lastReply.current;
     setPlaybackTrace(null);

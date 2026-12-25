@@ -156,6 +156,67 @@ test("controls typed reply playback without disturbing the composer", async ({ p
   await expect(page.getByRole("button", { name: "Add image" })).toBeFocused();
 });
 
+test("keeps the screen on only while a reply is read aloud", async ({ page }) => {
+  await page.addInitScript(() => {
+    const locks = { held: 0 };
+    Object.assign(window, { locks });
+    Object.defineProperty(navigator, "wakeLock", {
+      value: {
+        request: async () => {
+          locks.held++;
+          return { release: async () => locks.held-- };
+        },
+      },
+    });
+  });
+  const held = () => page.evaluate(() => (window as any).locks.held);
+  const audio = (detail: string) =>
+    page.evaluate(
+      (value) => window.dispatchEvent(new CustomEvent("hermes-fixture-audio", { detail: value })),
+      detail,
+    );
+  await page.goto("/?scenario=typed-audio");
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  expect(await held()).toBe(0);
+  for (const end of ["finish", "stop"]) {
+    await afterDoubleTapTime(page);
+    await input.fill("Read this reply");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await expect.poll(held).toBe(1);
+    await audio("ready");
+    await page.getByRole("button", { name: "Pause reply audio" }).click();
+    await expect.poll(held).toBe(0);
+    await page.getByRole("button", { name: "Resume reply audio" }).click();
+    await expect.poll(held).toBe(1);
+    if (end === "stop") await page.getByRole("button", { name: "Stop reply audio" }).click();
+    else await audio("finish");
+    await expect.poll(held).toBe(0);
+  }
+
+  const sheet = page.getByRole("dialog");
+  await page.getByRole("button", { name: "Read this reply aloud" }).last().click();
+  await expect(sheet.getByRole("heading", { name: "Read this reply" })).toBeVisible();
+  expect(await held()).toBe(0);
+  await sheet.getByRole("button", { name: "Read reply", exact: true }).click();
+  await expect.poll(held).toBe(1);
+  await sheet.getByRole("button", { name: "End voice" }).last().click();
+  await expect.poll(held).toBe(0);
+
+  // With this setting, Android can turn the screen off and the reading goes on.
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "Chats", exact: true }).click();
+  await page.getByRole("switch", { name: "Keep reading when screen locks" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  await input.fill("Read this reply");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await audio("ready");
+  await expect(page.getByRole("button", { name: "Pause reply audio" })).toBeVisible();
+  expect(await held()).toBe(0);
+});
+
 test("drops stopped, failed and unowned typed reply audio", async ({ page }) => {
   await page.goto("/?scenario=typed-audio");
   await page.getByRole("button", { name: /Open Design review/ }).click();

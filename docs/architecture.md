@@ -115,6 +115,10 @@ Optional typed-reply speech uses the same exclusive foreground playback owner. A
 above the composer controls playback of the exact reply to a local typed submission. Stopping
 speech leaves the gateway turn running.
 
+[screenAwake](../app/src/components/screenAwake.ts) keeps the screen on while voice works without a
+touch, because Android would otherwise turn it off and stop the voice. A pause, an error or the end
+of voice releases it.
+
 ## Android sharing
 
 Intents create reviewable inbox items; they do not execute commands or submit prompts. Image source

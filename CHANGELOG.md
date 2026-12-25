@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **The screen stays on during voice (BL-038):** Android could turn the screen off while a hands-free conversation listened or waited for Hermes, which paused it, and while a reply was read aloud, which stopped it. The screen may turn off again when you pause or close it, or when it fails. It may also turn off while a reply is read if **Keep reading when screen locks** is on.
 - **Deny no longer opens a chat later (BL-084):** Android kept the press, so the next start of the app could jump to that chat.
 - **Easier to use with TalkBack and with large fingers (BL-039):** A chat's row says its state, counts, age and preview, and has a button for its actions, which needed a long press. TalkBack offers the actions of a message. Queue actions, slash suggestions, filters, header buttons and the controls in sheets are at least 48 dp and have roles and labels. The edges of input fields and the line numbers of a diff have enough contrast.
 - **Wide tables, long code and long tool output are readable (BL-050):** Tables scroll sideways instead of squeezing their columns. Code has **Scroll long lines** and **Wrap long lines**, and the app remembers the choice. Tool output is shown as plain text, starts with its first 60 lines, and has **Show more**.

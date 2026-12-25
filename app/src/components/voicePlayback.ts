@@ -17,8 +17,9 @@ export type PlaybackHandle = {
 export type PlaybackAdapter = {
   acquire: (text: string, signal: AbortSignal) => Promise<PlaybackHandle>;
 };
+export type SpeechPhase = "idle" | "preparing" | "playing" | "paused" | "error";
 export type PlaybackState = {
-  phase: "idle" | "preparing" | "playing" | "paused" | "error";
+  phase: SpeechPhase;
   part: number;
   count: number;
   position: number;
