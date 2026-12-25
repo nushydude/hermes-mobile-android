@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   vpnSnapshot: null as boolean | null,
   secureAlerts: [] as string[],
   resumeUploads: vi.fn(async () => {}),
+  appChange: null as null | ((state: string) => void),
   vpnListener: null as null | ((event: { active: boolean | null; routeChanged?: boolean }) => void),
 }));
 vi.mock("../components/placeVisitsNative", () => ({
@@ -47,7 +48,13 @@ vi.mock("./vpnStatus", () => ({
     },
   },
 }));
-vi.mock("react-native", () => ({ AppState: { addEventListener: vi.fn() } }));
+vi.mock("react-native", () => ({
+  AppState: {
+    addEventListener: (_name: string, listener: (state: string) => void) => {
+      mocks.appChange = listener;
+    },
+  },
+}));
 vi.mock("@react-native-community/netinfo", () => ({ default: { addEventListener: vi.fn() } }));
 vi.mock("expo-secure-store", () => ({
   getItemAsync: async (k: string) => mocks.secure.get(k) ?? null,
@@ -315,6 +322,8 @@ const cachePayload = (value: string) => {
 };
 // Let pending promise continuations from the mocks settle before checking state.
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+/** Android tells the app that the owner left it, which saves what was typed last. */
+const leaveApp = () => mocks.appChange?.("background");
 beforeEach(() => {
   mocks.saved = "";
   mocks.fail = false;
@@ -1411,7 +1420,8 @@ it("persists a draft typed for the old gateway during the credential commit", as
   vi.stubGlobal("fetch", async () => ({ ok: true }));
   const switching = manager.configure({ baseUrl: "https://b.test", token: "fixture-b" });
   await flush();
-  manager.setDraft("old-session", "typed during commit");
+  for (const text of ["typed", "typed during", "typed during commit"])
+    manager.setDraft("old-session", text);
   release();
   await switching;
   expect(cachePayload(mocks.rows.get("state:https://a.test")!).drafts["old-session"]).toBe(
@@ -2692,6 +2702,7 @@ it("checkpoints typing without serializing transcripts and restores newer drafts
     "resume",
   );
   for (let n = 0; n < 40; n++) manager.setDraft("s", "typed " + n);
+  leaveApp();
   await flush();
   const draft = mocks.rows.get("drafts:https://a.test")!;
   expect(draft.length).toBeLessThan(200);
@@ -2701,6 +2712,64 @@ it("checkpoints typing without serializing transcripts and restores newer drafts
   await next.initialize();
   expect(next.getState().drafts.s).toBe("typed 39");
   next.dispose();
+});
+it("saves the last typing when a queued message's editor closes and when the app ends", async () => {
+  mocks.rows = new Map();
+  mocks.secure.set(
+    "hermes.config.v1",
+    JSON.stringify({ version: 1, origin: "https://a.test", token: "fixture" }),
+  );
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const saved = () => JSON.parse(mocks.rows!.get("drafts:https://a.test")!);
+  manager.beginQueuedDraft("s", "admission", "queued text");
+  await flush();
+  expect(saved().queuedDrafts.s.text).toBe("queued text");
+  manager.discardQueuedDraft("s");
+  await flush();
+  expect(saved().queuedDrafts.s).toBeUndefined();
+  manager.setDraft("s", "last words");
+  manager.dispose();
+  await flush();
+  expect(saved().drafts.s).toBe("last words");
+});
+it("saves typing at once and then at most twice a second, and all of it before a disconnect", async () => {
+  mocks.rows = new Map();
+  mocks.secure.set(
+    "hermes.config.v1",
+    JSON.stringify({ version: 1, origin: "https://a.test", token: "fixture" }),
+  );
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const saved = () => JSON.parse(mocks.rows!.get("drafts:https://a.test")!).drafts.s;
+  const writes: string[] = [];
+  mocks.writeHook = async (value) => void writes.push(value);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    manager.setDraft("s", "0");
+    await flush();
+    expect(saved()).toBe("0");
+    for (let key = 1; key <= 10; key++) {
+      await vi.advanceTimersByTimeAsync(100);
+      manager.setDraft("s", String(key));
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    expect(saved()).toBe("10");
+    expect(writes).toHaveLength(4); // at 0, 500, 1,000 and 1,500 ms
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(writes).toHaveLength(4);
+    manager.setDraft("s", "last");
+    manager.setDraft("s", "last words");
+    await manager.disconnect();
+    await flush();
+    expect(saved()).toBe("last words");
+    expect(manager.getState().drafts).toEqual({});
+  } finally {
+    vi.useRealTimers();
+    manager.dispose();
+  }
 });
 it("a durable send supersedes an older draft journal while retaining the prepared submission ID", async () => {
   mocks.rows = new Map();
@@ -4183,6 +4252,7 @@ it("clears only its latest recovered draft warning", async () => {
   expect(manager.getState().error).toBe("Could not save your draft.");
   mocks.fail = false;
   manager.setDraft("s", "second");
+  leaveApp();
   await flush();
   expect(manager.getState().error).toBeNull();
   manager.dispose();
@@ -4208,12 +4278,14 @@ it("does not let an earlier successful checkpoint clear a newer failure or an un
   manager.setDraft("s", "first");
   await started;
   manager.setDraft("s", "second");
+  leaveApp();
   release();
   await flush();
   expect(manager.getState().error).toBe("Could not save your draft.");
   mocks.writeHook = null;
   (manager as any).update({ error: "Unrelated connection error" });
   manager.setDraft("s", "third");
+  leaveApp();
   await flush();
   expect(manager.getState().error).toBe("Unrelated connection error");
   manager.dispose();
@@ -4315,6 +4387,7 @@ it("does not let an older full checkpoint clear a newer failed draft", async () 
   const full = manager.setDraftAttachments("s", []);
   await started;
   manager.setDraft("s", "newer");
+  leaveApp();
   release();
   await full;
   await flush();
@@ -5640,6 +5713,7 @@ describe("editing a queued message", () => {
     // Typing in the draft saves too, while the edit waits for its turn to be queued.
     const sent = manager.submitQueuedDraft("s");
     manager.setDraft("s", "my longer draft");
+    leaveApp();
     expect(manager.getState().queuedDrafts).toEqual({});
     await sent;
     mocks.writeHook = null;

@@ -512,31 +512,27 @@ function channelForEvent(type: string, payload: Record<string, unknown>): string
   }
   return eventsChannel;
 }
-async function channels() {
-  await notifee.createChannel({
-    id: urgentChannel,
-    name: "Hermes urgent actions",
-    importance: AndroidImportance.HIGH,
-  });
-  await notifee.createChannel({
-    id: eventsChannel,
-    name: "Hermes updates",
-    importance: AndroidImportance.DEFAULT,
-  });
-  await notifee.createChannel({
-    id: tasksChannel,
-    name: "Hermes background tasks",
-    importance: AndroidImportance.LOW,
-  });
-  await notifee.createChannel({
-    id: serviceChannel,
-    name: "Connection monitor",
-    importance: AndroidImportance.LOW,
-  });
+let channelsReady: Promise<unknown> | null = null;
+/** Android keeps the channels, so one time for each start of the app is enough. */
+function channels() {
+  channelsReady ??= notifee
+    .createChannels([
+      { id: urgentChannel, name: "Hermes urgent actions", importance: AndroidImportance.HIGH },
+      { id: eventsChannel, name: "Hermes updates", importance: AndroidImportance.DEFAULT },
+      { id: tasksChannel, name: "Hermes background tasks", importance: AndroidImportance.LOW },
+      { id: serviceChannel, name: "Connection monitor", importance: AndroidImportance.LOW },
+    ])
+    .catch((error) => {
+      channelsReady = null;
+      throw error;
+    });
+  return channelsReady;
 }
 function visibleSession(session: string) {
   return AppState.currentState === "active" && appManager.getState().activeSessionId === session;
 }
+/** Old entries are removed at the first alert after a start and then once in 64. */
+let remembered = 0;
 function remember(key: string) {
   const database = getDb();
   if (!database) {
@@ -549,10 +545,11 @@ function remember(key: string) {
   }
   try {
     database.runSync("INSERT OR IGNORE INTO seen (key, created) VALUES (?, ?)", key, Date.now());
-    database.runSync("DELETE FROM seen WHERE created < ?", Date.now() - 30 * 86400000);
-    database.runSync(
-      "DELETE FROM seen WHERE rowid IN (SELECT rowid FROM seen ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET 4096)",
-    );
+    if (remembered++ % 64 === 0)
+      database.runSync(
+        "DELETE FROM seen WHERE created < ? OR rowid IN (SELECT rowid FROM seen ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET 4096)",
+        Date.now() - 30 * 86400000,
+      );
   } catch {
     seenFallback.add(key);
   }

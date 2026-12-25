@@ -60,7 +60,7 @@ vi.mock("@react-native-community/netinfo", () => ({
 }));
 vi.mock("@notifee/react-native", () => ({
   default: {
-    createChannel: async () => {},
+    createChannels: async () => {},
     displayNotification: async (n: any) => void m.shown.set(n.id, n),
     cancelNotification: async (id: string) => void m.shown.delete(id),
     getDisplayedNotifications: async () =>

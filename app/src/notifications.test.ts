@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   seen: new Set<string>(),
   shown: new Map<string, any>(),
-  createChannel: vi.fn(async (_c: any) => {
+  createChannels: vi.fn(async (_c: any) => {
     if (m.gate) await m.gate;
   }),
   display: vi.fn(async (n: any) => {
@@ -59,7 +59,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock("@notifee/react-native", () => ({
   default: {
-    createChannel: m.createChannel,
+    createChannels: m.createChannels,
     displayNotification: m.display,
     cancelNotification: m.cancel,
     getDisplayedNotifications: async () =>
@@ -156,14 +156,13 @@ vi.mock("./ntfyClient", () => ({
   }),
 }));
 import { AppState } from "react-native";
-import {
-  alertSecureRequest,
-  getMonitorStatus,
-  notifyEvent,
-  reconcileSnapshot,
-  registerNotifications,
-  setupNotifications,
-} from "./notifications";
+// A new start of the app for each test: the channels, the monitor and its listeners belong to one.
+let alertSecureRequest: typeof import("./notifications").alertSecureRequest;
+let getMonitorStatus: typeof import("./notifications").getMonitorStatus;
+let notifyEvent: typeof import("./notifications").notifyEvent;
+let reconcileSnapshot: typeof import("./notifications").reconcileSnapshot;
+let registerNotifications: typeof import("./notifications").registerNotifications;
+let setupNotifications: typeof import("./notifications").setupNotifications;
 const event = {
   type: "approval.request",
   session_id: "s",
@@ -172,10 +171,20 @@ const event = {
   execution_generation: 2,
   payload: { prompt_id: "p", choices: ["once", "deny", "always"] },
 };
-beforeEach(() => {
+beforeEach(async () => {
+  m.appListeners.clear();
+  m.change = undefined;
+  vi.resetModules();
+  ({
+    alertSecureRequest,
+    getMonitorStatus,
+    notifyEvent,
+    reconcileSnapshot,
+    registerNotifications,
+    setupNotifications,
+  } = await import("./notifications"));
   m.seen.clear();
   m.shown.clear();
-  m.createChannel.mockClear();
   m.display.mockClear();
   m.cancel.mockClear();
   m.origin = "https://example.test";
@@ -279,26 +288,17 @@ describe("native notification adapter", () => {
     expect(failedTask.android.channelId).toBe("hermes-urgent");
     expect(failedTask.title).toBe("Prod &amp; &lt;Ops&gt; · Task failed");
 
-    expect(m.createChannel).toHaveBeenCalledWith({
-      id: "hermes-urgent",
-      name: "Hermes urgent actions",
-      importance: 4,
-    });
-    expect(m.createChannel).toHaveBeenCalledWith({
-      id: "hermes-events",
-      name: "Hermes updates",
-      importance: 3,
-    });
-    expect(m.createChannel).toHaveBeenCalledWith({
-      id: "hermes-tasks",
-      name: "Hermes background tasks",
-      importance: 2,
-    });
-    expect(m.createChannel).toHaveBeenCalledWith({
-      id: "hermes-monitor",
-      name: "Connection monitor",
-      importance: 2,
-    });
+    // Once for each start of the app, not for each alert.
+    expect(m.createChannels.mock.calls).toEqual([
+      [
+        [
+          { id: "hermes-urgent", name: "Hermes urgent actions", importance: 4 },
+          { id: "hermes-events", name: "Hermes updates", importance: 3 },
+          { id: "hermes-tasks", name: "Hermes background tasks", importance: 2 },
+          { id: "hermes-monitor", name: "Connection monitor", importance: 2 },
+        ],
+      ],
+    ]);
   });
   it("deduplicates live replay and snapshots and cancels settled prompts", async () => {
     await notifyEvent("https://example.test", event);
@@ -568,6 +568,24 @@ describe("native notification adapter", () => {
     await old;
     expect(m.display).not.toHaveBeenCalled();
     expect(m.seen.size).toBe(0);
+  });
+  it("creates the channels at the next alert when Android refused them", async () => {
+    m.createChannels.mockRejectedValueOnce(Error("not ready"));
+    await expect(notifyEvent(m.origin, event)).rejects.toThrow("not ready");
+    expect(m.seen.size).toBe(0);
+    await notifyEvent(m.origin, event);
+    expect(m.createChannels).toHaveBeenCalledTimes(2);
+    expect(m.display).toHaveBeenCalledOnce();
+  });
+  it("removes old entries from the ledger once in many alerts", async () => {
+    const alerts = 70;
+    for (let n = 0; n < alerts; n++)
+      await notifyEvent(m.origin, { ...event, payload: { ...event.payload, prompt_id: `p${n}` } });
+    expect(m.display).toHaveBeenCalledTimes(alerts);
+    const saved = m.queries.filter((sql) => sql.startsWith("INSERT")).length;
+    const pruned = m.queries.filter((sql) => sql.startsWith("DELETE FROM seen WHERE created"));
+    expect(saved).toBeGreaterThanOrEqual(alerts);
+    expect(pruned).toHaveLength(Math.ceil(saved / 64));
   });
   it("retries failed display and bounds the ledger after successful display", async () => {
     m.failDisplay = true;
@@ -1074,17 +1092,13 @@ describe("approvals in chats without live events", () => {
     answers: [{ sessionId: "s", title: "Backup", approvals }],
   });
   let cleanup = () => {};
-  let clock = Date.now();
   const go = (state: string) => {
     (AppState as any).currentState = state;
     for (const listener of [...m.appListeners]) listener(state);
   };
   beforeEach(async () => {
-    // Drop a check that an earlier test left on the real clock.
-    m.state.connection = "offline";
-    m.change?.();
     m.state.connection = "ready";
-    vi.useFakeTimers({ now: (clock += 24 * 60 * 60 * 1000) });
+    vi.useFakeTimers();
     m.mode = "off";
     m.watching.clear();
     m.findUnwatched.mockReset();
@@ -1238,13 +1252,11 @@ describe("approvals in chats without live events", () => {
 });
 
 it("stops the monitor when the gateway is disconnected, and starts it with the next one", async () => {
-  vi.resetModules();
-  const fresh = await import("./notifications");
   const settle = () => new Promise((r) => setTimeout(r, 0));
   m.mode = "always";
-  const cleanup = fresh.setupNotifications();
+  const cleanup = setupNotifications();
   await settle();
-  expect(fresh.getMonitorStatus()).toBe("running");
+  expect(getMonitorStatus()).toBe("running");
   m.stop.mockClear();
   try {
     m.state.credentialsConfigured = false;
@@ -1252,11 +1264,11 @@ it("stops the monitor when the gateway is disconnected, and starts it with the n
     m.change?.();
     await settle();
     expect(m.stop).toHaveBeenCalledTimes(1);
-    expect(fresh.getMonitorStatus()).toBe("setup");
+    expect(getMonitorStatus()).toBe("setup");
     m.state.credentialsConfigured = true;
     m.change?.();
     await settle();
-    expect(fresh.getMonitorStatus()).toBe("running");
+    expect(getMonitorStatus()).toBe("running");
   } finally {
     m.state.credentialsConfigured = true;
     m.mode = "off";

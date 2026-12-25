@@ -49,7 +49,8 @@ is ASCII, so this equals UTF-8 bytes. "One full cache write" in the header is th
    process the whole text again, so this sum stands in for Markdown parse input. The final emission
    that clears `liveText` on completion is counted and adds zero characters.
 5. **Typing.** 80 single-character `setDraft` calls, 150 ms apart, in the open chat. Cache writes
-   and characters serialized (these are the small draft checkpoints, not full persists), and store
+   and characters serialized (these are the small draft checkpoints, at most one every 500 ms, not
+   full persists), and store
    emissions that replaced the `drafts` object. `ChatScreen` selects `s.drafts`, so each of those
    emissions re-renders the whole chat screen.
 

@@ -271,6 +271,8 @@ export class AppManager {
   >();
   private eventTimer: ReturnType<typeof setTimeout> | null = null;
   private cacheTimer: ReturnType<typeof setTimeout> | null = null;
+  private draftTimer: ReturnType<typeof setTimeout> | null = null;
+  private draftsUnsaved = false;
   private listTimer: ReturnType<typeof setTimeout> | null = null;
   private listRefreshedAt = -Infinity;
   /** Whether the list holds chats beyond the first page, which a refresh does not read again. */
@@ -515,6 +517,24 @@ export class AppManager {
     }
     return payload;
   }
+  /**
+   * Saves the drafts now, and then again at most every half second while the owner types. `flushDrafts`
+   * saves what is left when the app is left or the gateway changes.
+   */
+  private saveDrafts() {
+    this.draftsUnsaved = true;
+    if (!this.draftTimer) this.flushDrafts();
+  }
+  private flushDrafts() {
+    if (this.draftTimer) clearTimeout(this.draftTimer);
+    this.draftTimer = null;
+    if (!this.draftsUnsaved) return;
+    this.draftsUnsaved = false;
+    this.draftTimer = setTimeout(() => this.flushDrafts(), 500);
+    void this.checkpointWarning("draft", this.persistDrafts(), "Could not save your draft.").catch(
+      () => {},
+    );
+  }
   private scheduleCache() {
     if (!this.cacheTimer)
       this.cacheTimer = setTimeout(() => {
@@ -667,7 +687,10 @@ export class AppManager {
     refreshVpn();
 
     const appListener = NativeAppState.addEventListener("change", (state) => {
-      if (state !== "active") return;
+      if (state !== "active") {
+        this.flushDrafts();
+        return;
+      }
       refreshVpn();
       void this.client?.reconnectNow({ probeIfReady: true }).catch(() => {});
     });
@@ -1037,6 +1060,7 @@ export class AppManager {
         if (this.disposed) throw new Error("Manager disposed");
         for (const key of [CONFIG, BASE, TOKEN]) await SecureStore.deleteItemAsync(key);
         const previous = this.client;
+        this.flushDrafts();
         this.credentials = null;
         this.baseUrl = "";
         this.client = null;
@@ -1205,6 +1229,7 @@ export class AppManager {
           return;
         }
         const previous = this.client;
+        this.flushDrafts();
         this.credentials = credentials;
         this.baseUrl = origin;
         this.client = candidate;
@@ -2708,11 +2733,10 @@ export class AppManager {
     const full = isProvisionalSessionId(sessionId) && !hasUnstartedWork(this.state, sessionId);
     this.draftVersions.set(sessionId, (this.draftVersions.get(sessionId) ?? 0) + 1);
     this.update({ drafts: { ...this.state.drafts, [sessionId]: text } });
-    void this.checkpointWarning(
-      "draft",
-      full ? this.persist() : this.persistDrafts(),
-      "Could not save your draft.",
-    ).catch(() => {});
+    if (!full) return this.saveDrafts();
+    void this.checkpointWarning("draft", this.persist(), "Could not save your draft.").catch(
+      () => {},
+    );
   };
   setDraftAttachments = (
     id: string,
@@ -3721,9 +3745,9 @@ export class AppManager {
     else if (queuedDrafts[sessionId]) delete queuedDrafts[sessionId];
     else return;
     this.update({ queuedDrafts });
-    void this.checkpointWarning("draft", this.persistDrafts(), "Could not save your draft.").catch(
-      () => {},
-    );
+    this.saveDrafts();
+    // A closed edit must not open again after a restart.
+    if (!draft) this.flushDrafts();
   }
   /** Send a refused edit as another message. Its save also removes the refused edit. */
   sendQueuedEditAsNew = (submissionId: string) =>
@@ -4318,6 +4342,9 @@ export class AppManager {
     }
   };
   dispose = () => {
+    this.flushDrafts();
+    if (this.draftTimer) clearTimeout(this.draftTimer);
+    this.draftTimer = null;
     this.disposed = true;
     this.endpointEpoch++;
     this.pendingCreates.clear();
