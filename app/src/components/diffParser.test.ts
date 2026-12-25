@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MAX_DIFF_LINES, parseUnifiedDiff, TRUNCATION_NOTICE } from "./diffParser";
+import { countLines, parseUnifiedDiff } from "./diffParser";
 
 describe("parseUnifiedDiff", () => {
   it("returns an empty array for empty or whitespace-only input", () => {
@@ -140,29 +140,68 @@ describe("parseUnifiedDiff", () => {
     expect(files[0].lines[2]).toEqual({ kind: "add", text: "b", newLine: 1 });
   });
 
-  it("caps huge diffs at maxLines and appends a truncation meta note", () => {
-    const lines = [
-      "diff --git a/huge.ts b/huge.ts",
-      "--- a/huge.ts",
-      "+++ b/huge.ts",
-      "@@ -1,1 +1,2500 @@",
-    ];
-    for (let i = 0; i < DEFAULT_MAX_DIFF_LINES + 100; i++) {
-      lines.push(`+const v${i} = ${i};`);
-    }
-    const files = parseUnifiedDiff(lines.join("\n"));
-    expect(files).toHaveLength(1);
-    expect(files[0].lines).toHaveLength(DEFAULT_MAX_DIFF_LINES + 1);
-    expect(files[0].lines[files[0].lines.length - 1]).toEqual({
-      kind: "meta",
-      text: TRUNCATION_NOTICE,
-    });
+  it("counts every file and line of a long diff", () => {
+    const block = (sign: string, count: number) =>
+      Array.from({ length: count }, (_, i) => `${sign}line ${i}`);
+    const raw = Array.from({ length: 6 }, (_, i) => [
+      `diff --git a/file${i}.ts b/file${i}.ts`,
+      `--- a/file${i}.ts`,
+      `+++ b/file${i}.ts`,
+      "@@ -1,600 +1,600 @@",
+      ...block(" ", 300),
+      ...block("-", 300),
+      ...block("+", 300),
+    ])
+      .flat()
+      .join("\n");
+    expect(
+      parseUnifiedDiff(raw).map(({ path, additions, deletions, lines }) => [
+        path,
+        additions,
+        deletions,
+        lines.length,
+      ]),
+    ).toEqual(Array.from({ length: 6 }, (_, i) => [`file${i}.ts`, 300, 300, 901]));
   });
 
-  it("does not append a truncation note when line count is within the cap", () => {
-    const raw = ["@@ -1,1 +1,2 @@", " a", "+b"].join("\n");
-    const files = parseUnifiedDiff(raw, 3);
-    expect(files[0].lines).toHaveLength(3);
-    expect(files[0].lines.some((l) => l.text === TRUNCATION_NOTICE)).toBe(false);
+  it("tells removed and added lines that look like a file header from a real one", () => {
+    const raw = [
+      "--- a/query.sql",
+      "+++ b/query.sql",
+      "@@ -1,2 +1,2 @@",
+      " select 1;",
+      "--- old comment",
+      "+++ new comment",
+      "@@ -9 +9 @@",
+      "-a",
+      "+b",
+      "--- a/other.sql",
+      "+++ b/other.sql",
+      "@@ -1 +1 @@",
+      "-c",
+      "+d",
+    ].join("\n");
+    const files = parseUnifiedDiff(raw);
+    expect(files.map(({ path, additions, deletions }) => [path, additions, deletions])).toEqual([
+      ["query.sql", 2, 2],
+      ["other.sql", 1, 1],
+    ]);
+    expect(files[0].lines[2]).toEqual({ kind: "del", text: "-- old comment", oldLine: 2 });
+  });
+
+  it("keeps a lone carriage return inside its line", () => {
+    const [file] = parseUnifiedDiff("@@ -1,2 +1,2 @@\n-50%\r100%\n+done\n next");
+    expect(file.lines.map(({ text }) => text).slice(1)).toEqual(["50%\r100%", "done", "next"]);
+    expect(file.lines[3]).toMatchObject({ oldLine: 2, newLine: 2 });
+  });
+});
+
+describe("countLines", () => {
+  it("counts like the gateway", () => {
+    expect(countLines("")).toBe(0);
+    expect(countLines("a")).toBe(1);
+    expect(countLines("a\n")).toBe(1);
+    expect(countLines("a\r\nb\n\nc")).toBe(4);
+    expect(countLines("a\fb\u2028c\rd")).toBe(4);
   });
 });

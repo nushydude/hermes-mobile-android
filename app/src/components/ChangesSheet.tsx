@@ -13,6 +13,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { JsonRpcGatewayError } from "@hermes-mobile/protocol";
 import { appManager } from "../state";
 import { colors } from "../theme";
+import { countLines } from "./diffParser";
 import { DiffView } from "./DiffView";
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
@@ -91,6 +92,17 @@ const MONO_FONT = Platform.select({
   android: "monospace",
   default: "monospace",
 });
+
+/** The gateway cuts a checkpoint's diff to this many characters, and does not say so. */
+const CHECKPOINT_DIFF_LENGTH = 4000;
+
+/** The gateway cuts a session's diff to what fits in one message, and reports how long it was. */
+function sessionDiffNotice({ diff = "", diff_lines: total = 0 }: RollbackSessionDiffResult) {
+  const sent = countLines(diff);
+  if (sent >= total) return undefined;
+  const [part, whole] = [sent, total].map((value) => value.toLocaleString("en-US"));
+  return `This diff is too long to send: these are the first ${part} of ${whole} lines. More files can be missing, and the last one can be incomplete.`;
+}
 
 function isMethodNotFound(error: unknown): boolean {
   if (error instanceof JsonRpcGatewayError && error.code === -32601) return true;
@@ -573,7 +585,11 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                       {diffResult.stat.trim()}
                     </Text>
                   )}
-                  <DiffView diff={diffResult.diff} defaultExpanded />
+                  <DiffView
+                    diff={diffResult.diff}
+                    notice={sessionDiffNotice(diffResult)}
+                    defaultExpanded
+                  />
                 </View>
               )}
             </Card>
@@ -742,7 +758,15 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                                     {checkpointDiff.stat.trim()}
                                   </Text>
                                 )}
-                                <DiffView diff={checkpointDiff.diff} compact />
+                                <DiffView
+                                  diff={checkpointDiff.diff}
+                                  notice={
+                                    [...checkpointDiff.diff].length === CHECKPOINT_DIFF_LENGTH
+                                      ? "Hermes sends only the start of a long checkpoint diff. More files can be missing, and the last one can be incomplete."
+                                      : undefined
+                                  }
+                                  compact
+                                />
                               </View>
                             ) : (
                               <Text style={ui.muted}>

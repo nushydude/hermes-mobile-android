@@ -826,6 +826,23 @@ export const appManager = {
       if (method === "mcp.servers.status") return { servers: [] } as T;
       if (method === "process.list") return { processes: [] } as T;
     }
+    if (method === "rollback.session_diff") {
+      const lines = (sign: string) => Array.from({ length: 300 }, (_, i) => `${sign}row ${i}`);
+      const diff = Array.from({ length: 6 }, (_, i) => [
+        `diff --git a/src/file${i}.ts b/src/file${i}.ts`,
+        `--- a/src/file${i}.ts`,
+        `+++ b/src/file${i}.ts`,
+        "@@ -1,600 +1,600 @@",
+        ...[" ", "-", "+"].flatMap(lines),
+      ]).flat();
+      return {
+        enabled: true,
+        success: true,
+        stat: "7 files changed",
+        diff: diff.join("\n"),
+        diff_lines: diff.length + 40,
+      } as T;
+    }
     return unavailable() as Promise<T>;
   },
   mutate: unavailable,

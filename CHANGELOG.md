@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Long diffs show every file (BL-040):** **Changes** stopped at 2,000 lines, so later files were missing and the counts were too low. It now lists every file with its full counts, draws long files in parts with **Show more**, and says when Hermes itself sent only the start of a diff.
 - **Watch dependencies for security fixes (BL-043):** Updated `cross-spawn`, `terser` and `node-forge`, which had known advisories. None of them is in the app. Dependabot proposes grouped updates, and a weekly check reports new advisories.
 - **The smoke check archives its chat when it fails (BL-056):** `npm run smoke` left an open test chat on the gateway when a step failed or it was stopped with Ctrl+C.
 - **Android toolchain setup can be repeated (BL-057):** An interrupted or damaged download no longer has to be deleted by hand, and the JDK version is pinned.

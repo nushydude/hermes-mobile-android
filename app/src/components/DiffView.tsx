@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { Feather } from "@expo/vector-icons";
 import { colors } from "../theme";
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "./diffParser";
+import { Button, ui } from "./UI";
 
 const MONO_FONT = Platform.select({
   ios: "Menlo",
@@ -14,8 +15,29 @@ const MONO_FONT = Platform.select({
 const ADD_BG = "#20382E";
 const DEL_BG = "#432428";
 
+// Each line is several native views, so a long diff is drawn in parts.
+const FIRST_LINES = 200;
+const MORE_LINES = 500;
+/** Files after this many lines start closed. */
+const OPEN_LINES = 400;
+const MORE_FILES = 50;
+const LINE_LENGTH = 2000;
+
+const number = (value: number) => value.toLocaleString("en-US");
+/** The label of a button that draws the next part. */
+const showMore = (left: number, step: number, things: string) =>
+  left > step
+    ? `Show ${step} more ${things} (${number(left)} not shown)`
+    : `Show the last ${left === 1 ? things.slice(0, -1) : `${left} ${things}`}`;
+const clip = (text: string) =>
+  text.length > LINE_LENGTH
+    ? `${text.slice(0, LINE_LENGTH)}… (${number(text.length - LINE_LENGTH)} more characters)`
+    : text;
+
 export interface DiffViewProps {
   diff: string;
+  /** Says that the diff itself is not complete. */
+  notice?: string;
   compact?: boolean;
   defaultExpanded?: boolean;
 }
@@ -27,6 +49,67 @@ function linePrefix(kind: DiffLine["kind"]): string {
   return "";
 }
 
+/** A part of a file. Drawing more lines leaves the parts above it alone. */
+const DiffLines = memo(function DiffLines({
+  lines,
+  from,
+  to,
+  compact,
+}: {
+  lines: DiffLine[];
+  from: number;
+  to: number;
+  compact: boolean;
+}) {
+  return (
+    <>
+      {lines.slice(from, to).map((line, idx) => {
+        const isHunk = line.kind === "hunk";
+        const isMeta = line.kind === "meta";
+        const isAdd = line.kind === "add";
+        const isDel = line.kind === "del";
+
+        return (
+          <View
+            key={`${idx}-${line.kind}`}
+            style={[
+              styles.lineRow,
+              isAdd && styles.lineAdd,
+              isDel && styles.lineDel,
+              isHunk && styles.lineHunk,
+              isMeta && styles.lineMeta,
+            ]}
+          >
+            {!compact && !isHunk && !isMeta && (
+              <Text style={styles.gutter}>
+                {line.oldLine != null ? String(line.oldLine).padStart(4, " ") : "    "}{" "}
+                {line.newLine != null ? String(line.newLine).padStart(4, " ") : "    "}
+              </Text>
+            )}
+            {!isHunk && !isMeta && (
+              <Text style={[styles.sigil, isAdd && styles.sigilAdd, isDel && styles.sigilDel]}>
+                {linePrefix(line.kind)}
+              </Text>
+            )}
+            <Text
+              selectable
+              style={[
+                styles.codeText,
+                isAdd && styles.codeTextAdd,
+                isDel && styles.codeTextDel,
+                isHunk && styles.codeTextHunk,
+                isMeta && styles.codeTextMeta,
+              ]}
+            >
+              {clip(line.text) || " "}
+            </Text>
+          </View>
+        );
+      })}
+    </>
+  );
+});
+
 function DiffFileCard({
   file,
   compact,
@@ -37,12 +120,24 @@ function DiffFileCard({
   initialExpanded: boolean;
 }) {
   const [expanded, setExpanded] = useState(initialExpanded);
+  const [drawn, setDrawn] = useState(FIRST_LINES);
+  const total = file.lines.length;
+  const parts: Array<[number, number]> = [[0, FIRST_LINES]];
+  for (let from = FIRST_LINES; from < drawn; from += MORE_LINES)
+    parts.push([from, from + MORE_LINES]);
+  const changes = [
+    file.additions > 0 && `${file.additions} added`,
+    file.deletions > 0 && `${file.deletions} removed`,
+  ].filter(Boolean);
 
   return (
     <View style={[styles.card, compact && styles.cardCompact]}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${expanded ? "Collapse" : "Expand"} diff for ${file.path}`}
+        accessibilityLabel={[
+          `${expanded ? "Collapse" : "Expand"} diff for ${file.path}`,
+          ...changes,
+        ].join(", ")}
         accessibilityState={{ expanded }}
         onPress={() => setExpanded((prev) => !prev)}
         style={({ pressed }) => [styles.header, pressed && styles.headerPressed]}
@@ -77,60 +172,29 @@ function DiffFileCard({
           contentContainerStyle={styles.codeContent}
         >
           <View style={styles.linesColumn}>
-            {file.lines.map((line, idx) => {
-              const isHunk = line.kind === "hunk";
-              const isMeta = line.kind === "meta";
-              const isAdd = line.kind === "add";
-              const isDel = line.kind === "del";
-
-              return (
-                <View
-                  key={`${idx}-${line.kind}`}
-                  style={[
-                    styles.lineRow,
-                    isAdd && styles.lineAdd,
-                    isDel && styles.lineDel,
-                    isHunk && styles.lineHunk,
-                    isMeta && styles.lineMeta,
-                  ]}
-                >
-                  {!compact && !isHunk && !isMeta && (
-                    <Text style={styles.gutter}>
-                      {line.oldLine != null ? String(line.oldLine).padStart(4, " ") : "    "}{" "}
-                      {line.newLine != null ? String(line.newLine).padStart(4, " ") : "    "}
-                    </Text>
-                  )}
-                  {!isHunk && !isMeta && (
-                    <Text
-                      style={[styles.sigil, isAdd && styles.sigilAdd, isDel && styles.sigilDel]}
-                    >
-                      {linePrefix(line.kind)}
-                    </Text>
-                  )}
-                  <Text
-                    selectable
-                    style={[
-                      styles.codeText,
-                      isAdd && styles.codeTextAdd,
-                      isDel && styles.codeTextDel,
-                      isHunk && styles.codeTextHunk,
-                      isMeta && styles.codeTextMeta,
-                    ]}
-                  >
-                    {line.text || " "}
-                  </Text>
-                </View>
-              );
-            })}
+            {parts.map(([from, to]) => (
+              <DiffLines key={from} lines={file.lines} from={from} to={to} compact={compact} />
+            ))}
           </View>
         </ScrollView>
+      )}
+      {expanded && drawn < total && (
+        <View style={styles.more}>
+          <Button
+            secondary
+            label={showMore(total - drawn, MORE_LINES, "lines")}
+            about={file.path}
+            onPress={() => setDrawn(drawn + MORE_LINES)}
+          />
+        </View>
       )}
     </View>
   );
 }
 
-export function DiffView({ diff, compact = false, defaultExpanded }: DiffViewProps) {
+export function DiffView({ diff, notice, compact = false, defaultExpanded }: DiffViewProps) {
   const files = useMemo(() => parseUnifiedDiff(diff), [diff]);
+  const [drawnFiles, setDrawnFiles] = useState(MORE_FILES);
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -143,6 +207,14 @@ export function DiffView({ diff, compact = false, defaultExpanded }: DiffViewPro
   if (files.length === 0) return null;
 
   const initialExpanded = defaultExpanded ?? !compact;
+  const sum = (kind: "additions" | "deletions") =>
+    number(files.reduce((total, file) => total + file[kind], 0));
+  let room = OPEN_LINES;
+  const startsOpen = files.map((file) => {
+    const open = initialExpanded && room > 0;
+    room -= Math.min(file.lines.length, FIRST_LINES);
+    return open;
+  });
 
   const handleCopy = async () => {
     try {
@@ -157,14 +229,28 @@ export function DiffView({ diff, compact = false, defaultExpanded }: DiffViewPro
 
   return (
     <View style={[styles.container, compact && styles.containerCompact]}>
-      {files.map((file, idx) => (
+      {!!notice && <Text style={[ui.muted, { color: colors.warning }]}>{notice}</Text>}
+      {files.length > 1 && (
+        <Text style={ui.muted}>
+          {number(files.length)} files, {sum("additions")} lines added, {sum("deletions")} removed.
+          {!startsOpen.every(Boolean) && " Open a file to see its lines."}
+        </Text>
+      )}
+      {files.slice(0, drawnFiles).map((file, idx) => (
         <DiffFileCard
           key={`${file.path}-${idx}`}
           file={file}
           compact={compact}
-          initialExpanded={initialExpanded}
+          initialExpanded={startsOpen[idx]}
         />
       ))}
+      {files.length > drawnFiles && (
+        <Button
+          secondary
+          label={showMore(files.length - drawnFiles, MORE_FILES, "files")}
+          onPress={() => setDrawnFiles(drawnFiles + MORE_FILES)}
+        />
+      )}
       <View style={styles.actionsRow}>
         <Pressable
           accessibilityRole="button"
@@ -259,6 +345,10 @@ const styles = StyleSheet.create({
   linesColumn: {
     minWidth: "100%",
     paddingVertical: 6,
+  },
+  more: {
+    padding: 8,
+    backgroundColor: colors.bg,
   },
   lineRow: {
     flexDirection: "row",

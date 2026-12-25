@@ -346,6 +346,30 @@ test("lists what was not sent before a gateway is replaced or erased", async ({ 
   await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
 });
 
+test("lists every file of a long diff and draws its lines in parts", async ({ page }) => {
+  await page.goto("/");
+  await page.getByText("Travel planning", { exact: true }).click();
+  await page.getByRole("button", { name: "Changes", exact: true }).click();
+  await expect(page.getByText("6 files, 1,800 lines added, 1,800 removed.")).toBeVisible();
+  await expect(page.getByText(/first 5,424 of 5,464 lines/)).toBeVisible();
+  const file = (index: number, action: string) =>
+    page.getByRole("button", {
+      name: `${action} diff for src/file${index}.ts, 300 added, 300 removed`,
+    });
+  for (const index of [0, 1]) await expect(file(index, "Collapse")).toHaveCount(1);
+  for (const index of [2, 3, 4, 5]) await expect(file(index, "Expand")).toHaveCount(1);
+  await expect(page.getByText("row 0", { exact: true })).toHaveCount(2);
+
+  await file(1, "Collapse").click();
+  await page
+    .getByRole("button", { name: "Show 500 more lines (701 not shown). src/file0.ts" })
+    .click();
+  await expect(page.getByText("row 0", { exact: true })).toHaveCount(3);
+  await page.getByRole("button", { name: "Show the last 201 lines. src/file0.ts" }).click();
+  await expect(page.getByText("row 299", { exact: true })).toHaveCount(3);
+  await expect(page.getByRole("button", { name: /^Show / })).toHaveCount(0);
+});
+
 test("opens all Settings tabs at a narrow phone width and returns to chats", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/");
