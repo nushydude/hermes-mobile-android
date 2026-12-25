@@ -62,22 +62,7 @@ try {
     } finally { Pop-Location }
 
     if ($Release) {
-        $apk = Join-Path $androidRoot 'app/build/outputs/apk/release/app-release.apk'
-        $buildTools = Get-ChildItem -LiteralPath (Join-Path ($env:ANDROID_HOME ?? $env:ANDROID_SDK_ROOT) 'build-tools') -Directory |
-            Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object { [version]$_.Name } | Select-Object -Last 1
-        if (-not $buildTools) { throw 'Android build tools not found.' }
-        $dexRoot = Join-Path $workspaceRoot ".artifacts/release-check-$([guid]::NewGuid().ToString('N'))"
-        New-Item -ItemType Directory -Path $dexRoot | Out-Null
-        try {
-            $archive = [IO.Compression.ZipFile]::OpenRead($apk)
-            try {
-                $archive.Entries | Where-Object { $_.FullName -match '^classes\d*\.dex$' } | ForEach-Object {
-                    [IO.Compression.ZipFileExtensions]::ExtractToFile($_, (Join-Path $dexRoot $_.Name))
-                }
-            } finally { $archive.Dispose() }
-            & node (Join-Path $PSScriptRoot 'release-check.mjs') $apk $dexRoot $buildTools.FullName
-            if ($LASTEXITCODE -ne 0) { throw 'The release APK does not match the approved contents.' }
-        } finally { Remove-Item -LiteralPath $dexRoot -Recurse }
+        & (Join-Path $PSScriptRoot 'check-apk.ps1') -ApkPath (Join-Path $androidRoot 'app/build/outputs/apk/release/app-release.apk')
     } else {
         foreach ($module in $modules) {
             $suites = @(Get-ChildItem -Path (Join-Path $appRoot "modules/$module/android/build/test-results/testDebugUnitTest/TEST-*.xml") |

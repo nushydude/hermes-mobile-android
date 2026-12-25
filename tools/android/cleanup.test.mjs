@@ -140,7 +140,7 @@ test(
 );
 
 test(
-  "Preview verifies the staged signer before replacing an existing APK",
+  "Preview checks the staged APK before replacing an existing one",
   { skip: process.platform !== "win32" },
   (t) => {
     const { root, scripts } = fixture(t);
@@ -150,15 +150,12 @@ test(
     writeFileSync(key, "synthetic");
     copyFileSync(new URL("build.ps1", import.meta.url), join(scripts, "build.ps1"));
     writeFileSync(join(scripts, "prebuild.mjs"), "process.exit(0);");
-    const sdk = join(root, "sdk");
-    writeFileSync(join(scripts, "env.ps1"), `$env:ANDROID_HOME = '${sdk.replaceAll("'", "''")}'`);
+    writeFileSync(join(scripts, "env.ps1"), "");
     const android = join(root, "app", "android");
     const outputDir = join(android, "app", "build", "outputs", "apk", "release");
     const manifestDir = join(android, "app", "src", "main");
-    const buildTools = join(sdk, "build-tools", "1");
     mkdirSync(outputDir, { recursive: true });
     mkdirSync(manifestDir, { recursive: true });
-    mkdirSync(buildTools, { recursive: true });
     writeFileSync(join(android, "gradlew.bat"), "@exit /b 0\r\n");
     writeFileSync(
       join(android, "app", "build.gradle"),
@@ -170,11 +167,13 @@ test(
       '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.RECORD_AUDIO" /></manifest>',
     );
     const fingerprint = "a".repeat(64);
-    const signer = join(buildTools, "apksigner.bat");
-    writeFileSync(
-      signer,
-      `@echo Signer #1 certificate SHA-256 digest: ${fingerprint}\r\n@echo Number of signers: 1\r\n@exit /b 0\r\n`,
-    );
+    const check = (condition) =>
+      writeFileSync(
+        join(scripts, "check-apk.ps1"),
+        `param([string]$ApkPath, [string]$ExpectedSignerSha256)
+$new = (Get-Content -LiteralPath $ApkPath -Raw) -eq 'new'
+if (-not ($new -and $ExpectedSignerSha256 -eq '${fingerprint}' -and ${condition})) { throw 'Refused' }`,
+      );
     const artifacts = join(root, ".artifacts");
     mkdirSync(artifacts);
     const output = join(artifacts, "hermes-mobile-preview.apk");
@@ -188,26 +187,77 @@ test(
       "-ExpectedPreviewSignerSha256",
       fingerprint,
     ];
-    assert.equal(runPowerShell(join(scripts, "build.ps1"), ...args).status, 0);
+    check("$false");
+    const refused = runPowerShell(join(scripts, "build.ps1"), ...args);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /Refused/);
+    assert.equal(readFileSync(output, "utf8"), "old");
+    check("$true");
+    const published = runPowerShell(join(scripts, "build.ps1"), ...args);
+    assert.equal(published.status, 0, published.stderr);
     assert.equal(readFileSync(output, "utf8"), "new");
-    writeFileSync(
-      signer,
-      `@echo V3.0 Signer: certificate SHA-256 digest: ${fingerprint}\r\n@echo Number of signers: 1\r\n@exit /b 0\r\n`,
-    );
-    assert.equal(runPowerShell(join(scripts, "build.ps1"), ...args).status, 0);
-    writeFileSync(output, "old");
-    writeFileSync(signer, "@exit /b 1\r\n");
-    assert.equal(runPowerShell(join(scripts, "build.ps1"), ...args).status, 1);
-    assert.equal(readFileSync(output, "utf8"), "old");
-    writeFileSync(
-      signer,
-      `@echo Signer #1 certificate SHA-256 digest: ${"b".repeat(64)}\r\n@echo Number of signers: 1\r\n@exit /b 0\r\n`,
-    );
-    assert.equal(runPowerShell(join(scripts, "build.ps1"), ...args).status, 1);
-    assert.equal(readFileSync(output, "utf8"), "old");
     assert.deepEqual(
       readdirSync(artifacts).filter((name) => name.endsWith(".tmp")),
       [],
     );
+  },
+);
+
+test(
+  "the APK check needs a valid signature, and hands over the certificate, file list and classes",
+  { skip: process.platform !== "win32" },
+  (t) => {
+    const { root, scripts } = fixture(t);
+    copyFileSync(new URL("check-apk.ps1", import.meta.url), join(scripts, "check-apk.ps1"));
+    const sdk = join(root, ".toolchain", "android-sdk");
+    mkdirSync(join(root, ".toolchain", "java"), { recursive: true });
+    writeFileSync(join(scripts, "env.ps1"), `$env:ANDROID_HOME = '${sdk.replaceAll("'", "''")}'`);
+    for (const version of ["9.0.0", "36.0.0", "37.0.0-rc1"])
+      mkdirSync(join(sdk, "build-tools", version), { recursive: true });
+    const buildTools = join(sdk, "build-tools", "36.0.0");
+    const seen = join(root, "seen.json");
+    writeFileSync(
+      join(scripts, "release-check.mjs"),
+      `import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+const [apk, folder, tools, signer] = process.argv.slice(2);
+const read = (name) => readFileSync(folder + "/" + name, "utf8").trim();
+writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ apk, tools, signer,
+  signerReport: read("signer.txt"), files: read("files.txt").split(/\\r?\\n/),
+  dex: readdirSync(folder + "/dex") }));
+process.exit(signer ? 1 : 0);`,
+    );
+    const apk = join(root, "my [new] app.apk");
+    const zip = `Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::Open($env:APK, 'Create')
+foreach ($name in 'classes.dex', 'classes2.dex', 'assets/classes3.dex') { $archive.CreateEntry($name).Open().Dispose() }
+$archive.Dispose()`;
+    writeFileSync(join(root, "zip.ps1"), zip.replace("$env:APK", `'${apk.replaceAll("'", "''")}'`));
+    assert.equal(runPowerShell(join(root, "zip.ps1")).status, 0);
+    const check = (...more) =>
+      runPowerShell(join(scripts, "check-apk.ps1"), "-ApkPath", apk, ...more);
+    const left = () => readdirSync(join(root, ".artifacts"));
+
+    const signer = join(buildTools, "apksigner.bat");
+    writeFileSync(signer, "@echo DOES NOT VERIFY\r\n@exit /b 1\r\n");
+    const invalid = check();
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /signature is not valid[^]*DOES NOT VERIFY/);
+    assert.deepEqual(left(), []);
+
+    writeFileSync(signer, "@echo Number of signers: 1\r\n@exit /b 0\r\n");
+    const passed = check();
+    assert.equal(passed.status, 0, passed.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(seen, "utf8")), {
+      apk,
+      tools: buildTools,
+      signer: "",
+      signerReport: "Number of signers: 1",
+      files: ["classes.dex", "classes2.dex", "assets/classes3.dex"],
+      dex: ["classes.dex", "classes2.dex"],
+    });
+    const other = check("-ExpectedSignerSha256", "b".repeat(64));
+    assert.equal(other.status, 1);
+    assert.equal(JSON.parse(readFileSync(seen, "utf8")).signer, "b".repeat(64));
+    assert.deepEqual(left(), []);
   },
 );

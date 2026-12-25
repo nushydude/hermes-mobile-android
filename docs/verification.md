@@ -33,7 +33,8 @@ The checks use synthetic data. Initial provisioning may download dependencies, b
 | `npm run build:android:bundle` | Export the Android JavaScript bundle and assets into `.artifacts/bundle`. |
 | `npm run test:android` | Generate or refresh the Android project and run the JVM suites of the four local modules. The Place Visits database tests use Robolectric with a real SQLite database. The end of the output counts the tests in each class. |
 | `npm run test:android -- -Offline` | Run the same Android tasks with cached tooling and dependencies. Add `-SkipPrebuild` to leave the generated Android project unchanged; the run stops if that project is out of date. |
-| `npm run test:android:release` | Build the shrunk arm64 release APK without the Preview key. Fail when its permissions differ from [`release-expectations.json`](../tools/android/release-expectations.json), or when shrinking removed a constructor that a library calls by name. |
+| `npm run test:android:release` | Build the shrunk arm64 release APK without the Preview key, and fail when it does not match the [release contents](#release-contents). |
+| `npm run android:check-apk` | Make the same comparison for a finished APK: `.artifacts/hermes-mobile-preview.apk`, or another one after `-- -ApkPath <path>`. Takes a few seconds and changes nothing. |
 | `npm run android:preview` | Package a standalone arm64 Android Preview APK on Windows. See [signing](development.md#signing-and-update-identity) before building for an existing install. |
 
 Android checks and APK builds use a single-use Gradle JVM and compile Kotlin in-process so
@@ -118,10 +119,22 @@ intent delivery and URI grant lifetime.
 
 ## Release contents
 
+The release build, the Preview build and `npm run android:check-apk` all make this check. It fails when:
+
+- the application ID or version differs from `app/app.json`, or the processor type is not arm64;
+- there is not exactly one signer, or it has another certificate than the expected one;
+- the APK is debuggable, for tests only, or could send unencrypted traffic;
+- the permissions, the components that other apps can start, the actions, links and share types these
+  accept, the foreground services or the bundled fonts differ from
+  [`release-expectations.json`](../tools/android/release-expectations.json) in either direction;
+- the JavaScript bundle or a native library is missing, or shrinking removed a constructor that a
+  library calls by name.
+
+To accept a change, edit the list with the reason the app needs it. Add a class to `constructors` when
+a library creates it by name.
+
 `npm run test:android:release` takes several minutes and needs the NDK. The APK is signed with a
-development key, so do not install it over the Preview app. To accept a new permission, add it to
-[`release-expectations.json`](../tools/android/release-expectations.json) with the reason the app
-needs it. Add a class to `constructors` when a library creates it by name.
+development key, so do not install it over the Preview app.
 
 The check reads the APK. It does not start the app, so a release still needs the
 [APK checks](#apk-checks) and a phone. The Android Keystore, geofences and scheduled work also
@@ -177,30 +190,22 @@ read auth.json, print raw credential-bearing errors or mutate personal sessions.
 
 ## APK checks
 
-After the [guarded Preview command](development.md#build-modes) succeeds, inspect the exact APK
-you intend to retain or install. The packaging command verifies the staged signature and expected
-certificate before replacing the previous Preview. The checks below establish the full release identity.
-Use Android SDK Build Tools and Command-line Tools. Replace `<version>` with the installed
-build-tools version.
+The [guarded Preview command](development.md#build-modes) compares the staged APK with the
+[release contents](#release-contents) before it replaces the previous Preview. It prints the application
+ID, version, size, SHA-256 and signing certificate as a table for the release record.
+
+If you retain or install a copy, check that exact file from the checkout it was built from:
 
 ```powershell
-. tools/android/env.ps1
-$apk = (Resolve-Path .artifacts/hermes-mobile-preview.apk).Path
-$buildTools = Join-Path $env:ANDROID_HOME 'build-tools/<version>'
-Get-Item -LiteralPath $apk | Select-Object Name, Length
-Get-FileHash -LiteralPath $apk -Algorithm SHA256
-& (Join-Path $buildTools 'apksigner.bat') verify --verbose --print-certs $apk
-& (Join-Path $buildTools 'aapt.exe') dump badging $apk
-apkanalyzer manifest print $apk
-apkanalyzer files list $apk
+npm run android:check-apk -- -ApkPath '<path to the APK>'
 ```
 
-Confirm the signature, expected certificate for in-place updates, application ID, versionName,
-versionCode, ABI and embedded JavaScript. Inspect the packaged manifest for disabled cleartext,
-`RECORD_AUDIO`, the remoteMessaging service and share intent exports. Check the required Ionicons
-font and the native modules relevant to the release. Record source identity, results, APK hash and
-verified teardown. Credential scans should output match counts only. Keep local evidence under
-`.artifacts/` and portable facts in [release records](releases/README.md).
+The expected certificate is the one of the installed Preview. Use `-ExpectedSignerSha256` for
+another one.
+
+The check does not start the app or look for credentials. Scan the APK for credentials separately,
+and output match counts only. Record source identity, results and verified teardown. Keep local
+evidence under `.artifacts/` and portable facts in [release records](releases/README.md).
 
 ## Place visits pilot
 

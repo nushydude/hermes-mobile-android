@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
-import { Feather } from "@expo/vector-icons";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "./diffParser";
 import { showMore } from "./textParts";
@@ -135,8 +135,8 @@ function DiffFileCard({
         onPress={() => setExpanded((prev) => !prev)}
         style={({ pressed }) => [styles.header, pressed && styles.headerPressed]}
       >
-        <Feather
-          name={expanded ? "chevron-down" : "chevron-right"}
+        <Ionicons
+          name={expanded ? "chevron-down" : "chevron-forward"}
           size={15}
           color={colors.muted}
         />
@@ -253,8 +253,8 @@ export function DiffView({ diff, notice, compact = false, defaultExpanded }: Dif
           }}
           style={({ pressed }) => [styles.copyButton, pressed && styles.copyButtonPressed]}
         >
-          <Feather
-            name={copied ? "check" : "copy"}
+          <Ionicons
+            name={copied ? "checkmark" : "copy-outline"}
             size={13}
             color={copied ? colors.accent : colors.muted}
           />

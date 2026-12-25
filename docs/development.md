@@ -94,8 +94,8 @@ key. Store signing material securely outside Git and keep it outside directories
 cleanup can remove. Dedicated production signing would need a migration decision covering in-place
 updates and retained local data. [ADR 0010](adr/0010-android-packaging-and-signing.md)
 
-Before installation, verify APK signature/certificate, application ID/versionCode/versionName,
-embedded JS, TLS settings, permissions, native share export and the single required icon font.
+Before installation, run `npm run android:check-apk` on the exact APK. It verifies the certificate,
+application ID and version, embedded JavaScript, TLS setting, permissions, exports and icon font.
 Use `adb install -r`; never uninstall/clear data to force an update. Wait for Success after any
 owner-side Play Protect step. [APK verification](verification.md#apk-checks) · [Release records](releases/README.md)
 
@@ -103,8 +103,10 @@ owner-side Play Protect step. [APK verification](verification.md#apk-checks) · 
 
 - Keep the Room constructor R8 rule in app.json; it repairs the observed notification startup crash.
 - Keep `RECORD_AUDIO`; image-picker's microphonePermission=false can remove it globally.
-- Voice background recording/playback remain disabled; only remoteMessaging is declared as a foreground service.
-- Import Ionicons directly; the vector-icons barrel previously bundled unnecessary fonts.
+- Voice never records in the background. A typed reply that is read aloud plays on there only when the
+  owner turns that on. expo-audio declares a mediaPlayback foreground service for it, besides Notifee's
+  remoteMessaging service for alerts.
+- Import Ionicons directly; the vector-icons barrel bundles the fonts of 19 icon sets. The release check rejects them.
 - Preserve MarkdownIt/linkify compatibility; do not force an incompatible transitive major version.
 - Review dependency advisories against the lockfile and the affected runtime or build path before
   changing dependency versions.

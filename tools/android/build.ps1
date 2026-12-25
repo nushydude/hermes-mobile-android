@@ -65,23 +65,7 @@ try {
         try {
             Copy-Item -LiteralPath $sourceApk -Destination $stagedApk
             if ($Variant -eq 'Preview') {
-                $signer = Get-ChildItem -LiteralPath (Join-Path $env:ANDROID_HOME 'build-tools') -Directory |
-                    Sort-Object Name -Descending |
-                    ForEach-Object { Join-Path $_.FullName 'apksigner.bat' } |
-                    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
-                    Select-Object -First 1
-                if (-not $signer) { throw 'Android apksigner is unavailable.' }
-                $signerOutput = & $signer verify --verbose --print-certs $stagedApk 2>&1
-                if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
-                $digests = @($signerOutput | ForEach-Object {
-                    if ($_ -match '^(?:Signer #\d+|V[0-9.]+ Signer):?\s+certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$') { $Matches[1].Replace(':', '') }
-                })
-                $counts = @($signerOutput | ForEach-Object {
-                    if ($_ -match '^Number of signers:\s*(\d+)\s*$') { [int]$Matches[1] }
-                })
-                if ($counts.Count -ne 1 -or $counts[0] -ne 1 -or $digests.Count -eq 0 -or @($digests | Where-Object { $_ -ine $ExpectedPreviewSignerSha256 }).Count -gt 0) {
-                    throw 'APK signer does not match the expected Preview certificate.'
-                }
+                & (Join-Path $PSScriptRoot 'check-apk.ps1') -ApkPath $stagedApk -ExpectedSignerSha256 $ExpectedPreviewSignerSha256
             }
             [System.IO.File]::Move($stagedApk, (Join-Path $artifactRoot $outputName), $true)
         } finally {
