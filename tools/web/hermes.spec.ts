@@ -50,6 +50,25 @@ test("keeps an edited chat draft when navigating to Home and back", async ({ pag
   await expect(message).toHaveValue("Review the preview on a narrow screen");
 });
 
+test("copies a chat into a new one from Context X-Ray", async ({ page }) => {
+  await page.goto("/?offline");
+  await openDesign(page);
+  await page.getByRole("button", { name: "Context X-Ray" }).click();
+  const branch = page.getByRole("button", { name: "Branch into a new chat" });
+  await branch.click();
+  const failed = page.getByRole("dialog").filter({ hasText: "Could not branch this chat" });
+  await failed.getByRole("button", { name: "OK" }).click();
+  await expect(page.getByRole("heading", { name: "Context X-Ray" })).toBeVisible();
+  await afterDoubleTapTime(page);
+  await doubleTapSpot(page, branch);
+  await expect(
+    page.getByRole("button", { name: /^Chat settings for Design review #2/ }),
+  ).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await expect(page.getByRole("button", { name: /^Open Design review/ })).toHaveCount(2);
+});
+
 test("omits earlier history controls in a short conversation", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /Open Design review/ }).click();

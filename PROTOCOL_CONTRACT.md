@@ -295,6 +295,9 @@ chats of later pages stay until the owner pulls down.
 archive that it just made (also not yet run against a live gateway), but cannot list archived chats. `include_hidden` is about sessions hidden
 with `session.set_hidden`.
 
+Branch, **from the Hermes source, not from a live gateway**: the `branch` mutation is allowed while
+a turn runs. The copy ends before that turn. It is refused after an unknown execution or during a compression.
+
 Approval scopes, **from the contract types, not from a live gateway**: `ApprovalChoice` is `once`,
 `session`, `always` or `deny`, and a request carries `pattern_key`, `allow_session` and
 `allow_permanent`. The app therefore says that `session` and `always` cover commands of the same kind.

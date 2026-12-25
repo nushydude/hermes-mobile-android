@@ -613,6 +613,15 @@ describe("undo", () => {
     vi.unstubAllGlobals();
   });
 
+  it("returns what Hermes changed also when the list cannot be read afterwards", async () => {
+    mocks.storedRows = [{ id: "s", title: "Chat" }];
+    const manager = await start();
+    mocks.clients.at(-1)!.mutate = async () => ({ branched_session_id: "copy" });
+    mocks.listHook = async () => Promise.reject(new Error("busy"));
+    expect(await manager.mutate("s", "branch", {})).toEqual({ branched_session_id: "copy" });
+    manager.dispose();
+  });
+
   it("archives a chat of a later page at once and puts it back", async () => {
     const page = Array.from({ length: 200 }, (_, n) => ({ id: `p${n}`, last_active_at: 900 - n }));
     const old = { id: "old", title: "Old", last_active_at: 5 };

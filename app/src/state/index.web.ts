@@ -961,7 +961,18 @@ export const appManager = {
     }
     return unavailable() as Promise<T>;
   },
-  mutate: unavailable,
+  mutate: async (id: string, operation: string, _payload?: unknown): Promise<any> => {
+    if (operation !== "branch") return unavailable();
+    if (unreachable()) throw new Error("Hermes is not reachable");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const row = state.sessions.find((session) => session.id === id)!;
+    const copy = { ...row, id: `${id}-branch`, title: `${row.title} #2` };
+    update({
+      sessions: [copy, ...state.sessions],
+      chats: { ...state.chats, [copy.id]: { ...state.chats[id], running: false } },
+    });
+    return { branched_session_id: copy.id };
+  },
   send: async (
     id: string,
     text: string,

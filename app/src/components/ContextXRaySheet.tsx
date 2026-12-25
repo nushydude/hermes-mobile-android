@@ -10,7 +10,7 @@ import {
 } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { JsonRpcGatewayError } from "@hermes-mobile/protocol";
-import { appManager } from "../state";
+import { appManager, useAppStore } from "../state";
 import { colors } from "../theme";
 import {
   formatContextXRay,
@@ -20,6 +20,8 @@ import {
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
 import { describeError } from "./describeError";
+import { showError } from "./showError";
+import { singleTap } from "./tapGuard";
 
 export interface ContextXRaySheetProps {
   visible: boolean;
@@ -61,6 +63,54 @@ function cachePillColors(state: PromptCacheState): { bg: string; fg: string } {
   }
 }
 
+function BranchCard({
+  sessionId,
+  busy,
+  setBusy,
+  isCurrent,
+  onClose,
+}: {
+  sessionId: string;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  isCurrent: () => boolean;
+  onClose: () => void;
+}) {
+  const running = useAppStore((s) => !!s.chats[sessionId]?.running);
+  const branch = async () => {
+    let opening = false;
+    setBusy(true);
+    try {
+      const { branched_session_id: copy } = await appManager.mutate(sessionId, "branch", {});
+      // Without the sheet, the copy is only in the list of chats.
+      if (typeof copy !== "string" || !isCurrent()) return;
+      opening = true;
+      onClose();
+      await appManager.openSession(copy);
+    } catch (error) {
+      if (opening) showError("Could not open the new chat", error);
+      else if (isCurrent()) showError("Could not branch this chat", error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card style={styles.sectionCard}>
+      <Text style={ui.label}>Branch</Text>
+      <Text style={ui.muted}>
+        Copies this chat into a new one, so that you can try something else. This chat stays as it
+        is.{running ? " What Hermes is doing now is not copied." : ""}
+      </Text>
+      <Button
+        secondary
+        label={busy ? "Branching…" : "Branch into a new chat"}
+        disabled={busy}
+        onPress={singleTap(() => void branch())}
+      />
+    </Card>
+  );
+}
+
 export function ContextXRaySheet({
   visible,
   sessionId,
@@ -73,6 +123,7 @@ export function ContextXRaySheet({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [confirmCompress, setConfirmCompress] = useState(false);
   const [compressing, setCompressing] = useState(false);
+  const [branching, setBranching] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const visibleRef = useRef(visible);
@@ -192,7 +243,7 @@ export function ContextXRaySheet({
       title="Context X-Ray"
       onClose={onClose}
       onBack={confirmCompress ? () => setConfirmCompress(false) : undefined}
-      closeDisabled={compressing}
+      closeDisabled={compressing || branching}
     >
       <ScrollView
         style={styles.scroll}
@@ -418,6 +469,13 @@ export function ContextXRaySheet({
             <Text style={ui.muted}>No context data available for this session.</Text>
           </Card>
         )}
+        <BranchCard
+          sessionId={sessionId}
+          busy={branching}
+          setBusy={setBranching}
+          isCurrent={() => isCurrent(sessionId, endpointEpoch)}
+          onClose={onClose}
+        />
       </ScrollView>
     </Sheet>
   );

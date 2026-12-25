@@ -3309,7 +3309,8 @@ export class AppManager {
       void this.refreshSessions().catch(() => {});
       return result;
     }
-    await this.refreshSessions();
+    // The change is made, also when the list cannot be read again now.
+    await this.refreshSessions().catch(() => {});
     return result;
   };
   /** Archives a chat and returns what undoes it. Hermes sends no list of archived chats. */

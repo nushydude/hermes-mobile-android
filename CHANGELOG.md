@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Branch button (BL-072):** **Context** in a chat now has **Branch into a new chat**, which until now needed the typed `/branch`. The copy opens at once and the first chat stays as it is.
 - **Browser tests for requests and the queue (BL-041):** The tests now follow every answer to an approval, a question, a password and a code to Hermes, also after a failed try, and cancel, steer and discard queued messages. The browser preview draws Android's own dialogs, so the tests see each question and error message that the phone would show.
 - **App lock (BL-046):** Anyone who held the unlocked phone could read the chats and approve commands. **Settings → Chats → App lock** now asks for your fingerprint, face or PIN when you open Hermes, or come back after a minute, and keeps your chats out of the app switcher. It is off until you turn it on. Alerts and the widget are not behind it.
 - **One command checks a finished APK (BL-048):** The checks before a release were a list to do by hand. `npm run android:check-apk` now compares an APK with the app's version, the expected certificate and approved lists of permissions, exported parts, links and share types, and prints the facts for the release record. The Preview and release builds run it too. It found 18 unused icon fonts in the APK, which are gone.
