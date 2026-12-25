@@ -9,6 +9,7 @@ import { colors } from "./src/theme";
 import { SetupScreen } from "./src/screens/SetupScreen";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { setupNotifications } from "./src/notifications";
+import { watchTemporaryFiles } from "./src/temporaryFiles";
 import { startConnectionGrace } from "./src/components/useConnectionGrace";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { SecureRequestModal } from "./src/components/SecureRequestModal";
@@ -38,6 +39,7 @@ function Screens() {
     startConnectionGrace();
   }, []);
   useEffect(() => setupNotifications(), []);
+  useEffect(() => watchTemporaryFiles(), []);
   const initialize = () => {
     setInitFailed(false);
     void appManager.initialize().then(

@@ -1035,6 +1035,22 @@ export class AppManager {
       }),
     );
   };
+  /** Whether a draft shows this local file, also a draft of a gateway that is not connected. */
+  isDraftImage = async (uri: string): Promise<boolean> => {
+    await this.initialize();
+    // The folder can have a second address, and each file has a name of its own.
+    const name = uri.slice(uri.lastIndexOf("/"));
+    const shown = Object.values(this.state.chats).some((chat) =>
+      chat.draftAttachments?.some((image) => image.uri.endsWith(name)),
+    );
+    if (shown || [...this.pendingCaches.values()].some(({ data }) => data.includes(name)))
+      return true;
+    const saved = await this.db!.getFirstAsync<object>(
+      "SELECT 1 FROM app_cache WHERE instr(value, ?) > 0",
+      name,
+    );
+    return !!saved;
+  };
   /** Removes what this phone keeps of a gateway that is not connected. */
   eraseSavedGateway = (origin: string) =>
     this.queueMutation(async () => {

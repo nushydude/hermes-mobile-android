@@ -1,7 +1,10 @@
+import { AppState } from "react-native";
 import { Directory, type File, Paths } from "expo-file-system";
+import { appManager } from "./state";
 
 /** Photos, recordings and spoken replies in the app's cache folder. */
 const OURS = /^(?:hermes-.*|ImagePicker|ImageManipulator|Audio)$/;
+const ours = () => new Directory(Paths.cache).list().filter(({ name }) => OURS.test(name));
 /** Leaves out the files in `keep`, given by their address. */
 export function eraseTemporaryFiles(keep: string[] = []) {
   const erase = (entry: File | Directory) => {
@@ -9,5 +12,31 @@ export function eraseTemporaryFiles(keep: string[] = []) {
       entry.list().forEach(erase);
     else if (!keep.includes(entry.uri)) entry.delete();
   };
-  for (const entry of new Directory(Paths.cache).list()) if (OURS.test(entry.name)) erase(entry);
+  for (const entry of ours()) erase(entry);
+}
+
+const HOUR = 60 * 60_000;
+/**
+ * Deletes what no draft shows any more: sent and removed images, and what a crash left behind. A
+ * recent file can still be on its way into a draft.
+ */
+export async function sweepTemporaryFiles() {
+  const before = Date.now() - HOUR;
+  const sweep = async (entry: File | Directory): Promise<void> => {
+    try {
+      if (entry instanceof Directory) for (const child of entry.list()) await sweep(child);
+      else if ((entry.modificationTime ?? Infinity) < before)
+        if (!(await appManager.isDraftImage(entry.uri))) entry.delete();
+    } catch {
+      // Something else deleted it first. The other files must still go.
+    }
+  };
+  for (const entry of ours()) await sweep(entry);
+}
+/** Whenever the app goes to the background, because then nobody waits for the disk. */
+export function watchTemporaryFiles(): () => void {
+  const subscription = AppState.addEventListener("change", (state) => {
+    if (state === "background") void sweepTemporaryFiles().catch(() => {});
+  });
+  return () => subscription.remove();
 }

@@ -323,6 +323,29 @@ describe("erasing a gateway", () => {
     expect(await app.manager.savedGateways()).toEqual([]);
   });
 
+  it("knows the draft images of every gateway, and forgets those of an erased one", async () => {
+    const image = (name: string) => ({
+      uri: `file:///data/user/0/app/cache/ImagePicker/${name}`,
+      path: `/${name}`,
+      mime: "image/jpeg",
+    });
+    await use(A, "");
+    await app.manager.setDraftAttachments("chat", [image("a.jpg")]);
+    await app.manager.disconnect();
+    await use(B, "");
+    await app.manager.setDraftAttachments("chat", [image("b.jpg"), image("removed.jpg")]);
+    await app.manager.setDraftAttachments("chat", [image("b.jpg")]);
+    // Android can give the same folder another address.
+    const isDraftImage = (name: string) =>
+      app.manager.isDraftImage(`file:///data/data/app/cache/ImagePicker/${name}`);
+    expect(await isDraftImage("a.jpg")).toBe(true);
+    expect(await isDraftImage("b.jpg")).toBe(true);
+    expect(await isDraftImage("removed.jpg")).toBe(false);
+    await app.eraseGateway(A);
+    expect(await isDraftImage("a.jpg")).toBe(false);
+    expect(await isDraftImage("b.jpg")).toBe(true);
+  });
+
   it("forgets a save that failed and would have been tried again", async () => {
     await use(A, "");
     m.whileSavingToken = () => {
