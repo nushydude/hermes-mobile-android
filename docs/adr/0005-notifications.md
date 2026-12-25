@@ -25,6 +25,8 @@ links when the app is closed. The two paths are independent. The PC hook uses a 
 queue and does not include prompt or reply content. An external account, including Firebase, requires
 the owner's separate choice.
 
+[ADR 0014](0014-notification-library.md) proposes a replacement for Notifee, which is archived.
+
 ## Alternatives
 
 A local-only foreground connection cannot guarantee delivery while the app is closed or killed.
