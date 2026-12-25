@@ -67,12 +67,12 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | `/?scenario=not-started` | A new chat that failed to start: Home row, Retry and Discard. |
 | `/?scenario=setup` | Connection setup, with another gateway's saved data. The token `good` connects. |
 | `/?scenario=token-rejected` | A rejected token: Retry and connection setup on Home and in a chat. |
-| `/?scenario=approvals` | Approvals with each risk level and a question, answered from Chat or the Inbox. Add `&limits` for requests that run out of time. |
+| `/?scenario=approvals` | Approvals with each risk level and a question, answered from Chat or the Inbox. Add `&limits` for requests that run out of time, `&questions` for two questions that are locked one by one, or `&unconfirmed` to keep an answered request until the page event `hermes-fixture-prompt-gone`. |
 | `/?scenario=lock`, or `&lock` after another scenario | The app lock, turned on. The page event `hermes-fixture-lock-answer` with `true` or `false` stands for Android's answer. |
 | `/?scenario=broken-chat` | A chat whose screen fails until `hermesFixtureRepaired` is set, and one message that always fails. |
 | `/?scenario=long-output` | Tool output of 5,000 lines, a wide and a narrow table, and code with long lines. |
 | `/?scenario=many-chats` | 450 stored chats, of which Home loads 200 at a time. |
-| `/?scenario=queued-edit` | Two queued messages to edit, cancel or replace. Add `&many=1` for five. The page event `hermes-fixture-queue-start` starts the first one. |
+| `/?scenario=queued-edit` | Two queued messages to edit, cancel or replace. Add `&many=1` for five, or `&unknown` for one that Hermes may have started. The page event `hermes-fixture-queue-start` starts the first one. |
 | `/?scenario=recovery` | Local work outside the loaded session inventory. |
 | `/?scenario=streaming` | A reply that streams in. The page event `hermes-fixture-delta` adds text, and `hermesFixtureRenders()` counts renders. |
 | `/?scenario=refused` | A message and a queued edit that Hermes refused. |
@@ -81,7 +81,9 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | `/?scenario=typed-audio` | Typed-reply audio controls backed by synthetic playback. |
 | `/?scenario=places` | Place Visits. Add `&recovery=sync` or set the recovery value to `connection`, `permission`, `pairing`, `capture` or `tls`. |
 
-The page event `hermes-fixture-back` stands for Android Back. These scenarios exercise shared screen behaviour with in-memory adapters. The browser suite uses
+The page event `hermes-fixture-back` stands for Android Back. With `&offline`, every other answer to a request
+and every other cancel fails. The preview draws Android's own dialogs itself, so tests find them by the role
+`dialog`. These scenarios exercise shared screen behaviour with in-memory adapters. The browser suite uses
 a fresh loopback server on port 4173 and fails on unexpected external requests, WebSockets,
 uncaught browser exceptions or console errors. Android runtime acceptance covers location after
 reboot, permissions, native audio, share intents and TalkBack.

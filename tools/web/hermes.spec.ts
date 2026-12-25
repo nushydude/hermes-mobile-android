@@ -670,13 +670,11 @@ test("the result of a slash command stays in its chat until it is dismissed", as
   await page.getByRole("button", { name: "Dismiss /status" }).click();
   await expect(page.getByText("Tokens  1,200")).toHaveCount(0);
 
-  const said: string[] = [];
-  page.on("dialog", (dialog) => {
-    said.push(dialog.message());
-    void dialog.accept();
-  });
   await run("/unknown");
-  await expect.poll(() => said).toEqual(["Could not send\n\nUnavailable in the browser preview"]);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Could not send" })).toBeVisible();
+  await expect(dialog.getByText("Unavailable in the browser preview")).toBeVisible();
+  await dialog.getByRole("button", { name: "OK" }).click();
   await expect(input).toHaveValue("/unknown");
 });
 
@@ -692,23 +690,22 @@ test("a rejected token offers Retry and connection setup on Home and in a chat",
   page,
 }) => {
   await page.clock.install();
-  const opened: string[] = [];
-  page.on("dialog", (dialog) => {
-    opened.push(dialog.message());
-    void dialog.accept();
-  });
+  const openSetup = async () => {
+    await page.getByRole("button", { name: "Open connection setup" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText(/^Connection setup is unavailable/)).toBeVisible();
+    await dialog.getByRole("button", { name: "OK" }).click();
+  };
   await page.goto("/?scenario=token-rejected");
   await expect(page.getByRole("button", { name: /Open Design review/ })).toBeVisible();
   // Connection problems stay hidden for the first ten seconds.
   await page.clock.fastForward(10_000);
   await expect(page.getByText(/^Token rejected\. Retry, or set up/)).toBeVisible();
-  await page.getByRole("button", { name: "Open connection setup" }).click();
-  expect(opened).toHaveLength(1);
+  await openSetup();
 
   await page.getByRole("button", { name: /Open Design review/ }).click();
   await expect(page.getByText("Token rejected", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Open connection setup" }).click();
-  expect(opened).toHaveLength(2);
+  await openSetup();
   await page.getByRole("button", { name: "Retry connection" }).click();
   await expect(page.getByText("Token rejected", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Open connection setup" })).toHaveCount(0);
@@ -865,17 +862,19 @@ test("honors cancel before pausing and allows explicit re-enabling", async ({ pa
   const pause = page.getByRole("button", { name: "Pause automatic stops" });
   const enable = page.getByRole("button", { name: "Enable automatic stops" });
 
-  page.once("dialog", (dialog) => dialog.dismiss());
+  const answer = (name: string) => page.getByRole("dialog").getByRole("button", { name }).click();
+
   await pause.click();
+  await answer("Cancel");
   await expect(pause).toBeVisible();
   await expect(enable).toHaveCount(0);
 
-  page.once("dialog", (dialog) => dialog.accept());
   await pause.click();
+  await answer("Pause");
   await expect(enable).toBeVisible();
 
-  page.once("dialog", (dialog) => dialog.accept());
   await enable.click();
+  await answer("Enable");
   await expect(pause).toBeVisible();
 });
 
@@ -896,13 +895,14 @@ test("requires both location grants and a separate recording consent", async ({ 
   await automatic.getByRole("button", { name: "Allow precise location" }).click();
   await expect(enable).toHaveCount(0);
 
-  page.once("dialog", (dialog) => dialog.accept());
+  const answer = (name: string) => page.getByRole("dialog").getByRole("button", { name }).click();
   await automatic.getByRole("button", { name: "Allow background location" }).click();
+  await answer("Continue");
   await expect(enable).toBeVisible();
   await expect(automatic.getByText("Recording off", { exact: true })).toBeVisible();
 
-  page.once("dialog", (dialog) => dialog.accept());
   await enable.click();
+  await answer("Enable");
   await expect(automatic.getByText("Recording on", { exact: true })).toBeVisible();
 });
 
@@ -1541,6 +1541,80 @@ test("editing a queued message replaces it and keeps the draft", async ({ page }
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
+test("cancels, steers and discards queued messages", async ({ page }) => {
+  const resolved: unknown[] = [];
+  await page.exposeFunction("recordResolve", (detail: unknown) => resolved.push(detail));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-resolve", (event) =>
+      (window as any).recordResolve((event as CustomEvent).detail),
+    ),
+  );
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/?scenario=queued-edit&many&unknown&offline");
+  await openDesign(page);
+  const action = (name: string) => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+
+  await page.getByRole("button", { name: "5 queued messages" }).click();
+
+  // A failed cancel leaves the message in the queue and says so.
+  await action("Cancel. Book the room").click();
+  await expect(dialog.getByRole("heading", { name: "Could not cancel" })).toBeVisible();
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await expect(page.getByText("Queued: Book the room")).toBeVisible();
+  await action("Cancel. Book the room").click();
+  await expect(page.getByText("Queued: Book the room")).toHaveCount(0);
+  await expect(page.getByText("Queued: Draft the agenda")).toBeVisible();
+
+  await action("Steer. Invite the team").click();
+  await expect(page.getByText("Steered: Invite the team")).toBeVisible();
+  await expect(page.getByText("Queued: Invite the team")).toHaveCount(0);
+  await expect(page.getByText("Queued: Draft the agenda")).toBeVisible();
+
+  // Hermes may have started this one, so it is only removed after a second look.
+  await expect(page.getByText("Delivery uncertain: Tell the team")).toBeVisible();
+  const discard = action("Discard unknown. Tell the team");
+  await discard.click();
+  await expect(
+    dialog.getByText("Hermes may already have started it.", { exact: false }),
+  ).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(discard).toBeVisible();
+  expect(resolved).toEqual([]);
+  await discard.click();
+  await dialog.getByRole("button", { name: "Discard" }).click();
+  await expect(discard).toHaveCount(0);
+  expect(resolved).toEqual([{ session_id: "design", admission_id: "q9", execution_generation: 2 }]);
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(
+    "Keep this draft",
+  );
+});
+
+test("a code request shows what is typed and accepts a pasted code", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-secret", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  await page.goto("/?scenario=secure-requests&code");
+  await expect(page.getByRole("heading", { name: "2FA code requested" })).toBeVisible();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("example.test")).toBeVisible();
+  await expect(dialog.getByText("Sent by text message.")).toBeVisible();
+  await expect(dialog.getByText(/more waiting/)).toHaveCount(0);
+  const code = page.getByLabel("2FA code requested for Design review");
+  await expect(code).not.toHaveAttribute("type", "password");
+  await page.evaluate(() => navigator.clipboard.writeText("  123 456\n"));
+  await page.getByRole("button", { name: "Paste code" }).click();
+  await expect(code).toHaveValue("123 456");
+  await page.getByRole("button", { name: "Submit" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(answers).toEqual([{ id: 3, value: "123 456" }]);
+});
+
 test("a withdrawn request does not pass its typing or taps to the next one", async ({ page }) => {
   const answers: unknown[] = [];
   await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
@@ -1902,6 +1976,9 @@ test("undoes an archive and the discard of a refused message or edit", async ({ 
   await expect(page.getByText("Archived “Travel planning”")).toBeVisible();
   await expect(chat).toHaveCount(0);
   await undo.click(); // fails, so the offer stays
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Could not undo" })).toBeVisible();
+  await dialog.getByRole("button", { name: "OK" }).click();
   await expect(undo).toBeEnabled();
   await expect(chat).toHaveCount(0);
   await undo.click();
@@ -2066,6 +2143,142 @@ test("approvals and questions send one plain answer from Chat and from the Inbox
   await page.getByRole("button", { name: "Skip" }).dblclick();
   await expect(answer).toHaveCount(0);
   expect(answers).toEqual([{ promptId: "ask-1", answer: "" }]);
+});
+
+test("every answer to an approval or question reaches Hermes, also after a failed try", async ({
+  page,
+}) => {
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-prompt-answer", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  for (const place of ["Chat", "Inbox"]) {
+    answers.length = 0;
+    await page.goto("/?scenario=approvals&offline");
+    if (place === "Inbox") await page.getByRole("button", { name: /Open attention inbox/ }).click();
+    else await openDesign(page);
+    const root = place === "Inbox" ? page.getByRole("dialog") : page;
+    const deny = root.getByRole("button", { name: "Deny" });
+    const session = root.getByRole("button", { name: "Allow for this chat" });
+
+    // The request stays, and says what went wrong.
+    await afterDoubleTapTime(page);
+    await session.click();
+    await expect(root.getByRole("alert").getByText("Hermes is not reachable")).toBeVisible();
+    await expect(root.getByText(/^Sent\./)).toHaveCount(0);
+    await expect(deny).toHaveCount(3);
+    expect(answers).toEqual([]);
+    await afterDoubleTapTime(page);
+    await session.click();
+    await expect(deny).toHaveCount(2);
+    await expect(root.getByText("Hermes is not reachable")).toHaveCount(0);
+
+    await afterDoubleTapTime(page);
+    await deny.first().click();
+    await expect(root.getByRole("alert").getByText("Hermes is not reachable")).toBeVisible();
+    await afterDoubleTapTime(page);
+    await deny.first().click();
+    await expect(deny).toHaveCount(1);
+    expect(answers).toEqual([
+      { promptId: "apr-match", answer: "session" },
+      { promptId: "apr-none", answer: "deny" },
+    ]);
+  }
+
+  answers.length = 0;
+  await page.goto("/?scenario=approvals");
+  await page.getByRole("button", { name: /Open Travel planning/ }).click();
+  await page.getByRole("textbox", { name: "Your answer" }).fill("  Trondheim ");
+  await page.getByRole("button", { name: "Answer", exact: true }).click();
+  await expect(page.getByText("Question from Hermes")).toHaveCount(0);
+  expect(answers).toEqual([{ promptId: "ask-1", answer: "Trondheim" }]);
+});
+
+test("an answer that Hermes does not confirm can be sent again after five seconds", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/?scenario=approvals&unconfirmed");
+  await openDesign(page);
+  const sent = page.getByText("Sent. Waiting for Hermes to confirm.");
+  const once = page.getByRole("button", { name: "Allow once" });
+  await expect(once).toHaveCount(3);
+  await once.first().click();
+  await expect(sent).toHaveCount(1);
+  await expect(once.first()).toBeDisabled();
+  await expect(once.last()).toBeEnabled(); // another request
+  await page.clock.fastForward(5_000);
+  await expect(sent).toHaveCount(0);
+  await expect(once.first()).toBeEnabled();
+  await once.first().click();
+  await expect(sent).toHaveCount(1);
+  await page.evaluate(() => {
+    const detail = { sessionId: "design", promptId: "apr-match" };
+    dispatchEvent(new CustomEvent("hermes-fixture-prompt-gone", { detail }));
+  });
+  await expect(once).toHaveCount(2);
+  await expect(sent).toHaveCount(0);
+});
+
+test("a set of questions is locked one by one, or answered at once", async ({ page }) => {
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-prompt-answer", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const place of ["Chat", "Inbox"]) {
+    answers.length = 0;
+    await page.goto("/?scenario=approvals&questions&offline");
+    if (place === "Inbox") await page.getByRole("button", { name: /Open attention inbox/ }).click();
+    else await page.getByRole("button", { name: /Open Travel planning/ }).click();
+    const root = place === "Inbox" ? page.getByRole("dialog") : page;
+    const lock = root.getByRole("button", { name: "Lock" });
+    await expect(lock).toHaveCount(2);
+    await expect(lock.first()).toBeDisabled();
+    await root.getByRole("button", { name: "Oslo" }).click();
+    await lock.first().click();
+    await expect(root.getByRole("alert").getByText("Hermes is not reachable")).toBeVisible();
+    await expect(root.getByText("Locked", { exact: true })).toHaveCount(0);
+    await afterDoubleTapTime(page);
+    await lock.first().click();
+    await expect(root.getByText("Answer locked · 1 question remaining")).toBeVisible();
+    await expect(root.getByText("Locked", { exact: true })).toBeVisible();
+    await expect(lock).toHaveCount(1);
+    await root.getByRole("textbox", { name: "Answer for question 2" }).fill("Three");
+    await afterDoubleTapTime(page);
+    await lock.click();
+    await expect(root.getByRole("alert").getByText("Hermes is not reachable")).toBeVisible();
+    await afterDoubleTapTime(page);
+    await lock.click();
+    await expect(root.getByText("Which city first?")).toHaveCount(0);
+    // The last lock answers the whole request.
+    expect(answers).toEqual([
+      { promptId: "ask-1", questionId: "city", answer: "Oslo" },
+      { promptId: "ask-1", questionId: "days", answer: "Three" },
+    ]);
+    if (place === "Chat")
+      await expect(
+        page.getByRole("button", { name: /^Next request: Design review/ }),
+      ).toBeVisible();
+  }
+
+  answers.length = 0;
+  await page.goto("/?scenario=approvals&questions");
+  await page.getByRole("button", { name: /Open Travel planning/ }).click();
+  const submit = page.getByRole("button", { name: "Submit answers" });
+  await expect(submit).toBeDisabled();
+  await page.getByRole("button", { name: "Bergen" }).click();
+  await page.getByRole("textbox", { name: "Answer for question 2" }).fill(" Three ");
+  await submit.click();
+  await expect(submit).toHaveCount(0);
+  const answer = "Which city first?: Bergen\nHow many days?: Three";
+  expect(answers).toEqual([{ promptId: "ask-1", answer }]);
 });
 
 test("shows the time left on requests, the most urgent first, and moves to the next one", async ({

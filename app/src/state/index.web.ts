@@ -78,7 +78,8 @@ let state: AppState = {
   queuedDrafts: {},
   chatsWithoutUpdates: [],
 };
-const scenario = new URLSearchParams(globalThis.location?.search ?? "").get("scenario");
+const options = new URLSearchParams(globalThis.location?.search ?? "");
+const scenario = options.get("scenario");
 if (scenario === "recovery") {
   state = {
     ...state,
@@ -277,10 +278,13 @@ if (scenario === "queued-edit") {
         pending: [
           queued("q1", "Draft the agenda"),
           queued("q2", "Book the room"),
-          ...(new URLSearchParams(globalThis.location.search).has("many")
+          ...(options.has("many")
             ? ["Invite the team", "Order lunch", "Print the plan"].map((text, n) =>
                 queued(`q${n + 3}`, text),
               )
+            : []),
+          ...(options.has("unknown")
+            ? [{ ...queued("q9", "Tell the team"), status: "unknown" }]
             : []),
         ],
       },
@@ -463,7 +467,7 @@ if (scenario === "saved-images") {
   };
 }
 if (scenario === "approvals") {
-  const limits = new URLSearchParams(globalThis.location?.search ?? "").has("limits");
+  const limits = options.has("limits");
   const prompt = { kind: "approval", execution_generation: 2, choices: ["once", "deny"] };
   const snapshot = (id: string) => ({
     session_id: id,
@@ -501,14 +505,20 @@ if (scenario === "approvals") {
       },
       travel: {
         ...state.chats.travel,
-        ...(limits && { snapshot: snapshot("travel") }),
+        ...((limits || options.has("questions")) && { snapshot: snapshot("travel") }),
         prompts: [
           {
             kind: "clarify",
             prompt_id: "ask-1",
             execution_generation: 2,
-            question: "Which city first?",
-            choices: ["Oslo", "Bergen"],
+            ...(options.has("questions")
+              ? {
+                  questions: [
+                    { qid: "city", question: "Which city first?", choices: ["Oslo", "Bergen"] },
+                    { qid: "days", question: "How many days?" },
+                  ],
+                }
+              : { question: "Which city first?", choices: ["Oslo", "Bergen"] }),
             ...(limits && { expiresAt: Date.now() + 90_000 }),
           },
         ],
@@ -658,25 +668,34 @@ if (scenario === "review-cue" && typeof globalThis.addEventListener === "functio
   });
 }
 const secrets: SecureRequest[] =
-  scenario === "secure-requests"
-    ? [
-        {
-          id: 1,
-          method: "sudo",
-          params: { session_id: "design", command: "sudo apt-get install --yes graphviz" },
-        },
-        {
-          id: 2,
-          method: "secret",
-          params: {
-            session_id: "travel",
-            env_var: "MAPS_API_KEY",
-            prompt: "Needed to look up train times.",
+  scenario !== "secure-requests"
+    ? []
+    : options.has("code")
+      ? [
+          {
+            id: 3,
+            method: "vault.code",
+            params: { session_id: "design", site: "example.test", hint: "Sent by text message." },
           },
-        },
-      ]
-    : [];
-if (secrets.length) state = { ...state, secureRequest: secrets[0], secureWaiting: 1 };
+        ]
+      : [
+          {
+            id: 1,
+            method: "sudo",
+            params: { session_id: "design", command: "sudo apt-get install --yes graphviz" },
+          },
+          {
+            id: 2,
+            method: "secret",
+            params: {
+              session_id: "travel",
+              env_var: "MAPS_API_KEY",
+              prompt: "Needed to look up train times.",
+            },
+          },
+        ];
+if (secrets.length)
+  state = { ...state, secureRequest: secrets[0], secureWaiting: secrets.length - 1 };
 if (secrets.length)
   globalThis.addEventListener("hermes-fixture-withdraw-secret", () => {
     secrets.shift();
@@ -689,6 +708,10 @@ const settleSecret = (request: SecureRequest, value: string) => {
   );
   update({ secureRequest: secrets[0] ?? null, secureWaiting: Math.max(0, secrets.length - 1) });
 };
+/** With `&offline`, every other action fails, as when the connection drops for a moment. */
+let actions = 0;
+const unreachable = () => options.has("offline") && actions++ % 2 === 0;
+const lockedQuestions = new Set<string>();
 const draftVersions = new Map<string, number>();
 const draftOperations = new Map<string, { token: symbol; kind: "send" | "steer" | "btw" }>();
 const draftOpKey = (epoch: number, sessionId: string, version: number) =>
@@ -720,9 +743,11 @@ function dismissWebChatEntry<K extends "btwReplies" | "riskAlerts" | "reviewSumm
 /** Report the answer to the browser test and remove the request at once, so the next one moves up. */
 async function answerPrompt(sessionId: string, promptId: string, answer: unknown): Promise<void> {
   if (scenario !== "approvals") return unavailable();
+  if (unreachable()) throw new Error("Hermes is not reachable");
   const detail = { promptId, answer };
   globalThis.dispatchEvent(new CustomEvent("hermes-fixture-prompt-answer", { detail }));
-  removePrompt(sessionId, promptId);
+  // With `&unconfirmed`, the request stays until the event `hermes-fixture-prompt-gone`.
+  if (!options.has("unconfirmed")) removePrompt(sessionId, promptId);
 }
 function removePrompt(sessionId: string, promptId: string) {
   const chat = state.chats[sessionId];
@@ -883,6 +908,11 @@ export const appManager = {
   getNewChatModelCatalogue: () => null,
   loadNewChatModelCatalogue: unavailable,
   request: async <T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> => {
+    if (scenario === "queued-edit" && method === "prompt.resolve_unknown") {
+      globalThis.dispatchEvent(new CustomEvent("hermes-fixture-resolve", { detail: params }));
+      setQueue((pending) => pending.filter((row) => row.admission_id !== params?.admission_id));
+      return {} as T;
+    }
     if (scenario === "since-you-left") {
       if (method === "subagent.roster") {
         return {
@@ -1084,21 +1114,35 @@ export const appManager = {
     _options?: { expectedGeneration?: number; expectedOrigin?: string; revalidate?: boolean },
   ): Promise<void> => answerPrompt(sessionId, promptId, answer),
   lockClarifyQuestion: async (
-    _sessionId: string,
-    _promptId: string,
-    _questionId: string,
-    _options?: {
+    sessionId: string,
+    promptId: string,
+    questionId: string,
+    {
+      answer,
+    }: {
       answer?: unknown;
       expectedGeneration?: number;
       expectedOrigin?: string;
       revalidate?: boolean;
-    },
+    } = {},
   ): Promise<{
     locked: boolean;
     expired: boolean;
     remaining?: number;
     raw: Record<string, unknown>;
-  }> => unavailable(),
+  }> => {
+    if (scenario !== "approvals") return unavailable();
+    if (unreachable()) throw new Error("Hermes is not reachable");
+    lockedQuestions.add(questionId);
+    const detail = { promptId, questionId, answer };
+    globalThis.dispatchEvent(new CustomEvent("hermes-fixture-prompt-answer", { detail }));
+    const prompt: any = state.chats[sessionId].prompts.find(
+      (row: any) => row.prompt_id === promptId,
+    );
+    const remaining = prompt.questions.length - lockedQuestions.size;
+    if (!remaining) removePrompt(sessionId, promptId);
+    return { locked: true, expired: false, remaining, raw: {} };
+  },
   speakAudio: unavailable,
   uploadImage: unavailable,
   attachDocument: async (
@@ -1106,7 +1150,11 @@ export const appManager = {
     _path: string,
     _kind: "pdf" | "file",
   ): Promise<unknown> => unavailable(),
-  cancelQueued: unavailable,
+  cancelQueued: async (_sessionId: string, admission_id: string) => {
+    if (scenario !== "queued-edit") return unavailable();
+    if (unreachable()) throw new Error("Hermes is not reachable");
+    setQueue((pending) => pending.filter((row) => row.admission_id !== admission_id));
+  },
   discardOutbox: async (id: string) => {
     const { outbox } = state;
     update({ outbox: outbox.filter((item) => item.submission_id !== id) });
@@ -1224,7 +1272,14 @@ export const appManager = {
       release?.();
     }
   },
-  steerQueued: unavailable,
+  steerQueued: async (sessionId: string, admission_id: string) => {
+    if (scenario !== "queued-edit") return unavailable();
+    const chat = state.chats[sessionId];
+    const { text } = chat.pending.find((row: any) => row.admission_id === admission_id) as any;
+    const messages = [...chat.messages, { role: "user", text: `Steered: ${text}`, row_id: 90 }];
+    update({ chats: { ...state.chats, [sessionId]: { ...chat, messages } } });
+    setQueue((pending) => pending.filter((row) => row.admission_id !== admission_id));
+  },
 };
 export function useAppStore(): AppState;
 export function useAppStore<T>(selector: (state: AppState) => T): T;

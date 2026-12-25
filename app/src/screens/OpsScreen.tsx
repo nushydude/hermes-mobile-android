@@ -2,7 +2,6 @@ import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import {
   ActivityIndicator,
   Alert,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -111,14 +110,6 @@ function confirmAction(
   confirmLabel: string,
   onConfirm: () => void,
 ) {
-  if (Platform.OS === "web") {
-    const confirmed =
-      typeof globalThis.confirm === "function"
-        ? globalThis.confirm(`${title}\n\n${message}`)
-        : true;
-    if (confirmed) onConfirm();
-    return;
-  }
   Alert.alert(title, message, [
     { text: "Cancel", style: "cancel" },
     { text: confirmLabel, style: "destructive", onPress: onConfirm },

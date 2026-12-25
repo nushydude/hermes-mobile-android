@@ -4,13 +4,14 @@ import { ChatScreen } from "./src/screens/ChatScreen";
 import { SecureRequestModal } from "./src/components/SecureRequestModal";
 import { AppLockCover, watchAppLock } from "./src/components/AppLockCover";
 import { pressBack } from "./src/components/backStack";
+import { PreviewAlert } from "./src/components/PreviewAlert";
 import { ErrorBoundary, LEAVE_CHAT } from "./src/components/ErrorBoundary";
 import { useAppStore } from "./src/state";
 import { colors } from "./src/theme";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { SetupScreen } from "./src/screens/SetupScreen";
 import { useEffect, useState } from "react";
-import { Text, View } from "react-native";
+import { Alert, Text, View } from "react-native";
 
 // The Android Back button.
 globalThis.addEventListener("hermes-fixture-back", pressBack);
@@ -24,7 +25,7 @@ export default function App() {
   const [setup, setSetup] = useState(scenario === "setup");
   useEffect(() => watchAppLock(), []);
   const explainSetup = () =>
-    globalThis.alert("Connection setup is unavailable in this synthetic browser preview.");
+    Alert.alert("Connection setup is unavailable in this synthetic browser preview.");
   return (
     <SafeAreaProvider>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -63,6 +64,7 @@ export default function App() {
           )}
         </AppLockCover>
         <SecureRequestModal />
+        <PreviewAlert />
       </SafeAreaView>
     </SafeAreaProvider>
   );

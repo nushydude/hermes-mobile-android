@@ -24,18 +24,6 @@ import {
   type PlaceVisitsStatus,
 } from "./placeVisitsNative";
 
-// Browser previews exercise the same actions without native alert dialogs.
-function confirmAction(
-  title: string,
-  message?: string,
-  buttons?: Parameters<typeof Alert.alert>[2],
-) {
-  if (Platform.OS !== "web") return Alert.alert(title, message, buttons);
-  if (globalThis.confirm([title, message].filter(Boolean).join("\n\n"))) {
-    buttons?.findLast((button) => button.style !== "cancel")?.onPress?.();
-  }
-}
-
 function failureMessage(error: unknown) {
   const value = error as { code?: string; message?: string } | null;
   return (
@@ -238,7 +226,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
             color={colors.peach}
             disabled={busy}
             onPress={() =>
-              confirmAction(
+              Alert.alert(
                 "Replace your dashboard pairing?",
                 "If Home Dashboard still shows a paired phone, revoke it before creating a new code. Pairing again clears saved places and unsent visits or readings from this phone.",
                 [
@@ -391,7 +379,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                     style={({ pressed }) => [styles.remove, (busy || pressed) && { opacity: 0.55 }]}
                     disabled={busy}
                     onPress={() => {
-                      confirmAction(
+                      Alert.alert(
                         "Remove place?",
                         "The phone will stop monitoring it. Saved visits expire after 90 days.",
                         [
@@ -482,7 +470,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                     if (status.backgroundGranted) {
                       void perform("places", () => native.setRecording(true));
                     } else {
-                      confirmAction(
+                      Alert.alert(
                         "Record visits while the app is closed?",
                         "In Android Settings, choose Allow all the time for location. Then return here to enable recording.",
                         [
@@ -596,7 +584,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                 color={colors.lavender}
                 disabled={busy}
                 onPress={() => {
-                  confirmAction(
+                  Alert.alert(
                     "Pause automatic stops?",
                     "Unsent readings will be removed from this phone. Manage uploaded history in Home Dashboard.",
                     [
@@ -624,7 +612,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                   label="Allow background location"
                   disabled={busy}
                   onPress={() => {
-                    confirmAction(
+                    Alert.alert(
                       "Allow location in the background?",
                       "In Android Settings, choose Allow all the time for location. Then return here to enable automatic stops.",
                       [
@@ -643,7 +631,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                   label="Enable automatic stops"
                   disabled={busy}
                   onPress={() => {
-                    confirmAction(
+                    Alert.alert(
                       "Enable automatic stops?",
                       "The phone will send coordinates, capture times, and location accuracy to your paired Home Dashboard, including when the app is closed.",
                       [
