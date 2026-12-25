@@ -24,6 +24,14 @@ The initial single-line composer was superseded by the owner's 17 November reque
 grows with wrapped text/newlines and scrolls after its height limit. Enter adds a newline; Send remains
 explicit. Chat actions, loaded-message Find and loaded-inventory filters were later approved.
 
+### Declared dark (26 December 2026)
+
+The palette is dark only, but the app told Android that it follows the phone's theme. On a phone in
+light mode, Android draws its own dialogs light then. `app.json` now declares the dark theme.
+
+A light theme is not planned. It would need a second set of the 20 colours, checked for contrast, and
+a look at each screen, the widget and the voice animation. The owner can ask for it.
+
 ## Alternatives
 
 Exposing every internal event by default makes the chat harder to read. Hiding actual approvals,

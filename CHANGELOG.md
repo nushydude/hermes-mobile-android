@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Android's own dialogs match the dark app (BL-082):** The app has a dark theme only, but told Android to follow the phone's setting, so dialogs could be light.
 - **Documents describe voice as it is (BL-049):** They said that voice shows the transcript for review first. It starts hands-free and sends without a review.
 - **The widget says how old its status is (BL-052):** The widget kept showing **Online** after Android stopped the app, called a long task old while it still ran, and ignored new statuses after an app restart. It now shows the time of its status, and **Last known** once that is 15 minutes old.
 - **An error in a location event no longer closes the app (BL-061):** An unexpected error while Android delivered a reading, an arrival or a restart ended the whole app. It is now contained, and the other part of the same event still runs.
