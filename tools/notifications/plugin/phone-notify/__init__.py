@@ -173,12 +173,13 @@ class Notifier:
     def cron_failed(self, **kw):
         raw_sid = kw.get("session_id")
         sid = raw_sid if self._identity(raw_sid) else None
-        raw_jid = kw.get("run_id") or kw.get("job_id") or kw.get("id")
-        jid = raw_jid if self._identity(raw_jid) else None
-        seq = "cron-" + secrets.token_hex(16)  # without an ID, only the retries share it
+        # A job ID stays the same for every run, so it cannot tell a second failure from a repeat.
+        raw_run = kw.get("run_id")
+        run = raw_run if self._identity(raw_run) else None
+        seq = "cron-" + secrets.token_hex(16)  # without a run ID, only the retries share it
         tags = "warning"
-        if jid is not None:
-            cron_hash = self._correlation_digest(sid or "", "cron", jid)
+        if run is not None:
+            cron_hash = self._correlation_digest(sid or "", "cron", run)
             seq = f"cron-{cron_hash}"
             tags = f"warning,hermes-event:cron:{cron_hash}"
         meta = {"priority": "high", "tags": tags}
@@ -186,14 +187,11 @@ class Notifier:
         if title:
             meta["title"] = title
         with self.lock:
-            if sid is not None or jid is not None:
-                key = ("cron_failed", sid, jid)
-                if key in self.seen:
-                    return
-                if self._enqueue(("publish", sid, seq, meta, "Hermes scheduled job failed")):
-                    self._remember(self.seen, key)
-            else:
-                self._enqueue(("publish", None, seq, meta, "Hermes scheduled job failed"))
+            key = ("cron_failed", sid, run)
+            if run is not None and key in self.seen:
+                return
+            if self._enqueue(("publish", sid, seq, meta, "Hermes scheduled job failed")) and run is not None:
+                self._remember(self.seen, key)
 
     def subagent_failed(self, **kw):
         raw_sid = kw.get("session_id")

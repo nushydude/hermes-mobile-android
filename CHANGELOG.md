@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Each failure of a scheduled job can alert (BL-060):** The PC hook took a second failure of the same job for a repeat when no run ID was sent. The hook contract now lists the two failure hooks, and says that the installed Hermes does not send them yet.
 - **Less work for each key and each alert (BL-063):** Typing saves drafts at most twice a second instead of at every key. What was typed last is saved when you leave the app or change the gateway. Alerts no longer create their channels again or clean the list of shown alerts every time.
 - **The screen stays on during voice (BL-038):** Android could turn the screen off while a hands-free conversation listened or waited for Hermes, which paused it, and while a reply was read aloud, which stopped it. The screen may turn off again when you pause or close it, or when it fails. It may also turn off while a reply is read if **Keep reading when screen locks** is on.
 - **Deny no longer opens a chat later (BL-084):** Android kept the press, so the next start of the app could jump to that chat.

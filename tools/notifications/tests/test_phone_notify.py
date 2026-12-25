@@ -267,6 +267,18 @@ class Tests(unittest.TestCase):
         self.assertTrue(reqs[1].get_header("Title").isascii())
         self.assertEqual(reqs[1].get_header("Click"), "hermesmobile://session/sess-9")
 
+    def test_each_failure_of_a_job_alerts_when_no_run_id_is_sent(self):
+        for ids in ({"job_id": "nightly"}, {"id": "nightly"}, {"session_id": "cron-session", "job_id": "nightly"}):
+            with self.subTest(ids=ids):
+                n = plugin.Notifier(start=False)
+                for _ in range(3):
+                    n.cron_failed(**ids)
+                items = [n.queue.get_nowait() for _ in range(n.queue.qsize())]
+                self.assertEqual(len(items), 3)
+                self.assertEqual(len({item[2] for item in items}), 3)  # none replaces another on the phone
+                self.assertEqual({item[1] for item in items}, {ids.get("session_id")})
+                self.assertNotIn("nightly", repr(items))
+
     def test_distinct_events_same_session_have_distinct_opaque_correlation_ids(self):
         n = plugin.Notifier(start=False)
         n.post_llm(session_id="sess-shared", turn_id="turn-secret-42", user_message="hello")

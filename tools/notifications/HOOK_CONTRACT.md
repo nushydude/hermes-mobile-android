@@ -7,11 +7,27 @@ cover current instructions. [Notification setup](../../NOTIFICATIONS.md)
 
 ## Hooks and eligibility
 
-`register(ctx)` registers `on_human_input_request`, `on_human_input_resolved`, `post_llm_call`, and `on_session_end` through `ctx.register_hook`. `tools/human_input_hooks.py` supplies `kind`, `request_id`, `session_id`, `session_key`, `platform`, redacted `prompt`, and on resolution `outcome`. The plugin does not transmit prompt, command, outcome, reply, history, or credentials. It requires a session ID, request ID, and kind approval, clarify, or sudo. It sends a generic message and on resolution queues a clear for the same sequence. Missing IDs are dropped.
+`register(ctx)` registers `on_human_input_request`, `on_human_input_resolved`, `post_llm_call`, and `on_session_end` through `ctx.register_hook`, and the two hooks in [Failures of scheduled jobs and background tasks](#failures-of-scheduled-jobs-and-background-tasks). `tools/human_input_hooks.py` supplies `kind`, `request_id`, `session_id`, `session_key`, `platform`, redacted `prompt`, and on resolution `outcome`. The plugin does not transmit prompt, command, outcome, reply, history, or credentials. It requires a session ID, request ID, and kind approval, clarify, or sudo. It sends a generic message and on resolution queues a clear for the same sequence. Missing IDs are dropped.
 
 `agent/turn_finalizer.py` calls `post_llm_call` **once after the tool loop**, not once per tool step, with `session_id`, `task_id`, `turn_id`, `user_message`, `assistant_response`, history, model, platform and token. It fires only when there is a final response and the turn is not interrupted. `on_session_end` carries `session_id`, `task_id`, `turn_id`, `completed`, `failed`, `interrupted`, `turn_exit_reason`, model and platform. This plugin emits successful notifications only when the two events pair by session and turn. A failed or interrupted end emits a generic ended notification even when the post hook never fired, unless an earlier post hook identified an explicit automatic slash form. End events without a recognized status are ignored. Duplicate keys are remembered only in bounded per-process memory, not across processes or restarts.
 
 A literal `/loop` or `/heartbeat` user message is suppressed. The source also generates heartbeat prompts through `_run_prompt_submit` using an internal submission ID, but this ID/origin is not in these hook payloads (`tui_gateway/session_notifications.py`). The hook does not establish an origin flag for loop, heartbeat, background or subagent turns. The finalizer logs an agent `_turn_origin` for fork turns but does not include it in either hook. A session source cannot reliably identify the origin of an individual turn within that same session. Detached persistence-disabled forks suppress the inspected final hooks themselves, but not every possible automatic/subagent path is proven covered. Human-input hooks also lack turn origin, so their automatic-turn filtering cannot be guaranteed. Failures and interruptions without a post hook have no user message available for filtering; generic notifications may therefore be noisy; live origin characterization is required before claiming the requested noise filter is complete.
+
+## Failures of scheduled jobs and background tasks
+
+`register(ctx)` also asks for `on_cron_failed` and `on_subagent_failed`, and goes on without them if
+Hermes refuses. **Hermes does not send them:** the source installed on 26 December 2026 (`062877be89`)
+has neither name. It stores an unknown hook with a warning and never calls it. So these two alerts do
+not arrive. The names are not in `provides_hooks` of `plugin.yaml` for the same reason. A scheduled job
+that runs an agent and fails can still alert as an ended turn, through `on_session_end`.
+
+If a Hermes version sends them, the plugin reads only these fields. Both alerts have high priority and
+open **Ops**, or the chat if a session ID is sent.
+
+| Hook | Alert | Fields | Repeats |
+| --- | --- | --- | --- |
+| `on_cron_failed` | "Hermes scheduled job failed" | `run_id`, `session_id`, `session_title` | One alert for each run ID. Without one, every call alerts, because a job ID is the same for each run |
+| `on_subagent_failed` | "Hermes background task failed" | `task_id` or `subagent_id` or `id`, `session_id`, `session_title` | One alert for each session and task. Without either, every call alerts |
 
 ## Transport and privacy
 
