@@ -985,7 +985,10 @@ export const appManager = {
   dismissReviewSummary: (sessionId: string, id?: string): void => {
     dismissWebChatEntry(sessionId, "reviewSummaries", id);
   },
-  stop: unavailable,
+  stop: async (sessionId: string) => {
+    const chat = state.chats[sessionId];
+    if (chat) update({ chats: { ...state.chats, [sessionId]: { ...chat, running: false } } });
+  },
   setConversationMode: unavailable,
   respondApproval: async (
     sessionId: string,

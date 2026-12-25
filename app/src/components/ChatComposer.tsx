@@ -435,6 +435,7 @@ export function ChatComposer({
       releaseDraftOperation();
     }
   }
+  const canStop = !!chat?.running && connection === "ready";
   // What was added last, and what belongs to the input, is at the end.
   const showEnd = () => notices.current?.scrollToEnd({ animated: false });
   return (
@@ -513,9 +514,11 @@ export function ChatComposer({
             accessibilityLiveRegion="polite"
             style={{
               flexDirection: "row",
+              flexWrap: "wrap",
+              justifyContent: "flex-end",
               alignItems: "center",
-              gap: 10,
-              paddingHorizontal: 8,
+              gap: 8,
+              paddingHorizontal: 4,
               paddingVertical: 5,
             }}
           >
@@ -529,7 +532,7 @@ export function ChatComposer({
                   color={status.tone === "warning" ? colors.warning : colors.accent}
                 />
               ))}
-            <View style={{ flex: 1 }}>
+            <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 100 }}>
               {status && (
                 <>
                   <Text
@@ -736,6 +739,20 @@ export function ChatComposer({
             >
               <Ionicons name="add" size={26} color={colors.accent} />
             </Pressable>
+            {/* Beside the input, which is always in view, and away from Send. */}
+            {canStop && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Stop turn"
+                onPress={singleTap(
+                  () =>
+                    void appManager.stop(id).catch((e) => Alert.alert("Could not stop", String(e))),
+                )}
+                style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
+              >
+                <Ionicons name="stop-circle-outline" size={28} color={colors.danger} />
+              </Pressable>
+            )}
             <MessageInput
               key={`${endpointEpoch}:${id}:${queuedDraft?.admission_id ?? ""}`}
               inputRef={messageInput}

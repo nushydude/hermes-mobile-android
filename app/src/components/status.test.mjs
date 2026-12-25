@@ -78,11 +78,8 @@ test("chat feedback follows actual send, run and queue state", () => {
   assert.equal(chatStatus(base), null);
   assert.equal(chatStatus({ ...base, submitting: true })?.label, "Sending");
   assert.equal(chatStatus({ ...base, unsentCount: 1 })?.detail, "1 message waiting for delivery");
-  assert.equal(chatStatus({ ...base, running: true })?.label, "Hermes is working");
-  assert.equal(
-    chatStatus({ ...base, running: true, streaming: true })?.label,
-    "Hermes is responding",
-  );
+  assert.equal(chatStatus({ ...base, running: true })?.label, "Working");
+  assert.equal(chatStatus({ ...base, running: true, streaming: true })?.label, "Responding");
   assert.equal(chatStatus({ ...base, queuedCount: 2 })?.detail, "2 messages waiting");
   assert.equal(chatStatus({ ...base, acceptedCount: 1 })?.label, "Accepted by Hermes");
   assert.equal(chatStatus({ ...base, acceptedCount: 1 })?.spinning, false);
@@ -108,7 +105,7 @@ test("offline and attention states do not claim work is running", () => {
     chatStatus({ ...base, connection: "offline", submitting: true, unsentCount: 1 })?.detail,
     "Preparing request…",
   );
-  assert.equal(chatStatus({ ...base, failedCount: 1, running: true })?.label, "Hermes is working");
+  assert.equal(chatStatus({ ...base, failedCount: 1, running: true })?.label, "Working");
   assert.equal(chatStatus({ ...base, failedCount: 1 })?.label, "Saved item needs attention");
   assert.equal(chatStatus({ ...base, connection: "auth-failed" })?.label, "Token rejected");
   assert.equal(chatStatus({ ...base, connection: "incompatible" })?.label, "Gateway incompatible");

@@ -180,7 +180,7 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
   if (input.running)
     return {
       // The queued messages are listed above this.
-      label: input.streaming ? "Hermes is responding" : "Hermes is working",
+      label: input.streaming ? "Responding" : "Working",
       tone: "active",
       spinning: true,
     };

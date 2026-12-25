@@ -521,6 +521,50 @@ test("keeps a chat that did not start on Home until it is empty and discarded", 
   await expect(row).toHaveCount(0);
 });
 
+test("Stop is beside the message box, in view on a small screen, and one tap stops once", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 420 });
+  await page.goto("/?scenario=steer");
+  await page.getByRole("button", { name: /^Open Design review/ }).click();
+  const stop = page.getByRole("button", { name: "Stop turn" });
+  const at = async (target: Locator) => (await target.boundingBox())!;
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  const [stopAt, inputAt] = [await at(stop), await at(input)];
+  expect(stopAt.x + stopAt.width).toBeLessThanOrEqual(inputAt.x);
+  expect(inputAt.width).toBeGreaterThan(120);
+  // Suggestions, which take the space above the message box, leave it where it is.
+  await input.fill("/");
+  await expect(page.getByRole("button", { name: "/help" })).toBeVisible();
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  expect(await at(stop)).toEqual(stopAt);
+  await input.fill("");
+  await afterDoubleTapTime(page);
+  await stop.click();
+  await expect(stop).toHaveCount(0);
+});
+
+test("Stop stays in view and ignores a double tap while a queued message is edited", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 420 });
+  await page.goto("/?scenario=queued-edit");
+  await page.getByRole("button", { name: /^Open Design review/ }).click();
+  await page.getByRole("button", { name: /^Edit/ }).last().click();
+  const stop = page.getByRole("button", { name: "Stop turn" });
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  const cancel = page.getByRole("button", { name: "Cancel edit" });
+  await afterDoubleTapTime(page);
+  await cancel.click();
+  await stop.click(); // the second tap of a double tap
+  await expect(cancel).toHaveCount(0);
+  await expect(stop).toBeVisible();
+  await afterDoubleTapTime(page);
+  await stop.click();
+  await expect(stop).toHaveCount(0);
+});
+
 test("Home marks a chat that gets no updates", async ({ page }) => {
   await page.goto("/?scenario=no-updates");
   await expect(

@@ -1707,25 +1707,6 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               <Text style={{ color: colors.accent, fontSize: 10 }}>{tasks.length}</Text>
             )}
           </Pressable>
-          {chat?.running && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Stop turn"
-              onPress={() =>
-                void appManager.stop(id).catch((e) => Alert.alert("Could not stop", String(e)))
-              }
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: 24,
-                backgroundColor: colors.surface,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Ionicons name="stop-outline" size={21} color={colors.accent} />
-            </Pressable>
-          )}
         </View>
         {!isProvisionalSessionId(id) && (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>

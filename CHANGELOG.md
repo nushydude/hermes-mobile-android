@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Stop is next to the message box (BL-064):** Stop sat beside Tasks in the chat header, as a small icon that looked the same. It is now a red button beside the message box, in view also when notices, a queue or suggestions fill the space above it. A second tap right after another does nothing. The line that says **Working** needs less space with large text.
 - **Proposed decisions on the notification library and on several gateways (BL-044, BL-081):** Notifee is archived, so [ADR 0014](docs/adr/0014-notification-library.md) proposes a maintained fork. [ADR 0015](docs/adr/0015-one-gateway-at-a-time.md) proposes to stay with one gateway at a time.
 - **Android's own dialogs match the dark app (BL-082):** The app has a dark theme only, but told Android to follow the phone's setting, so dialogs could be light.
 - **Documents describe voice as it is (BL-049):** They said that voice shows the transcript for review first. It starts hands-free and sends without a review.
