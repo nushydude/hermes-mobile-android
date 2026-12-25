@@ -19,6 +19,7 @@ import {
 } from "./contextXRay";
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
+import { describeError } from "./describeError";
 
 export interface ContextXRaySheetProps {
   visible: boolean;
@@ -44,10 +45,6 @@ function isMethodNotFound(error: unknown): boolean {
     return true;
   }
   return false;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 function cachePillColors(state: PromptCacheState): { bg: string; fg: string } {
@@ -119,7 +116,7 @@ export function ContextXRaySheet({
         setUnavailable(true);
         setRaw(null);
       } else {
-        setErrorText(errorMessage(error, "Could not load context breakdown."));
+        setErrorText(describeError(error, "Could not load context breakdown."));
       }
     } finally {
       if (seqRef.current === seq && isCurrent(targetSession, targetEpoch)) {
@@ -169,7 +166,7 @@ export function ContextXRaySheet({
       if (isMethodNotFound(error)) {
         setNotice("Context compression is not supported by this gateway.");
       } else {
-        setNotice(errorMessage(error, "Could not compress context. Try again."));
+        setNotice(describeError(error, "Could not compress context. Try again."));
       }
     } finally {
       if (compressSeqRef.current === opSeq && isCurrent(targetSession, targetEpoch)) {

@@ -565,6 +565,55 @@ test("Stop stays in view and ignores a double tap while a queued message is edit
   await expect(stop).toHaveCount(0);
 });
 
+test("the result of a slash command shows from its first line, also with little space", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 412, height: 592 }); // a phone with its keyboard open
+  await page.goto("/?scenario=steer");
+  await page.getByRole("button", { name: /^Open Design review/ }).click();
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  await input.fill("/status");
+  await expect(page.getByRole("button", { name: "/help" })).toBeVisible();
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: /^Send|^Queue/ }).click();
+  const title = page.getByText("/status", { exact: true });
+  await expect(title).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("Tokens  1,200")).toBeInViewport();
+  await expect(input).not.toBeFocused();
+  // What belongs to the message box is at the end, and shows again when the owner types.
+  await input.fill("/");
+  await expect(page.getByRole("button", { name: "/help" })).toBeInViewport();
+});
+
+test("the result of a slash command stays in its chat until it is dismissed", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Open Design review/ }).click();
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const run = async (command: string) => {
+    await input.fill(command);
+    await afterDoubleTapTime(page);
+    await page.getByRole("button", { name: "Send message" }).click();
+  };
+  await run("/status");
+  await expect(page.getByText("Tokens  1,200")).toContainText("Restart Hermes to use it.");
+  await expect(input).toHaveValue("");
+  await run("/status");
+  await expect(page.getByRole("button", { name: "Dismiss /status" })).toHaveCount(1);
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: /^Open Design review/ }).click();
+  await page.getByRole("button", { name: "Dismiss /status" }).click();
+  await expect(page.getByText("Tokens  1,200")).toHaveCount(0);
+
+  const said: string[] = [];
+  page.on("dialog", (dialog) => {
+    said.push(dialog.message());
+    void dialog.accept();
+  });
+  await run("/unknown");
+  await expect.poll(() => said).toEqual(["Could not send\n\nUnavailable in the browser preview"]);
+  await expect(input).toHaveValue("/unknown");
+});
+
 test("Home marks a chat that gets no updates", async ({ page }) => {
   await page.goto("/?scenario=no-updates");
   await expect(

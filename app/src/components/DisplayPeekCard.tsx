@@ -4,6 +4,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { actionHaptic } from "./haptics";
 import { appManager } from "../state";
 import { colors } from "../theme";
+import { describeError } from "./describeError";
 
 interface DisplayStatusSnapshot {
   running: boolean;
@@ -188,7 +189,7 @@ export function DisplayPeekCard({
         setAutoRefresh(false);
         return;
       }
-      const msg = err instanceof Error && err.message ? err.message : "Could not capture preview";
+      const msg = describeError(err, "Could not capture preview");
       setThumbError(msg);
     } finally {
       if (thumbFlightRef.current === flight) {

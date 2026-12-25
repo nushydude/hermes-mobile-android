@@ -65,6 +65,8 @@ import { age, chatRowLabel, counted } from "../components/chatRow";
 import { connectionMessage, showHomeError } from "../components/status";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { UndoBar, type UndoOffer } from "../components/UndoBar";
+import { describeError } from "../components/describeError";
+import { showError } from "../components/showError";
 
 function normalizeProjectCwd(value: unknown): string {
   if (typeof value !== "string") return "";
@@ -173,7 +175,7 @@ const saveReviewed = (save: () => void) => {
   try {
     save();
   } catch (error) {
-    Alert.alert("Could not save", error instanceof Error ? error.message : String(error));
+    showError("Could not save", error);
   }
 };
 /** Below the chats that are loaded: the next page, or what a search finds among all older chats. */
@@ -572,10 +574,7 @@ function HomeContent({
             actionHaptic();
             void fleetStore.toggleDelegationPause(nextPaused, epoch).catch((e) => {
               if (appManager.getEndpointEpoch() === epoch) {
-                Alert.alert(
-                  "Could not update spawning",
-                  e instanceof Error ? e.message : String(e),
-                );
+                showError("Could not update spawning", e);
               }
             });
           },
@@ -659,10 +658,7 @@ function HomeContent({
         appManager.beginCreateSession(options);
         setCreating(false);
       } catch (error) {
-        Alert.alert(
-          "Could not start chat",
-          error instanceof Error ? error.message : "Gateway is not ready.",
-        );
+        Alert.alert("Could not start chat", describeError(error, "Gateway is not ready."));
       }
       return;
     }
@@ -870,7 +866,7 @@ function HomeContent({
         setSelected(null);
     } catch (e) {
       if (appManager.getEndpointEpoch() !== epoch || selectedRef.current !== target) return;
-      Alert.alert("Could not update session", e instanceof Error ? e.message : "Please try again.");
+      showError("Could not update session", e);
     }
   }
   async function archive() {
@@ -884,11 +880,7 @@ function HomeContent({
       if (appManager.getEndpointEpoch() === epoch)
         setArchived({ text: `Archived “${title}”`, undo });
     } catch (e) {
-      if (appManager.getEndpointEpoch() === epoch)
-        Alert.alert(
-          "Could not archive session",
-          e instanceof Error ? e.message : "Please try again.",
-        );
+      if (appManager.getEndpointEpoch() === epoch) showError("Could not archive session", e);
     }
   }
   return (
@@ -1062,7 +1054,7 @@ function HomeContent({
                     generation === lookupGeneration.current &&
                     epoch === appManager.getEndpointEpoch()
                   )
-                    Alert.alert("Lookup failed", String(e));
+                    showError("Lookup failed", e);
                 });
             }}
           />
@@ -1126,7 +1118,7 @@ function HomeContent({
                 state.connection === "ready" ? fleetStore.refresh(epoch) : Promise.resolve(),
                 state.connection === "ready" ? projectsStore.refresh(epoch) : Promise.resolve(),
               ])
-                .catch((e) => Alert.alert("Refresh failed", String(e)))
+                .catch((e) => showError("Refresh failed", e))
                 .finally(() => setRefreshing(false));
             }}
           />
@@ -1305,7 +1297,7 @@ function HomeContent({
                         : appManager.openLocalRecovery(item.id, endpointEpoch)
                     ).catch((e) => {
                       if (appManager.getEndpointEpoch() === endpointEpoch)
-                        Alert.alert("Could not open session", String(e));
+                        showError("Could not open session", e);
                     });
                   else void appManager.openSession(item.id).catch(() => {});
                 }}
@@ -1872,7 +1864,7 @@ function HomeContent({
                   setRenaming(false);
                   void appManager.mutate(target, "rename", { title }).catch((e) => {
                     if (appManager.getEndpointEpoch() !== epoch) return;
-                    const message = e instanceof Error ? e.message : "Please try again.";
+                    const message = describeError(e);
                     if (
                       selectionGeneration.current === selection &&
                       !appManager.getState().activeSessionId
@@ -1912,10 +1904,7 @@ function HomeContent({
                   setSelected(null);
                   void work.catch((error) => {
                     if (appManager.getEndpointEpoch() === epoch)
-                      Alert.alert(
-                        "Could not update session",
-                        error instanceof Error ? error.message : "Please try again.",
-                      );
+                      showError("Could not update session", error);
                   });
                 }}
               />

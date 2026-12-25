@@ -1,4 +1,5 @@
 import { JsonRpcGatewayError, jsonRpcErrorReason } from "@hermes-mobile/protocol";
+import { describeError } from "./describeError";
 
 export interface SteerUiInput {
   running: boolean;
@@ -101,10 +102,6 @@ export function formatSteerError(error: unknown): string {
     if (reason && reason in STEER_REASON_MESSAGES) {
       return STEER_REASON_MESSAGES[reason];
     }
-    return error.message || "Could not steer this turn.";
   }
-  if (error instanceof Error) {
-    return error.message || "Could not steer this turn.";
-  }
-  return String(error) || "Could not steer this turn.";
+  return describeError(error, "Could not steer this turn.");
 }

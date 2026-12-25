@@ -20,7 +20,10 @@ function strip<T>(value: T): T {
   return result as T;
 }
 
-/** The chats to save on the phone: without the bytes of inline images, which the gateway keeps. */
+/**
+ * The chats to save on the phone: without the bytes of inline images, which the gateway keeps, and
+ * without the result of a slash command, which is about the moment it was given.
+ */
 export function savedChats(chats: Record<string, ChatState>): Record<string, ChatState> {
   return Object.fromEntries(
     Object.entries(chats).map(([id, chat]) => [
@@ -30,6 +33,9 @@ export function savedChats(chats: Record<string, ChatState>): Record<string, Cha
         messages: strip(chat.messages),
         blocks: strip(chat.blocks),
         liveText: strip(chat.liveText),
+        ...(chat.btwReplies && {
+          btwReplies: chat.btwReplies.filter((reply) => reply.kind !== "command"),
+        }),
       },
     ]),
   );

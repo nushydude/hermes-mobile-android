@@ -15,6 +15,7 @@ import {
 } from "../ntfyClient";
 import { setMonitorMode, type MonitorMode } from "../preferences";
 import { colors } from "../theme";
+import { describeError } from "./describeError";
 
 type CardMode = "idle" | "scanning" | "manualEntry" | "replaceChoice";
 
@@ -88,11 +89,7 @@ function NativeNtfyAlertsCard({
     } catch (err) {
       if (!mounted.current) return;
       setMode(onErrorMode);
-      setInlineError(
-        err instanceof Error && err.message
-          ? err.message
-          : "URL must be a private *.ts.net ntfy topic.",
-      );
+      setInlineError(describeError(err, "URL must be a private *.ts.net ntfy topic."));
     } finally {
       if (mounted.current) setBusy(false);
     }

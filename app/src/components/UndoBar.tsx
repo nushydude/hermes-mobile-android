@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { AccessibilityInfo, Alert, Platform, Text, View } from "react-native";
+import { AccessibilityInfo, Platform, Text, View } from "react-native";
 import { settledTap } from "./tapGuard";
 import { Button, ui } from "./UI";
 import { colors } from "../theme";
+import { showError } from "./showError";
 
 export type UndoOffer = { text: string; undo: () => Promise<unknown> };
 
@@ -72,11 +73,7 @@ export function UndoBar({
             .undo()
             .then(
               () => onClose(offer),
-              (error) =>
-                Alert.alert(
-                  "Could not undo",
-                  error instanceof Error ? error.message : String(error),
-                ),
+              (error) => showError("Could not undo", error),
             )
             .finally(() => setUndoing((current) => (current === offer ? null : current)));
         })}

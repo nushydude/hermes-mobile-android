@@ -1,6 +1,7 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { AppState, ChatState, SecureRequest } from "../types";
 import type { CompletionEvent } from "../components/voiceCorrelation";
+import { withCommandResult } from "../components/commandResult";
 import { emptyChat } from "./reducer";
 import { savedChats } from "./savedChats";
 import { conversationDiagnostics } from "./conversationDiagnostics";
@@ -947,7 +948,14 @@ export const appManager = {
     update({ chats, drafts, activeSessionId: null });
   },
   resolvePendingCreate: async (id: string) => id,
-  command: unavailable,
+  command: async (_sessionId: string, name: string, _arg = ""): Promise<unknown> => {
+    if (name !== "status") return unavailable();
+    return {
+      type: "exec",
+      output: "Model   preview\nTokens  1,200",
+      notice: "Restart Hermes to use it.",
+    };
+  },
   sendBtw: async (sessionId: string, text: string, captured?: CapturedDraft): Promise<void> => {
     const trimmed = text.trim();
     if (!trimmed) return;
@@ -975,6 +983,13 @@ export const appManager = {
     } finally {
       release?.();
     }
+  },
+  showCommandResult: (sessionId: string, command: string, text: string): void => {
+    const chat = state.chats[sessionId];
+    if (chat)
+      update({
+        chats: { ...state.chats, [sessionId]: withCommandResult(chat, command, text) },
+      });
   },
   dismissBtw: (sessionId: string, id: string): void => {
     dismissWebChatEntry(sessionId, "btwReplies", id);

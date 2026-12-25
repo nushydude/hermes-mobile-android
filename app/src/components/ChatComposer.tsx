@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Keyboard,
   Pressable,
   ScrollView,
   Text,
@@ -21,6 +22,7 @@ import { ConnectionActions } from "./ConnectionActions";
 import { MessageInput } from "./MessageInput";
 import { unknownPrompts, waitingPrompts } from "./pendingQueue";
 import { QueuedDraftBar, QueuedMessages, queuedDraftStatus } from "./QueuedMessages";
+import { commandText } from "./commandResult";
 import { modelPayload, parseSlash } from "./slash";
 import type { SpeechLease, SpeechOwner } from "./speechOwner";
 import { chatStatus } from "./status";
@@ -31,6 +33,7 @@ import { Button, Card, ui } from "./UI";
 import { useBack } from "./useBack";
 import { UndoBar, type UndoOffer } from "./UndoBar";
 import { useChatReset } from "./useChatReset";
+import { showError } from "./showError";
 
 export type Attachment = { uri: string; path: string; mime: string };
 /** A chat without its streaming text, which changes many times a second and has its own row. */
@@ -104,6 +107,10 @@ export function ChatComposer({
     [discarded, setDiscarded] = useState<UndoOffer | null>(null);
   useBack(steerMode, () => setSteerMode(false));
   const notices = useRef<ComponentRef<typeof ScrollView>>(null);
+  const result = chat?.btwReplies?.findLast((reply) => reply.kind === "command")?.id;
+  const lastResult = useRef({ id, result });
+  const resultTop = useRef(0);
+  const readingResult = useRef(false);
   const submitFlight = useRef<object | null>(null);
   const btwFlight = useRef<object | null>(null);
   const steerFlight = useRef<object | null>(null);
@@ -184,7 +191,7 @@ export function ChatComposer({
     setSubmitting(true);
     void submit(captured)
       .catch((e) => {
-        if (isCurrentChat()) Alert.alert("Could not send", String(e));
+        if (isCurrentChat()) showError("Could not send", e);
       })
       .finally(() => {
         if (submitFlight.current === flight) {
@@ -218,11 +225,7 @@ export function ChatComposer({
   }, [queuedDraft?.admission_id]);
   function submitQueuedDraft() {
     void appManager.submitQueuedDraft(id).catch((e) => {
-      if (isCurrentChat())
-        Alert.alert(
-          "Could not update the queued message",
-          e instanceof Error ? e.message : String(e),
-        );
+      if (isCurrentChat()) showError("Could not update the queued message", e);
     });
   }
   const currentDraft = id ? appManager.captureDraft(id) : null;
@@ -319,7 +322,7 @@ export function ChatComposer({
     void appManager
       .sendBtw(id, trimmed, captured)
       .catch((e) => {
-        if (isCurrentChat()) Alert.alert("Could not send /btw", String(e));
+        if (isCurrentChat()) showError("Could not send /btw", e);
       })
       .finally(() => {
         if (btwFlight.current === flight) {
@@ -360,7 +363,7 @@ export function ChatComposer({
             command: textToSend,
           });
           assertEndpoint();
-          if (isCurrentChat()) Alert.alert("Command", result.output ?? result.warning ?? "Done");
+          appManager.showCommandResult(targetId, "/model", commandText(result));
         } else if (rawName === "branch" || rawName === "compress") {
           const result: any = await appManager.mutate(
             targetId,
@@ -370,11 +373,8 @@ export function ChatComposer({
           assertEndpoint();
           if (result.branched_session_id && isCurrentChat())
             await appManager.openSession(result.branched_session_id);
-          if (rawName === "compress" && result.lines && isCurrentChat())
-            Alert.alert(
-              "Compression preview",
-              Array.isArray(result.lines) ? result.lines.join("\n") : String(result.lines),
-            );
+          if (rawName === "compress")
+            appManager.showCommandResult(targetId, "/compress", commandText(result));
         } else {
           const directive: any = await appManager.command(targetId, rawName, arg);
           assertEndpoint();
@@ -391,8 +391,8 @@ export function ChatComposer({
           } else if (directive.type === "prefill") {
             appManager.replaceCapturedDraft(targetId, capturedForTarget, directive.message ?? "");
             return;
-          } else if ((directive.type === "exec" || directive.type === "plugin") && isCurrentChat())
-            Alert.alert("Command", directive.output ?? directive.notice ?? "Done");
+          } else if (directive.type === "exec" || directive.type === "plugin")
+            appManager.showCommandResult(targetId, `/${rawName}`, commandText(directive));
           else if (directive.type === "alias") {
             appManager.replaceCapturedDraft(
               targetId,
@@ -436,8 +436,22 @@ export function ChatComposer({
     }
   }
   const canStop = !!chat?.running && connection === "ready";
-  // What was added last, and what belongs to the input, is at the end.
-  const showEnd = () => notices.current?.scrollToEnd({ animated: false });
+  // What was added last, and what belongs to the input, is at the end. Only the result of a command
+  // is read from its first line, so it stays there until the owner types again.
+  const showNewest = () =>
+    readingResult.current
+      ? notices.current?.scrollTo({ y: resultTop.current, animated: false })
+      : notices.current?.scrollToEnd({ animated: false });
+  useEffect(() => {
+    const last = lastResult.current;
+    lastResult.current = { id, result };
+    readingResult.current = !!result && last.id === id && last.result !== result;
+    // The keyboard leaves no room for more than a line of it.
+    if (readingResult.current) Keyboard.dismiss();
+  }, [id, result]);
+  useEffect(() => {
+    if (draft) readingResult.current = false;
+  }, [draft]);
   return (
     <>
       {/* Gives way when space is short, so that only the input takes space from the messages. */}
@@ -449,14 +463,18 @@ export function ChatComposer({
         onContentSizeChange={(_width, height) => {
           if (height === noticesHeight) return;
           setNoticesHeight(height);
-          showEnd();
+          showNewest();
         }}
-        onLayout={showEnd}
+        onLayout={showNewest}
         style={{ flexGrow: 0, flexShrink: 1000, minHeight: Math.min(noticesHeight, 60) }}
       >
         <BtwReplyDrawer
           btwReplies={chat?.btwReplies}
           onDismiss={(replyId) => appManager.dismissBtw(id, replyId)}
+          onResultTop={(top) => {
+            resultTop.current = top;
+            if (readingResult.current) showNewest();
+          }}
         />
         {outbox
           .filter((item) => item.error)
@@ -482,7 +500,7 @@ export function ChatComposer({
                   onPress={() =>
                     void appManager
                       .retryOutbox(item.submission_id)
-                      .catch((e) => Alert.alert("Retry failed", String(e)))
+                      .catch((e) => showError("Retry failed", e))
                   }
                 />
                 <Button
@@ -493,7 +511,7 @@ export function ChatComposer({
                       void appManager
                         .discardOutbox(item.submission_id)
                         .then((undo) => undo && setDiscarded({ text: "Message discarded", undo }))
-                        .catch((e) => Alert.alert("Discard failed", String(e))),
+                        .catch((e) => showError("Discard failed", e)),
                   )}
                 />
               </View>
@@ -713,16 +731,12 @@ export function ChatComposer({
                   {
                     text: "Camera",
                     onPress: () =>
-                      void attach(true).catch((e) =>
-                        Alert.alert("Could not attach image", String(e)),
-                      ),
+                      void attach(true).catch((e) => showError("Could not attach image", e)),
                   },
                   {
                     text: "Photos",
                     onPress: () =>
-                      void attach(false).catch((e) =>
-                        Alert.alert("Could not attach image", String(e)),
-                      ),
+                      void attach(false).catch((e) => showError("Could not attach image", e)),
                   },
                 ])
               }
@@ -745,8 +759,7 @@ export function ChatComposer({
                 accessibilityRole="button"
                 accessibilityLabel="Stop turn"
                 onPress={singleTap(
-                  () =>
-                    void appManager.stop(id).catch((e) => Alert.alert("Could not stop", String(e))),
+                  () => void appManager.stop(id).catch((e) => showError("Could not stop", e)),
                 )}
                 style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
               >

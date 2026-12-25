@@ -53,6 +53,7 @@ import {
 import { useAppStore } from "../state";
 import { conversationDiagnostics } from "../state/conversationDiagnostics";
 import { colors, spacing } from "../theme";
+import { showError } from "../components/showError";
 
 type IconName = ComponentProps<typeof Ionicons>["name"];
 
@@ -245,7 +246,7 @@ function ChatPreferences() {
             try {
               setShowActivity(value);
             } catch (e) {
-              Alert.alert("Could not save setting", String(e));
+              showError("Could not save setting", e);
             }
           }}
         />
@@ -264,7 +265,7 @@ function ChatPreferences() {
             try {
               setSpeakReplies(value);
             } catch (e) {
-              Alert.alert("Could not save setting", String(e));
+              showError("Could not save setting", e);
             }
           }}
         />
@@ -276,7 +277,7 @@ function ChatPreferences() {
             try {
               setBackgroundAudio(value);
             } catch (e) {
-              Alert.alert("Could not save setting", String(e));
+              showError("Could not save setting", e);
             }
           }}
         />

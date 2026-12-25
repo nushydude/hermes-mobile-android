@@ -6,6 +6,7 @@ import { colors } from "../theme";
 import { placeVisitsNative } from "./placeVisitsNative";
 import { Sheet } from "./Sheet";
 import { Button, ui } from "./UI";
+import { describeError } from "./describeError";
 
 export const gatewayHost = (origin: string) => {
   try {
@@ -64,7 +65,7 @@ export function EraseGatewaySheet({
       await work();
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Try again.");
+      setError(describeError(e, "Try again."));
       setBusy(false);
     }
   }

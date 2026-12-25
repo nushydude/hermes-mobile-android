@@ -1,6 +1,5 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
 import {
-  Alert,
   Image,
   Linking,
   PixelRatio,
@@ -28,6 +27,7 @@ import { MessageLink, MessageLinkBlock } from "./MessageLinks";
 import { markdownStylesAssistant, markdownStylesUser } from "./markdownStyles";
 import { nodeText, sizeColumns } from "./tableLayout";
 import { ui } from "./UI";
+import { showError } from "./showError";
 
 const CODE_COLORS: Record<CodePart["kind"], string> = {
   plain: colors.text,
@@ -92,7 +92,7 @@ const Code = memo(function Code({
             try {
               setScrollCode(!scrolls);
             } catch (e) {
-              Alert.alert("Could not save setting", String(e));
+              showError("Could not save setting", e);
             }
           })}
       </View>
@@ -202,7 +202,7 @@ function MarkdownImagePlaceholderCard({
               accessibilityLabel={description.openAccessibilityLabel}
               onPress={() =>
                 void Linking.openURL(decision.openableUrl!).catch((e) =>
-                  Alert.alert("Could not open link", String(e)),
+                  showError("Could not open link", e),
                 )
               }
               style={{

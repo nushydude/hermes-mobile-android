@@ -17,6 +17,7 @@ import { countLines } from "./diffParser";
 import { DiffView } from "./DiffView";
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
+import { describeError } from "./describeError";
 
 export interface ChangesSheetProps {
   visible: boolean;
@@ -115,10 +116,6 @@ function isMethodNotFound(error: unknown): boolean {
     return true;
   }
   return false;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 function verificationTone(status: string): { bg: string; fg: string; label: string } {
@@ -245,7 +242,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       setDiffUnavailable(true);
       setDiffResult(null);
     } else {
-      setDiffError(errorMessage(diffSettled.reason, "Could not load session diff."));
+      setDiffError(describeError(diffSettled.reason, "Could not load session diff."));
     }
 
     if (verifySettled.status === "fulfilled") {
@@ -279,7 +276,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
         setCheckpointsUnavailable(true);
         setCheckpoints([]);
       } else {
-        setCheckpointsError(errorMessage(error, "Could not load checkpoints."));
+        setCheckpointsError(describeError(error, "Could not load checkpoints."));
       }
     } finally {
       if (listSeqRef.current === seq && isCurrent(targetSession, targetEpoch)) {
@@ -347,7 +344,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       if (isMethodNotFound(error)) {
         setGitError("Shell execution is not supported by this gateway.");
       } else {
-        setGitError(errorMessage(error, "Could not run git status."));
+        setGitError(describeError(error, "Could not run git status."));
       }
     } finally {
       if (gitSeqRef.current === seq && isCurrent(targetSession, targetEpoch)) {
@@ -380,7 +377,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       if (isMethodNotFound(error)) {
         setPolicyNotice("Edit policy mutation is not supported by this gateway.");
       } else {
-        setPolicyNotice(errorMessage(error, "Could not update edit guardrail."));
+        setPolicyNotice(describeError(error, "Could not update edit guardrail."));
       }
     } finally {
       if (policySeqRef.current === seq && isCurrent(targetSession, targetEpoch)) {
@@ -423,7 +420,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       if (isMethodNotFound(error)) {
         setCheckpointDiffError("Checkpoint diff is not supported by this gateway.");
       } else {
-        setCheckpointDiffError(errorMessage(error, "Could not load checkpoint diff."));
+        setCheckpointDiffError(describeError(error, "Could not load checkpoint diff."));
       }
     } finally {
       if (inspectSeqRef.current === seq && isCurrent(targetSession, targetEpoch)) {
@@ -468,7 +465,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       if (isMethodNotFound(error)) {
         setRestoreNotice("Checkpoint restore is not supported by this gateway.");
       } else {
-        setRestoreNotice(errorMessage(error, "Could not restore checkpoint."));
+        setRestoreNotice(describeError(error, "Could not restore checkpoint."));
       }
     } finally {
       if (restoreSeqRef.current === seq && isCurrent(targetSession, targetEpoch)) {

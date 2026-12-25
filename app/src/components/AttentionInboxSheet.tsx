@@ -7,6 +7,7 @@ import { useCommandRisk } from "./CommandRisk";
 import { RequestAnswer, type LockClarifyOutcome } from "./RequestAnswer";
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
+import { describeError } from "./describeError";
 
 export interface AttentionItem extends AgentRequest {
   sessionId: string;
@@ -87,7 +88,7 @@ function AttentionItemCard({
     try {
       await onRevalidateItem(item);
     } catch (err) {
-      setErrorText(err instanceof Error ? err.message : String(err));
+      setErrorText(describeError(err));
     } finally {
       setChecking(false);
     }

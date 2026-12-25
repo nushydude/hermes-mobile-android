@@ -1,3 +1,4 @@
+import { describeError } from "../components/describeError";
 import { useSyncExternalStore } from "react";
 import { appManager } from "./index";
 
@@ -150,18 +151,8 @@ function isUnsupportedRpcError(error: unknown): boolean {
   return typeof message === "string" && /method not found|-32601/i.test(message);
 }
 
-function errorMessage(error: unknown, fallback = "Unable to refresh ops status"): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (
-    error &&
-    typeof error === "object" &&
-    typeof (error as { message?: unknown }).message === "string" &&
-    (error as { message: string }).message.length > 0
-  ) {
-    return (error as { message: string }).message;
-  }
-  return fallback;
-}
+const errorMessage = (error: unknown, fallback = "Unable to refresh ops status") =>
+  describeError(error, fallback);
 
 function isRealSessionId(raw: unknown): raw is string {
   return typeof raw === "string" && raw.trim().length > 0 && !raw.trim().startsWith("creating:");
@@ -920,7 +911,7 @@ export const opsStore = {
         };
       } catch (refreshErr) {
         if (appManager.getEndpointEpoch() !== epoch) return null;
-        const staleMsg = `${baseMessage} Refresh failed (${errorMessage(refreshErr, "unable to verify")}); process list may be stale.`;
+        const staleMsg = `${baseMessage} The list could not be read again, so it may be old: ${errorMessage(refreshErr, "Hermes did not say why.")}`;
         setState({
           ...state,
           processesStale: true,

@@ -42,6 +42,8 @@ import {
   type GroupItem,
 } from "../state/projectsStore";
 import { colors, spacing } from "../theme";
+import { describeError } from "../components/describeError";
+import { showError } from "../components/showError";
 
 type IconName = ComponentProps<typeof Ionicons>["name"];
 
@@ -121,15 +123,6 @@ function confirmAction(
     { text: "Cancel", style: "cancel" },
     { text: confirmLabel, style: "destructive", onPress: onConfirm },
   ]);
-}
-
-function notifyError(title: string, error: unknown) {
-  const message = error instanceof Error && error.message ? error.message : "Action failed.";
-  if (Platform.OS === "web") {
-    globalThis.alert?.(`${title}\n\n${message}`);
-    return;
-  }
-  Alert.alert(title, message);
 }
 
 export function OpsScreen({
@@ -524,7 +517,7 @@ function CronTab({
                       })
                       .catch((err) => {
                         if (appManager.getEndpointEpoch() !== epoch) return;
-                        notifyError("Could not run job", err);
+                        showError("Could not run job", err);
                       })
                       .finally(() => {
                         setBusyMap((prev) => {
@@ -706,7 +699,7 @@ function ProcessesTab({
                           })
                           .catch((err) => {
                             if (appManager.getEndpointEpoch() !== epoch) return;
-                            notifyError("Could not stop session processes", err);
+                            showError("Could not stop session processes", err);
                           })
                           .finally(() => {
                             setBusyMap((prev) => {
@@ -747,7 +740,7 @@ function ProcessesTab({
                           })
                           .catch((err) => {
                             if (appManager.getEndpointEpoch() !== epoch) return;
-                            notifyError("Could not kill process", err);
+                            showError("Could not kill process", err);
                           })
                           .finally(() => {
                             setBusyMap((prev) => {
@@ -955,7 +948,7 @@ function McpTab({
                   })
                   .catch((err) => {
                     if (appManager.getEndpointEpoch() !== epoch) return;
-                    notifyError("Could not reload MCP", err);
+                    showError("Could not reload MCP", err);
                   })
                   .finally(() => setReloading(false));
               },
@@ -1100,8 +1093,7 @@ function RoomsTab({
         if (appManager.getEndpointEpoch() !== epoch) return;
         setSheetOutcome({
           roomId,
-          message:
-            err instanceof Error && err.message ? err.message : "Could not refresh room state.",
+          message: describeError(err, "Could not refresh room state."),
           ok: false,
         });
       })
@@ -1201,7 +1193,7 @@ function RoomsTab({
                             })
                             .catch((err) => {
                               if (appManager.getEndpointEpoch() !== epoch) return;
-                              notifyError("Could not stop room", err);
+                              showError("Could not stop room", err);
                             })
                             .finally(() => {
                               setBusyMap((prev) => {
@@ -1337,10 +1329,7 @@ function RoomsTab({
                     })
                     .catch((err) => {
                       if (appManager.getEndpointEpoch() !== epoch) return;
-                      const msg =
-                        err instanceof Error && err.message
-                          ? err.message
-                          : "Could not submit room approval decision.";
+                      const msg = describeError(err, "Could not submit room approval decision.");
                       setSheetOutcome({
                         roomId: reviewGroup.id,
                         message: msg,

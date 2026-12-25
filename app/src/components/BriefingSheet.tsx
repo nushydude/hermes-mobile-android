@@ -7,6 +7,7 @@ import { colors } from "../theme";
 import type { SinceYouLeftItem, SinceYouLeftModel } from "./sinceYouLeft";
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
+import { describeError } from "./describeError";
 
 export interface BriefingSheetProps {
   visible: boolean;
@@ -48,10 +49,6 @@ function isMethodNotFound(error: unknown): boolean {
     return true;
   }
   return false;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 function normalizeRecentTitles(titles: string[]): string[] {
@@ -257,7 +254,7 @@ export function BriefingSheet({
         setUnavailable(true);
         setAiBriefing(null);
       } else {
-        setErrorText(errorMessage(error, "Could not generate AI briefing."));
+        setErrorText(describeError(error, "Could not generate AI briefing."));
       }
     } finally {
       if (seqRef.current === seq && isCurrent(targetEpoch)) {

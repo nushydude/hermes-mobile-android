@@ -108,6 +108,7 @@ import {
   RiskAlertBanner,
   TodoProgressPill,
 } from "../components/ChatSupervisionBanners";
+import { showError } from "../components/showError";
 const EMPTY_ALIAS_DRAFTS: Record<string, string> = {};
 type Obj = Record<string, any>;
 type TimelineItem = { key: string; kind: string; value: unknown };
@@ -1134,7 +1135,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       return added;
     } catch (e) {
       if (appManager.getEndpointEpoch() === endpointEpoch && isShown())
-        Alert.alert("Image upload failed", String(e));
+        showError("Image upload failed", e);
       return [];
     } finally {
       if (appManager.getEndpointEpoch() === endpointEpoch && isShown()) setUploading(false);
@@ -1454,11 +1455,11 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                 void appManager
                   .loadOlder(id)
                   .catch((e: unknown) => {
-                    if (isCurrentChat()) Alert.alert("Could not load history", String(e));
+                    if (isCurrentChat()) showError("Could not load history", e);
                   })
                   .finally(() => requestAnimationFrame(() => follow.prependEnd()));
               } catch (e) {
-                if (isCurrentChat()) Alert.alert("Could not load history", String(e));
+                if (isCurrentChat()) showError("Could not load history", e);
               }
             }}
           />
@@ -2276,7 +2277,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                     assertEndpoint();
                     appManager.swapAliasDraft(id, aliasId);
                   } catch (e) {
-                    Alert.alert("Could not restore draft", String(e));
+                    showError("Could not restore draft", e);
                   }
                 }}
               />
@@ -2297,7 +2298,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                 try {
                   setShowActivity(value);
                 } catch (e) {
-                  Alert.alert("Could not save setting", String(e));
+                  showError("Could not save setting", e);
                 }
               }}
             />
@@ -2319,10 +2320,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               closeSettings();
               void appManager.mutate(id, "rename", { title: title.trim() }).catch((error) => {
                 if (appManager.getEndpointEpoch() === endpointEpoch)
-                  Alert.alert(
-                    "Could not rename session",
-                    error instanceof Error ? error.message : "Please try again.",
-                  );
+                  showError("Could not rename session", error);
               });
             }}
           />

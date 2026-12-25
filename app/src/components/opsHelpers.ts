@@ -1,5 +1,6 @@
 import type { OpsProcess } from "../state/opsStore";
 import type { PendingGroupApproval } from "../state/projectsStore";
+import { describeError } from "./describeError";
 
 export interface SessionStopConfirmation {
   title: string;
@@ -77,11 +78,6 @@ export function formatRoomActionPreview(item: PendingGroupApproval): string | nu
 
 export function formatCronToggleError(error: unknown, targetEnabled: boolean): string {
   const verb = targetEnabled ? "resume" : "pause";
-  const reason =
-    error instanceof Error && error.message.trim().length > 0
-      ? error.message.trim()
-      : typeof error === "string" && error.trim().length > 0
-        ? error.trim()
-        : "Gateway request failed";
+  const reason = describeError(error, "Gateway request failed");
   return `Could not ${verb}: ${reason}`;
 }

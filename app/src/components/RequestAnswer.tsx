@@ -14,6 +14,7 @@ import { CommandRisk } from "./CommandRisk";
 import { isSecondTap } from "./tapGuard";
 import { Button, ui } from "./UI";
 import { useBack } from "./useBack";
+import { describeError } from "./describeError";
 
 export interface LockClarifyOutcome {
   locked: boolean;
@@ -69,7 +70,7 @@ export function RequestAnswer({
     try {
       answered = await send();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(describeError(reason));
     }
     setSending(null);
     setSent(answered);

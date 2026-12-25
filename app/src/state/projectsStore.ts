@@ -1,3 +1,4 @@
+import { describeError } from "../components/describeError";
 import { useSyncExternalStore } from "react";
 import { appManager } from "./index";
 
@@ -117,18 +118,8 @@ function isUnsupportedRpcError(error: unknown): boolean {
   return typeof message === "string" && /method not found|-32601/i.test(message);
 }
 
-function errorMessage(error: unknown, fallback = "Unable to refresh projects and rooms"): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (
-    error &&
-    typeof error === "object" &&
-    typeof (error as { message?: unknown }).message === "string" &&
-    (error as { message: string }).message.length > 0
-  ) {
-    return (error as { message: string }).message;
-  }
-  return fallback;
-}
+const errorMessage = (error: unknown, fallback = "Unable to refresh projects and rooms") =>
+  describeError(error, fallback);
 
 function parseProjectCwd(row: Record<string, unknown>): string | undefined {
   const direct =

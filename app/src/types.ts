@@ -65,7 +65,14 @@ export interface ChatState {
     redacted: boolean;
   }>;
   reviewSummaries?: Array<{ id: string; text: string }>;
-  btwReplies?: Array<{ id: string; text: string; ok: boolean; kind: "btw" | "background" }>;
+  btwReplies?: Array<{
+    id: string;
+    text: string;
+    ok: boolean;
+    kind: "btw" | "background" | "command";
+    /** The slash command that gave this result. */
+    command?: string;
+  }>;
   moaStatus?: {
     phase?: string;
     completed?: number;

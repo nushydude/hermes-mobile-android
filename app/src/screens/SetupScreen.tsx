@@ -16,6 +16,7 @@ import { colors } from "../theme";
 import { EraseGatewaySheet, gatewayHost } from "../components/EraseGatewaySheet";
 import { Button, Card, ui } from "../components/UI";
 import { useBack } from "../components/useBack";
+import { describeError } from "../components/describeError";
 
 type Leaving = {
   origin: string;
@@ -70,7 +71,7 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
     } catch (e) {
       Alert.alert(
         "Connection failed",
-        e instanceof Error ? e.message : "Check Tailscale and that the PC is awake.",
+        describeError(e, "Check Tailscale and that the PC is awake."),
       );
     } finally {
       busyRef.current = false;

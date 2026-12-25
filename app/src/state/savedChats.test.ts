@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { withCommandResult } from "../components/commandResult";
 import { emptyChat } from "./reducer";
 import { savedChats } from "./savedChats";
 
@@ -27,6 +28,14 @@ it("saves chats without image bytes and leaves the chats in memory alone", () =>
   expect((saved.messages[0] as any).content[0]).toBe((chat.messages[0] as any).content[0]);
   expect(saved.messages[2]).toBe(text);
   expect(saved.draftAttachments).toBe(chat.draftAttachments);
+});
+
+it("does not save the result of a slash command", () => {
+  const answer = { id: "a", text: "Paris", ok: true, kind: "btw" as const };
+  const chat = withCommandResult({ ...emptyChat(), btwReplies: [answer] }, "/status", "Fine");
+  expect(savedChats({ s: chat }).s.btwReplies).toEqual([answer]);
+  expect(chat.btwReplies).toHaveLength(2);
+  expect("btwReplies" in savedChats({ s: emptyChat() }).s).toBe(false);
 });
 
 it("searches a message once, however often the chat is saved", () => {

@@ -41,6 +41,8 @@ import { maxImageDataLength } from "../components/images";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
 import { canDenyFromAlert, isSettled } from "../notificationCore";
 import { isQuestionPrompt } from "../components/agentRequest";
+import { withCommandResult } from "../components/commandResult";
+import { describeError } from "../components/describeError";
 import { placeVisitsNative } from "../components/placeVisitsNative";
 import { buildVersion } from "../buildVersion";
 import { SECURE_DELETE } from "../secureDelete";
@@ -2266,11 +2268,7 @@ export class AppManager {
       }
     } catch (error) {
       if (!currentRead()) return;
-      const message =
-        error instanceof Error && error.message
-          ? error.message
-          : "Could not confirm transcript history.";
-      recordIncomplete(message);
+      recordIncomplete(describeError(error, "Could not confirm transcript history."));
       if (rethrow) throw error;
     } finally {
       if (this.transcriptReads.get(sessionId) === read) this.transcriptReads.delete(sessionId);
@@ -2749,10 +2747,7 @@ export class AppManager {
           this.setChat(provisionalId, {
             ...current,
             creating: false,
-            createError:
-              error instanceof Error && error.message
-                ? error.message
-                : "Could not start this chat.",
+            createError: describeError(error, "Could not start this chat."),
             // Without an answer, the gateway may have created the chat. A refusal is an answer.
             createOptions:
               error instanceof JsonRpcGatewayError && !created
@@ -4250,6 +4245,10 @@ export class AppManager {
     });
     this.scheduleCache();
   }
+  showCommandResult = (sessionId: string, command: string, text: string): void => {
+    const chat = this.state.chats[sessionId];
+    if (chat) this.setChat(sessionId, withCommandResult(chat, command, text));
+  };
   dismissBtw = (sessionId: string, id: string): void => {
     this.dismissChatEntry(sessionId, "btwReplies", id);
   };
@@ -4293,10 +4292,7 @@ export class AppManager {
       if (current) {
         this.setChat(sessionId, {
           ...current,
-          transcriptSyncError:
-            error instanceof Error && error.message
-              ? error.message
-              : "Could not load earlier messages.",
+          transcriptSyncError: describeError(error, "Could not load earlier messages."),
         });
       }
       throw error;

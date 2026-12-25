@@ -7,18 +7,19 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { Alert, Linking, Pressable, ScrollView, Text } from "react-native";
+import { Linking, Pressable, ScrollView, Text } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { colors } from "../theme";
 import { readLink, type LinkTarget } from "./messageLink";
 import { Sheet } from "./Sheet";
 import { settledTap, singleTap } from "./tapGuard";
 import { Button, ui } from "./UI";
+import { showError } from "./showError";
 
 const OpenLink = createContext<(href: string, text: string) => void>(() => {});
 
 const openAddress = (url: string) =>
-  void Linking.openURL(url).catch((error) => Alert.alert("Could not open link", String(error)));
+  void Linking.openURL(url).catch((error) => showError("Could not open link", error));
 
 /**
  * Opens the links in messages. An agent wrote them, so a link whose text does not say where it leads

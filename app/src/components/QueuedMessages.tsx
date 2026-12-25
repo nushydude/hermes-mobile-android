@@ -11,13 +11,13 @@ import { formatSteerError } from "./steerControls";
 import { settledTap, singleTap } from "./tapGuard";
 import { Button, Card, ui } from "./UI";
 import type { UndoOffer } from "./UndoBar";
+import { showError } from "./showError";
 
 const obj = (value: unknown) =>
   (value && typeof value === "object" ? value : {}) as Record<string, any>;
 const promptText = (value: Record<string, any>) =>
   typeof value.text === "string" ? value.text : "";
-const report = (title: string) => (error: unknown) =>
-  Alert.alert(title, error instanceof Error ? error.message : String(error));
+const report = (title: string) => (error: unknown) => showError(title, error);
 
 type QueueChat = Pick<ChatState, "pending" | "snapshot" | "sessionUnavailable" | "localRecovery">;
 
