@@ -137,59 +137,48 @@ internal object PlaceVisitCapture {
 class PlaceVisitReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != "net.taild39a23.hermesmobile.PLACE_VISIT") return
-    val receivedGeneration = intent.data?.lastPathSegment?.toLongOrNull() ?: return
-    val result = GeofencingEvent.fromIntent(intent) ?: return
-    val pending = goAsync()
-    Thread {
-      try {
-        val store = PlaceVisitStore(context)
-        if (result.hasError()) {
-          store.interrupted(receivedGeneration)?.let { kotlinx.coroutines.runBlocking { PlaceVisitCapture.removeIfGeneration(context,it) } }
-        }
-        else {
-          val dwell = when (result.geofenceTransition) { Geofence.GEOFENCE_TRANSITION_DWELL -> true; Geofence.GEOFENCE_TRANSITION_EXIT -> false; else -> null }
-          if (dwell != null) synchronized(PlaceVisitLock.lock) {
-            if (CredentialStore.read(context) !is CredentialReadResult.Present || PlaceVisitCapture.reason(context) != null) {
-              store.interrupted(receivedGeneration)
-            } else for (fence in result.triggeringGeofences.orEmpty()) {
-              val parts = fence.requestId.split(':', limit = 2)
-              if (parts.size == 2 && parts[0].toLongOrNull() == receivedGeneration) store.event(parts[1],receivedGeneration,dwell,System.currentTimeMillis())
-            }
+    runContained {
+      val receivedGeneration = intent.data?.lastPathSegment?.toLongOrNull() ?: return@runContained
+      val result = GeofencingEvent.fromIntent(intent) ?: return@runContained
+      val store = PlaceVisitStore(context)
+      if (result.hasError()) {
+        store.interrupted(receivedGeneration)?.let { kotlinx.coroutines.runBlocking { PlaceVisitCapture.removeIfGeneration(context,it) } }
+      }
+      else {
+        val dwell = when (result.geofenceTransition) { Geofence.GEOFENCE_TRANSITION_DWELL -> true; Geofence.GEOFENCE_TRANSITION_EXIT -> false; else -> null }
+        if (dwell != null) synchronized(PlaceVisitLock.lock) {
+          if (CredentialStore.read(context) !is CredentialReadResult.Present || PlaceVisitCapture.reason(context) != null) {
+            store.interrupted(receivedGeneration)
+          } else for (fence in result.triggeringGeofences.orEmpty()) {
+            val parts = fence.requestId.split(':', limit = 2)
+            if (parts.size == 2 && parts[0].toLongOrNull() == receivedGeneration) store.event(parts[1],receivedGeneration,dwell,System.currentTimeMillis())
           }
         }
-        PlaceVisitSync.schedule(context)
-      } catch (_: Exception) {
-        // Never crash the process from a background BroadcastReceiver thread.
-      } finally { pending.finish() }
-    }.start()
+      }
+      PlaceVisitSync.schedule(context)
+    }
   }
 }
 
 class PlaceVisitBootReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-    val pending = goAsync()
-    Thread {
+    runContained {
+      // A problem with the visits must not stop the readings from starting again.
+      runCatching { PlaceVisitStore(context).run { interrupted(places().first) } }
+      // Run both reconciliations concurrently within a single <8s budget to stay inside Android's 10s goAsync() limit.
       try {
-        val store = PlaceVisitStore(context)
-        val generation = store.places().first
-        store.interrupted(generation)
-        // Run both reconciliations concurrently within a single <8s budget to stay inside Android's 10s goAsync() limit.
-        try {
-          kotlinx.coroutines.runBlocking {
-            withTimeout(7_000) {
-              coroutineScope {
-                launch { runCatching { PlaceVisitCapture.reconcile(context) } }
-                launch { runCatching { AutomaticReadingCapture.reconcile(context, force = true) } }
-              }
+        kotlinx.coroutines.runBlocking {
+          withTimeout(7_000) {
+            coroutineScope {
+              launch { runCatching { PlaceVisitCapture.reconcile(context) } }
+              launch { runCatching { AutomaticReadingCapture.reconcile(context, force = true) } }
             }
           }
-        } catch (_: Exception) { /* Retry on next foreground. */ }
-        runCatching { PlaceVisitSync.schedule(context) }
-        runCatching { AutomaticReadingSync.schedule(context) }
-      } catch (_: Exception) {
-        // Never crash the process from a background BroadcastReceiver thread.
-      } finally { pending.finish() }
-    }.start()
+        }
+      } catch (_: Exception) { /* Retry on next foreground. */ }
+      runCatching { PlaceVisitSync.schedule(context) }
+      runCatching { AutomaticReadingSync.schedule(context) }
+    }
   }
 }

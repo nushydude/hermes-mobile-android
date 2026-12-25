@@ -204,6 +204,12 @@ internal class AutomaticReadingStore internal constructor(
     )
   }
 
+  /** Returns false when Automatic Stops was turned off, or on again, since [expected]. */
+  fun expire(expected: Long): Boolean = storage.transaction { tx ->
+    prune(tx, clock())
+    AutomaticSyncPolicy.currentGeneration(tx.get("enabled") == "true", expected, tx.get("generation").toLongOrNull())
+  }
+
   fun generation(): Long? = storage.transaction { tx ->
     val readResult = validateCredential(tx)
     if (readResult !is CredentialReadResult.Present) return@transaction null

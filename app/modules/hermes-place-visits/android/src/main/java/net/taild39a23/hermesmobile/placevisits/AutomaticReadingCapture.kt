@@ -81,20 +81,21 @@ internal object AutomaticReadingCapture {
 class AutomaticReadingReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (!AutomaticReadingCapture.isAction(intent)) return
-    val generation = intent.data?.lastPathSegment?.toLongOrNull() ?: return
-    val locations = LocationResult.extractResult(intent)?.locations ?: return
-    val pending = goAsync()
-    Thread {
+    runContained {
+      val generation = intent.data?.lastPathSegment?.toLongOrNull() ?: return@runContained
       try {
+        val locations = LocationResult.extractResult(intent)?.locations ?: return@runContained
         synchronized(PlaceVisitLock.lock) {
           if (PlaceVisitCapture.reason(context) == null) {
             AutomaticReadingStore(context).add(generation, locations)
           }
         }
-        AutomaticReadingSync.schedule(context)
-      } catch (_: android.database.sqlite.SQLiteException) {
-        // Keep the app usable if the optional location store cannot be opened.
-      } finally { pending.finish() }
-    }.start()
+      } catch (error: Exception) {
+        // Settings then shows it, and the next upload starts the capture again.
+        runCatching { AutomaticReadingStore(context).captureResult(generation, false) }
+        throw error
+      }
+      AutomaticReadingSync.schedule(context)
+    }
   }
 }

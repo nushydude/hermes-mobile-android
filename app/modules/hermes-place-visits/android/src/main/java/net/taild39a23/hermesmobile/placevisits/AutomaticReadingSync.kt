@@ -18,11 +18,13 @@ internal object AutomaticReadingSync {
   /** Keeps a replaced worker that is still finishing and its successor from uploading the same batch. */
   val transportLock = Any()
   private const val periodic = "automatic-readings-periodic-v2"
+  private const val expiry = "automatic-readings-expiry-v2"
   const val GENERATION = "generation"
   private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
   /**
    * Uploads every 15 minutes. After failures the wait for the next attempt grows to hours, so [now]
-   * starts again at once, unless an upload is running.
+   * starts again at once, unless an upload is running. A second job removes expired readings, because
+   * the upload waits for a network.
    */
   fun schedule(context: Context, now: Boolean = false) {
     val generation = AutomaticReadingStore(context).generation() ?: return
@@ -37,13 +39,31 @@ internal object AutomaticReadingSync {
     manager.enqueueUniquePeriodicWork(
       name, if (restart) ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE else ExistingPeriodicWorkPolicy.KEEP, work,
     )
+    manager.enqueueUniquePeriodicWork(
+      "$expiry-$generation", ExistingPeriodicWorkPolicy.KEEP,
+      PeriodicWorkRequestBuilder<AutomaticReadingExpiryWorker>(6, TimeUnit.HOURS)
+        .setInputData(workDataOf(GENERATION to generation)).build(),
+    )
   }
   fun retry(context: Context) {
     AutomaticReadingStore(context).retry() ?: return
     schedule(context, now = true)
   }
   fun cancel(context: Context, generation: Long) {
-    WorkManager.getInstance(context).cancelUniqueWork("$periodic-$generation")
+    val manager = WorkManager.getInstance(context)
+    manager.cancelUniqueWork("$periodic-$generation")
+    manager.cancelUniqueWork("$expiry-$generation")
+  }
+}
+
+/** Removes readings older than 72 hours, also when nothing captures, uploads or opens the app. */
+class AutomaticReadingExpiryWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+  override fun doWork(): Result {
+    val generation = inputData.getLong(AutomaticReadingSync.GENERATION, -1)
+    runCatching {
+      if (!AutomaticReadingStore(applicationContext).expire(generation)) AutomaticReadingSync.cancel(applicationContext, generation)
+    }
+    return Result.success()
   }
 }
 

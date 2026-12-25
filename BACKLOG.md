@@ -78,8 +78,6 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-006 | P3 | feature | voice | M | open | Evaluate or pilot streaming sentence-boundary TTS chunking (`streamingTts.ts`, currently `Helper-only`) with cancellation, edit, code-block, and final-reply reconciliation guards | `docs/audits/2026-12-14-hermes-mobile-audit.md` (AUD-625), `docs/STATUS.md`, `app/src/components/streamingTts.ts` |
 | BL-049 | P3 | cleanup | docs | S | open | Correct README and STATUS, which describe voice as review-first | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-719). Matches ADR 0006. `README.md`, `docs/STATUS.md` |
 | BL-052 | P3 | bug | android-native | M | open | Make widget freshness accurate after the app stops and during long tasks | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-733). Finishes AUD-605. `MissionControlSnapshot.kt`, `HomeScreen.tsx` |
-| BL-059 | P3 | bug | place-visits | S | open | Prune expired location readings while the phone is offline | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-744). `AutomaticReadingSync.kt` |
-| BL-061 | P3 | bug | place-visits | S | open | Contain unexpected errors in the location receivers | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-747). `AutomaticReadingCapture.kt`, `PlaceVisitCapture.kt` |
 | BL-064 | P3 | ux | app-ui | S | open | Separate Stop from Tasks in the chat header and give it a distinct style | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-752). `app/src/screens/ChatScreen.tsx` |
 | BL-065 | P3 | ux | app-ui | M | open | Show slash command results in the chat and use one readable error format | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-753). `app/src/screens/ChatScreen.tsx` |
 | BL-066 | P3 | security | app-ui | S | open | Show the host and ask before connecting from a setup QR | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-754). `app/src/screens/SetupScreen.tsx` |
@@ -108,6 +106,8 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-061 | P3 | bug | place-visits | S | done | Contain unexpected errors in the location receivers | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-747). `AutomaticReadingCapture.kt`, `PlaceVisitCapture.kt`; 2026-12-25: Receivers contain and log errors; each tested with a forced error |
+| BL-059 | P3 | bug | place-visits | S | done | Prune expired location readings while the phone is offline | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-744). `AutomaticReadingSync.kt`; 2026-12-25: Six-hourly job without a network condition |
 | BL-055 | P3 | security | android-native | S | done | Remove unused permissions from the release app | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-740). After AUD-728. `app/app.json`; 2026-12-25: Checked in a release build: 22 permissions, each with its reason |
 | BL-054 | P3 | cleanup | sharing | M | done | Delete preview copies of shared images after sending or discarding | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-736). STOR-006. `app/src/sharing/IncomingShareSheet.tsx`; 2026-12-25: Swept when the app goes to the background; an hour old and in no draft |
 | BL-053 | P3 | bug | sharing | S | done | Stop counting new share bytes twice against free space | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-735). Regression from AUD-513. `ShareQuota.kt`; 2026-12-25: Free space is counted after the bytes that are already written |

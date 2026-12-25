@@ -1,11 +1,14 @@
 package net.taild39a23.hermesmobile.placevisits
 
 import android.app.Application
+import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import androidx.work.Configuration
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -13,6 +16,7 @@ import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -102,6 +106,52 @@ class SyncScheduleTest {
       await("end") { manager.getWorkInfoById(running.id).get()!!.state != WorkInfo.State.RUNNING }
       assertNotEquals(WorkInfo.State.CANCELLED, manager.getWorkInfoById(running.id).get()!!.state)
     }
+  }
+
+  @Test fun expiredReadingsAreRemovedWithoutANetwork() {
+    PlaceVisitSync.send = { _, _, _, _ -> throw AssertionError("Nothing is uploaded offline") }
+    AutomaticReadingSync.schedule(context)
+    val earlier = info(expiryName(generation))
+    val expired = System.currentTimeMillis() - AutomaticReadingStore.RETENTION - 60_000
+    val past = AutomaticReadingStore(context) { expired }
+    val current = past.enable(credential)
+    past.addReadings(current, listOf(ReadingInput(expired + 1, -33.0, 151.0, 30f)))
+    assertEquals(1, storedReadings())
+
+    AutomaticReadingSync.schedule(context)
+    await("expired reading") { storedReadings() == 0 }
+    await("next run") { info(expiryName(current)).state == WorkInfo.State.ENQUEUED }
+    assertEquals(1L, readings.status()["expiredCount"])
+
+    // The jobs from before Automatic Stops was turned on again end themselves.
+    WorkManagerTestInitHelper.getTestDriver(context)!!.setPeriodDelayMet(earlier.id)
+    await("end of the earlier job") { manager.getWorkInfoById(earlier.id).get()!!.state.isFinished }
+    assertEquals(WorkInfo.State.ENQUEUED, info(expiryName(current)).state)
+    AutomaticReadingSync.cancel(context, current)
+    await("cancelled") { manager.getWorkInfosForUniqueWork(expiryName(current)).get().all { it.state.isFinished } }
+  }
+  private fun expiryName(generation: Long) = "automatic-readings-expiry-v2-$generation"
+  /** Read past the store, which removes expired readings whenever it is used. */
+  private fun storedReadings(): Int = synchronized(PlaceVisitLock.lock) {
+    SQLiteDatabase.openDatabase(File(context.noBackupFilesDir, "automatic-readings-v2.db").path, null, SQLiteDatabase.OPEN_READONLY)
+      .use { db -> db.rawQuery("SELECT count(*) FROM readings", null).use { it.moveToFirst(); it.getInt(0) } }
+  }
+
+  @Test fun aRestartSchedulesTheReadingsWhenTheVisitsCannotBeRead() {
+    PlaceVisitSync.scheduler.submit {}.get()
+    val visits = File(context.noBackupFilesDir, "place-visits-v1.db")
+    assertTrue(visits.delete())
+    assertTrue(visits.mkdir())
+    PlaceVisitBootReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+    await("readings upload") { manager.getWorkInfosForUniqueWork("automatic-readings-periodic-v2-$generation").get().isNotEmpty() }
+  }
+
+  @Test fun aDamagedReadingIsKnownAsAStoppedCapture() {
+    assertNull(readings.status()["captureReason"])
+    AutomaticReadingReceiver().onReceive(
+      context, Damaged("net.taild39a23.hermesmobile.AUTOMATIC_READING", CountDownLatch(1), generation),
+    )
+    await("reason") { readings.status()["captureReason"] == "automatic_capture_unavailable" }
   }
 
   @Test fun explicitRetryStartsAgainAfterACertificateProblem() {

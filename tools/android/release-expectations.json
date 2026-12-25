@@ -26,6 +26,7 @@
   "constructors": {
     "androidx.work.impl.WorkDatabase_Impl": "()V",
     "app.notifee.core.database.NotifeeCoreDatabase_Impl": "()V",
+    "net.taild39a23.hermesmobile.placevisits.AutomaticReadingExpiryWorker": "(Landroid/content/Context;Landroidx/work/WorkerParameters;)V",
     "net.taild39a23.hermesmobile.placevisits.AutomaticReadingWorker": "(Landroid/content/Context;Landroidx/work/WorkerParameters;)V",
     "net.taild39a23.hermesmobile.placevisits.PlaceVisitSyncWorker": "(Landroid/content/Context;Landroidx/work/WorkerParameters;)V"
   }
