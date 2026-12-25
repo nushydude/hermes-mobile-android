@@ -1,5 +1,6 @@
 # Preview or remove regenerable Hermes Mobile build caches and superseded APKs.
-# Keeps .toolchain/, node_modules/, unversioned aliases, nested evidence, and the highest versioned APK in .artifacts/.
+# Keeps .toolchain/, installed packages, unversioned aliases, nested evidence, and the highest versioned APK in .artifacts/.
+# Gradle builds the Android part of each package inside node_modules/, so its output there is removed too.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [switch]$Apply,
@@ -61,13 +62,37 @@ function Test-HasReparsePoint {
 
 $cacheDirs = @(
     'app/android/app/build',
+    'app/android/app/.cxx',
     'app/android/build',
     'app/android/.gradle',
-    'app/modules/hermes-place-visits/android/build',
+    'app/android/.kotlin',
     'app/.expo',
     'dist',
     'coverage'
 )
+
+# Gradle writes build/ and .cxx/ beside the build file of each Android library it compiles.
+# Linked packages are left out: this workspace's own code is listed from app/.
+function Get-ChildFolderNames([string]$RelativePath) {
+    $folder = Join-Path $repository $RelativePath
+    if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return }
+    if (Test-HasReparsePoint -Path $folder -Root $repository) { return }
+    Get-ChildItem -LiteralPath $folder -Directory -Force |
+        Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+        ForEach-Object { "$RelativePath/$($_.Name)" }
+}
+
+$libraries = @(Get-ChildFolderNames 'app/modules')
+foreach ($package in @(Get-ChildFolderNames 'node_modules')) {
+    if ($package -like 'node_modules/@*') { $libraries += @(Get-ChildFolderNames $package) }
+    else { $libraries += $package }
+}
+foreach ($library in $libraries) {
+    $hasBuildFile = @('build.gradle', 'build.gradle.kts') | Where-Object {
+        Test-Path -LiteralPath (Join-Path $repository "$library/android/$_") -PathType Leaf
+    }
+    if ($hasBuildFile) { $cacheDirs += "$library/android/build", "$library/android/.cxx" }
+}
 
 function Get-DirBytes([string]$Path) {
     [long]$sum = 0
@@ -166,7 +191,7 @@ if ($targets.Count -eq 0) {
 foreach ($t in $targets) {
     Write-Host ('{0,8:N2} MiB  [{1}] {2}' -f ($t.Bytes / 1MB), $t.Kind, $t.Path)
 }
-Write-Host ('Eligible to reclaim: {0:N2} GiB (preserves .toolchain/, node_modules/, aliases, and newest versioned APK).' -f ($totalBytes / 1GB))
+Write-Host ('Eligible to reclaim: {0:N2} GiB (preserves .toolchain/, installed packages, aliases, and newest versioned APK).' -f ($totalBytes / 1GB))
 
 if (-not $Apply) {
     Write-Host 'Preview only. Run again with -Apply after stopping Gradle/Metro/emulator.'

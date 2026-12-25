@@ -163,6 +163,47 @@ test("dry-run and -Apply keep aliases, nested APKs, highest semver+code APK, and
   assert.equal(readFileSync(join(outsideDistTarget, "keep-dist.txt"), "utf8"), "safe-dist");
 });
 
+test("removes native build output of the app, its modules and installed packages, and nothing else in them", (t) => {
+  const { repo, outside } = createFixture(t);
+  const put = (...parts) => {
+    const file = join(repo, ...parts);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, "x");
+    return file;
+  };
+  const removed = [
+    put("app", "android", "app", ".cxx", "Debug", "ninja.o"),
+    put("app", "android", ".kotlin", "sessions", "one.salive"),
+    put("app", "modules", "hermes-sharing", "android", "build", "tmp", "a.class"),
+    put("node_modules", "expo-modules-core", "android", "build", "intermediates", "a.so"),
+    put("node_modules", "expo-modules-core", "android", ".cxx", "Debug", "ninja.o"),
+    put("node_modules", "@scope", "library", "android", "build", "tmp", "a.class"),
+  ];
+  const kept = [
+    put("app", "modules", "hermes-sharing", "android", "build.gradle"),
+    put("app", "modules", "hermes-sharing", "android", "src", "main", "Sharing.kt"),
+    put("node_modules", "expo-modules-core", "android", "build.gradle"),
+    put("node_modules", "expo-modules-core", "build", "index.js"),
+    put("node_modules", "@scope", "library", "android", "build.gradle.kts"),
+    // Not a Gradle project, so its "build" folder is part of the package.
+    put("node_modules", "plain", "android", "build", "shipped.aar"),
+  ];
+  const linked = join(outside, "linked", "android", "build", "keep.txt");
+  mkdirSync(join(linked, ".."), { recursive: true });
+  writeFileSync(join(outside, "linked", "android", "build.gradle"), "x");
+  writeFileSync(linked, "x");
+  symlinkSync(join(outside, "linked"), join(repo, "node_modules", "@scope", "linked"), LINK_TYPE);
+
+  const preview = runCleanup(repo);
+  assert.equal(preview.status, 0, preview.stderr);
+  for (const file of [...removed, ...kept, linked]) assert.equal(existsSync(file), true, file);
+
+  const apply = runCleanup(repo, ["-Apply"]);
+  assert.equal(apply.status, 0, apply.stderr);
+  for (const file of removed) assert.equal(existsSync(file), false, file);
+  for (const file of [...kept, linked]) assert.equal(existsSync(file), true, file);
+});
+
 test("retains highest numeric semver tuple (0.10.0-1 > 0.4.2-28) regardless of LastWriteTime", (t) => {
   const { repo } = createFixture(t);
   const artifacts = join(repo, ".artifacts");
