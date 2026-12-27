@@ -9,6 +9,7 @@ import { ui } from "./UI";
 
 /** "commands" can also be opened without the menu. */
 export type ComposerPage = "menu" | "commands";
+const TITLE = { menu: "Add to message", commands: "Commands" };
 
 function Choice({
   icon,
@@ -44,6 +45,7 @@ export function ComposerMenu({
   onPage,
   onPhoto,
   onCommand,
+  onFile,
 }: {
   sessionId: string;
   page: ComposerPage | null;
@@ -51,6 +53,8 @@ export function ComposerMenu({
   onPage: (page: ComposerPage | null) => void;
   onPhoto: (camera: boolean) => void;
   onCommand: (name: string) => void;
+  /** Missing while Hermes does not know the chat yet, and so not its folder. */
+  onFile?: () => void;
 }) {
   const close = () => onPage(null);
   const photo = (camera: boolean) => () => {
@@ -58,11 +62,7 @@ export function ComposerMenu({
     onPhoto(camera);
   };
   return (
-    <Sheet
-      visible={!!page}
-      title={page === "commands" ? "Commands" : "Add to message"}
-      onClose={close}
-    >
+    <Sheet visible={!!page} title={TITLE[page ?? "menu"]} onClose={close}>
       {page === "commands" ? (
         <CommandBrowser
           sessionId={sessionId}
@@ -81,6 +81,17 @@ export function ComposerMenu({
             about="Everything that starts with /"
             onPress={() => onPage("commands")}
           />
+          {onFile && (
+            <Choice
+              icon="document-text-outline"
+              label="File or folder on the PC"
+              about="From the folder of this chat, or type @"
+              onPress={() => {
+                close();
+                onFile();
+              }}
+            />
+          )}
         </View>
       )}
     </Sheet>

@@ -21,6 +21,8 @@ import { withCommand } from "./commandList";
 import { composerActions } from "./composerActions";
 import { ComposerMenu, type ComposerPage } from "./ComposerMenu";
 import { ConnectionActions } from "./ConnectionActions";
+import { MentionBar } from "./MentionBar";
+import { mentionTyped, withMention, type Mention, type MentionItem } from "./mentions";
 import { MessageInput } from "./MessageInput";
 import { unknownPrompts, waitingPrompts } from "./pendingQueue";
 import { QueuedDraftBar, QueuedMessages, queuedDraftStatus } from "./QueuedMessages";
@@ -108,6 +110,7 @@ export function ChatComposer({
     [steerMode, setSteerMode] = useState(false),
     [steerBusy, setSteerBusy] = useState(false),
     [suggestions, setSuggestions] = useState<string[]>([]),
+    [typedMention, setMention] = useState<Mention | null>(null),
     [menu, setMenu] = useState<ComposerPage | null>(null),
     [noticesHeight, setNoticesHeight] = useState(0),
     [discarded, setDiscarded] = useState<UndoOffer | null>(null);
@@ -122,6 +125,7 @@ export function ChatComposer({
   const steerFlight = useRef<object | null>(null);
   const focusQueuedDraft = useRef(false);
   const focusAfterMenu = useRef(false);
+  const cursorAfterMention = useRef<number | null>(null);
   const addImageButton = useRef<ComponentRef<typeof Pressable>>(null);
   const messageInput = useRef<ComponentRef<typeof TextInput> | null>(null);
   useChatReset(id, endpointEpoch, navigationRevision, () => {
@@ -134,6 +138,7 @@ export function ChatComposer({
     setSteerBusy(false);
     setSteerMode(false);
     setSuggestions([]);
+    setMention(null);
     setMenu(null);
   });
   const assertEndpoint = () => appManager.assertEndpointEpoch(endpointEpoch);
@@ -238,11 +243,47 @@ export function ChatComposer({
     const timer = setTimeout(() => messageInput.current?.focus(), 100);
     return () => clearTimeout(timer);
   }, [menu]);
+  // The draft can also change without a key, for example when it is sent.
+  const mention =
+    typedMention &&
+    !queuedDraft &&
+    !isProvisionalSessionId(id) &&
+    draft.startsWith(typedMention.word, typedMention.start)
+      ? typedMention
+      : null;
+  function changeDraft(text: string) {
+    const before = appManager.captureDraft(id).text;
+    appManager.setDraft(id, text);
+    setMention(mentionTyped(before, text));
+  }
   function openMenu(page: ComposerPage) {
     // Otherwise the input counts as focused, and focusing it later does not bring the keyboard back.
     Keyboard.dismiss();
     setMenu(page);
   }
+  /** From the menu, which then gives the input its focus back. */
+  function fillDraft(change: (draft: string) => string) {
+    if (!isCurrentChat()) return;
+    appManager.setDraft(id, change(appManager.captureDraft(id).text));
+    focusAfterMenu.current = true;
+  }
+  function startMention() {
+    fillDraft((draft) => `${/\S$/.test(draft) ? `${draft} ` : draft}@`);
+    setMention(mentionTyped("", appManager.captureDraft(id).text));
+  }
+  function chooseMention(item: MentionItem) {
+    const done = mention && withMention(appManager.captureDraft(id).text, mention, item);
+    if (!done) return;
+    cursorAfterMention.current = done.cursor;
+    appManager.setDraft(id, done.text);
+    setMention(done.next);
+  }
+  useEffect(() => {
+    const cursor = cursorAfterMention.current;
+    cursorAfterMention.current = null;
+    // The browser has no such function, and puts the cursor at the end.
+    if (cursor !== null) messageInput.current?.setSelection?.(cursor, cursor);
+  }, [draft]);
   function submitQueuedDraft() {
     void appManager.submitQueuedDraft(id).catch((e) => {
       if (isCurrentChat()) showError("Could not update the queued message", e);
@@ -698,7 +739,15 @@ export function ChatComposer({
             ))}
           </ScrollView>
         )}
-        {!queuedDraft && (!!suggestions.length || draft === "/") && (
+        {mention && (
+          <MentionBar
+            key={mention.start}
+            sessionId={id}
+            word={mention.word}
+            onChoose={chooseMention}
+          />
+        )}
+        {!queuedDraft && !mention && (!!suggestions.length || draft === "/") && (
           <View style={[ui.row, { flexWrap: "wrap" }]}>
             {suggestions.map((s) => (
               <Pressable
@@ -793,7 +842,7 @@ export function ChatComposer({
               label={queuedDraft ? "Queued message" : "Message"}
               placeholder={queuedDraft ? "Edit queued message…" : steerUi.placeholder}
               onChangeText={(t) =>
-                queuedDraft ? appManager.editQueuedDraft(id, t) : appManager.setDraft(id, t)
+                queuedDraft ? appManager.editQueuedDraft(id, t) : changeDraft(t)
               }
             />
             {queuedDraft && (
@@ -885,11 +934,8 @@ export function ChatComposer({
         onPhoto={(camera) =>
           void attach(camera).catch((e) => showError("Could not attach image", e))
         }
-        onCommand={(name) => {
-          if (!isCurrentChat()) return;
-          appManager.setDraft(id, withCommand(appManager.captureDraft(id).text, name));
-          focusAfterMenu.current = true;
-        }}
+        onCommand={(name) => fillDraft((draft) => withCommand(draft, name))}
+        onFile={isProvisionalSessionId(id) ? undefined : startMention}
       />
     </>
   );

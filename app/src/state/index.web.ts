@@ -974,6 +974,31 @@ export const appManager = {
         },
       } as T;
     }
+    if (method === "complete.path") {
+      const word = String((params as { word?: string }).word);
+      const item = (text: string, display = text, meta = "") => ({ text, display, meta });
+      const items =
+        word === "@"
+          ? [
+              item("@diff", "@diff", "git diff"),
+              item("@file:", "@file:", "attach file"),
+              item("@hermes", "@hermes", "agent profile (primary)"),
+            ]
+          : word === "@./"
+            ? [item("@folder:docs/", "docs/", "dir"), item("@file:README.md", "README.md")]
+            : word === "@docs/"
+              ? [
+                  item("@folder:docs/adr/", "adr/", "dir"),
+                  item("@file:docs/Trip notes.md", "Trip notes.md"),
+                ]
+              : "@docs".startsWith(word)
+                ? [
+                    item("@folder:docs/", "docs/", "dir"),
+                    item("@file:src/docs.ts", "docs.ts", "src"),
+                  ]
+                : [];
+      return { items } as T;
+    }
     if (method === "complete.slash") return { items: ["/help", "/btw"] } as T;
     if (method === "rollback.session_diff") {
       const lines = Array.from({ length: 300 }, (_, i) => [` row ${i}`, `-row ${i}`, `+row ${i}`]);

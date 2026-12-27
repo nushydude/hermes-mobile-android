@@ -774,6 +774,42 @@ test("finds a command by what it does and keeps what is typed", async ({ page })
   await expect(input).toHaveValue("/");
 });
 
+test("adds a file of the chat's folder with @", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/");
+  await openDesign(page);
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  await input.fill("Compare this");
+  await page.getByRole("button", { name: "Add to message" }).click();
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: /^File or folder on the PC/ }).click();
+  await expect(input).toHaveValue("Compare this @");
+  await expect(input).toBeFocused();
+  await expect(page.getByRole("button", { name: "README.md" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "@diff. git diff" })).toBeVisible();
+  // Only the desktop app can use these.
+  await expect(page.getByRole("button", { name: /^@hermes/ })).toHaveCount(0);
+  await expectUsableControls(page);
+  await page.keyboard.type("do");
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "docs/. dir" }).click();
+  await expect(input).toHaveValue("Compare this @docs/");
+  await expect(page.getByRole("button", { name: "This folder. docs/" })).toBeVisible();
+  await page.getByRole("button", { name: "Trip notes.md" }).click();
+  await expect(input).toHaveValue("Compare this @file:`docs/Trip notes.md` ");
+  await expect(page.getByRole("button", { name: "This folder. docs/" })).toHaveCount(0);
+
+  // In the middle of a text, and not in a mail address.
+  await input.fill("Ask me@do");
+  await page.waitForTimeout(400);
+  await expect(page.getByRole("button", { name: "docs.ts. src" })).toHaveCount(0);
+  await input.fill("Read  first");
+  await input.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(5, 5));
+  await page.keyboard.type("@doc");
+  await page.getByRole("button", { name: "docs.ts. src" }).click();
+  await expect(input).toHaveValue("Read @file:src/docs.ts first");
+});
+
 test("Home marks a chat that gets no updates", async ({ page }) => {
   await page.goto("/?scenario=no-updates");
   await expect(

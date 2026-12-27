@@ -300,6 +300,12 @@ commands in groups, and `slash_exec: false` for each one that Hermes refuses fro
 those, except the ones that it does itself. The owner's own commands have no such detail. Skills are in no
 group: they are only in `pairs`, the list of all commands.
 
+Files with `@`, **from the Hermes source, not from a live gateway**: Hermes puts the file or folder of
+`@file:path` and `@folder:path` into the message when it takes it. `complete.path` lists them for the word
+from its `@` on, relative to the folder of the chat. For `@` alone it names only special words such as
+`@diff`, so the app also asks for `@./`. It also offers agent profiles, which only the desktop app can use. It returns nothing when the commands of the chat run
+on another computer or in a container. A path with spaces, brackets or quotes needs quotes around it.
+
 Branch and export, **from the Hermes source, not from a live gateway**: the `branch` mutation is allowed while
 a turn runs. The copy ends before that turn. It is refused after an unknown execution or during a compression.
 `session.export` returns the file as text (`content`) and writes nothing on the PC. With `redact`, Hermes
