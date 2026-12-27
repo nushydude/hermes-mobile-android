@@ -23,6 +23,9 @@ export interface NtfyState {
   errorMessage: string | null;
   /** When the listener last connected or lost its connection. Null before the first connection. */
   changedAt: number | null;
+  /** Since when the app has tried to listen without success. A pause in the background does not end
+   * that, or short visits to the app would never add up. Null once it listens. */
+  failingSince: number | null;
 }
 
 export interface NtfyFrameContext {
@@ -265,21 +268,29 @@ let state: NtfyState = {
   status: "unconfigured",
   errorMessage: null,
   changedAt: null,
+  failingSince: null,
 };
 
 const listeners = new Set<() => void>();
 
-function setState(change: Omit<NtfyState, "changedAt">, firstUse = !change.configured): void {
+function setState(
+  change: Omit<NtfyState, "changedAt" | "failingSince">,
+  firstUse = !change.configured,
+): void {
   const changed = (change.status === "connected") !== (state.status === "connected");
   const changedAt = firstUse ? null : changed ? Date.now() : state.changedAt;
-  const next = { ...change, changedAt };
+  const failing = change.configured && change.status !== "connected";
+  const before = firstUse || !failing ? null : state.failingSince;
+  const failingSince = before ?? (failing && active ? Date.now() : null);
+  const next = { ...change, changedAt, failingSince };
   if (
     state.loaded === next.loaded &&
     state.configured === next.configured &&
     state.hostLabel === next.hostLabel &&
     state.status === next.status &&
     state.errorMessage === next.errorMessage &&
-    state.changedAt === next.changedAt
+    state.changedAt === next.changedAt &&
+    state.failingSince === next.failingSince
   ) {
     return;
   }
@@ -688,7 +699,7 @@ export function setNtfyActive(nextActive: boolean): void {
   } else {
     closeSocket();
     // The listener stops here, so this is when alerts stopped, not when the app opens again.
-    if (state.status === "connected") setState({ ...state, status: "reconnecting" });
+    setState({ ...state, status: state.status === "connected" ? "reconnecting" : state.status });
   }
 }
 

@@ -23,6 +23,7 @@ import { OpsScreen } from "./OpsScreen";
 import { Button, Card, ui } from "../components/UI";
 import { useBack } from "../components/useBack";
 import { MissionStrip } from "../components/MissionStrip";
+import { PcAlertsNotice } from "../components/PcAlertsNotice";
 import { PlaceVisitNotices } from "../components/PlaceVisitNotices";
 import { AttentionInboxSheet } from "../components/AttentionInboxSheet";
 import { attentionItems as attentionItemsOf } from "../components/attentionItems";
@@ -87,7 +88,7 @@ function matchesProjectCwd(sessionCwd: unknown, projectCwd: unknown): boolean {
   );
 }
 export function HomeScreen({ onSetup }: { onSetup: () => void }) {
-  const [settings, setSettings] = useState<false | "chats" | "places">(false);
+  const [settings, setSettings] = useState<false | "chats" | "places" | "connection">(false);
   const [ops, setOps] = useState(false);
   const [attentionOpen, setAttentionOpen] = useState(false);
   const homeVisible = useAppStore((s) => s.activeSessionId === null);
@@ -133,6 +134,7 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
           setAttentionOpen={setAttentionOpen}
           onSettings={() => setSettings("chats")}
           onPlaceVisits={() => setSettings("places")}
+          onConnection={() => setSettings("connection")}
           onSetup={onSetup}
           onOps={() => setOps(true)}
         />
@@ -259,6 +261,7 @@ function HomeContent({
   setAttentionOpen,
   onSettings,
   onPlaceVisits,
+  onConnection,
   onSetup,
   onOps,
 }: {
@@ -267,6 +270,7 @@ function HomeContent({
   setAttentionOpen: (open: boolean) => void;
   onSettings: () => void;
   onPlaceVisits: () => void;
+  onConnection: () => void;
   onSetup: () => void;
   onOps: () => void;
 }) {
@@ -1073,6 +1077,7 @@ function HomeContent({
         ListHeaderComponent={
           <View style={{ gap: 10 }}>
             <PlaceVisitNotices visible={visible} onOpen={onPlaceVisits} />
+            <PcAlertsNotice connected={state.connection === "ready"} onOpen={onConnection} />
             <MissionStrip
               runningCount={inventory.counts.running}
               subagentCount={fleet.activeSubagents}

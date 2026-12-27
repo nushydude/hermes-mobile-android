@@ -1513,6 +1513,37 @@ test("opens a link only when its text says where it leads, or after asking", asy
   expect(await opened()).toHaveLength(2);
 });
 
+test("Home says when the ntfy server on the PC does not answer for a while", async ({ page }) => {
+  await page.clock.install();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/?alerts=down");
+  await expect(page.getByRole("button", { name: /Open Design review/ })).toBeVisible();
+  const notice = page.getByRole("heading", { name: "PC alerts are not arriving" });
+  await page.clock.fastForward(100_000);
+  await expect(notice).toHaveCount(0);
+  await page.clock.fastForward(20_000);
+  await expect(notice).toBeVisible();
+  await expectUsableControls(page);
+  await page.getByRole("button", { name: /^Open connection settings/ }).click();
+  await expect(page.getByText("PC alerts (ntfy)", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Back to chats" }).click();
+  await page.getByRole("button", { name: /^Dismiss/ }).click();
+  await expect(notice).toHaveCount(0);
+
+  // Without Hermes, the alerts are not the problem to solve.
+  await page.goto("/?alerts=down&scenario=token-rejected");
+  await expect(page.getByRole("button", { name: /Open Design review/ })).toBeVisible();
+  await page.clock.fastForward(200_000);
+  await page.getByRole("button", { name: /Open Design review/ }).click();
+  await page.getByRole("button", { name: "Retry connection" }).click();
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await expect(notice).toHaveCount(0);
+  await page.clock.fastForward(20_000);
+  await expect(notice).toHaveCount(0);
+  await page.clock.fastForward(20_000);
+  await expect(notice).toBeVisible();
+});
+
 /** The browser has no text size setting that the app follows. Later text needs another call. */
 const doubleText = (page: Page) =>
   page.evaluate(() => {

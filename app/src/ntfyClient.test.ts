@@ -180,6 +180,7 @@ describe("ntfyClient", () => {
       status: "unconfigured",
       errorMessage: null,
       changedAt: null,
+      failingSince: null,
     });
     expect(MockWebSocket.instances).toHaveLength(0);
   });
@@ -208,6 +209,7 @@ describe("ntfyClient", () => {
       status: "connected",
       errorMessage: null,
       changedAt: expect.any(Number),
+      failingSince: null,
     });
 
     firstSocket.emitMessage({
@@ -381,6 +383,36 @@ describe("ntfyClient", () => {
     expect(sockets()).toBe(before + 2);
   });
 
+  it("tells since when it tries without success, also across a pause", async () => {
+    vi.useFakeTimers();
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_1");
+    const client = await import("./ntfyClient");
+    const latest = () => MockWebSocket.instances.at(-1)!;
+    const since = () => client.getNtfyState().failingSince;
+    await client.initializeNtfy();
+    expect(since()).toBeNull();
+    client.setNtfyActive(true);
+    const start = Date.now();
+    latest().emitClose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    client.retryNtfyNow();
+    expect(since()).toBe(start);
+    client.setNtfyActive(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    client.setNtfyActive(true);
+    expect(since()).toBe(start);
+    latest().emitMessage({ event: "open", time: 1_000 });
+    expect(since()).toBeNull();
+    client.setNtfyActive(false);
+    expect(since()).toBeNull();
+    client.setNtfyActive(true);
+    latest().emitClose();
+    expect(since()).toBe(Date.now());
+    await vi.advanceTimersByTimeAsync(60_000);
+    await client.saveNtfySubscription("https://new.tailnet.ts.net/topic_2");
+    expect(since()).toBe(Date.now());
+  });
+
   it("reports when alerts stopped, and starts again for a new subscription", async () => {
     vi.useFakeTimers();
     mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_1");
@@ -463,6 +495,7 @@ describe("ntfyClient", () => {
       status: "unconfigured",
       errorMessage: null,
       changedAt: null,
+      failingSince: null,
     });
   });
 

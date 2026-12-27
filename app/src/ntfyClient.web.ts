@@ -3,13 +3,16 @@ import type { ParsedNtfySubscription } from "./ntfyCore";
 
 export type { NtfyHandlers, NtfyState, NtfyStatus };
 
+// With `?alerts=down`, the ntfy server on the PC does not answer.
+const down = new URLSearchParams(globalThis.location?.search ?? "").get("alerts") === "down";
 const WEB_STATE: NtfyState = {
   loaded: true,
-  configured: false,
+  configured: down,
   hostLabel: null,
-  status: "unconfigured",
+  status: down ? "reconnecting" : "unconfigured",
   errorMessage: null,
   changedAt: null,
+  failingSince: down ? Date.now() : null,
 };
 
 export function getNtfyState(): NtfyState {
