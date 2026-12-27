@@ -1,10 +1,12 @@
 // Runs tools/bench/scenarios.ts under vitest and prints a deterministic table.
 // Vitest's own output (which includes durations) is shown only when a scenario fails.
+// Fails when a number is clearly different from the one in baseline.json. --update saves the new numbers there.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { compare, toBaseline } from "./compare.mjs";
 
 let root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 // Vitest loads two copies of itself on Windows when the drive letter's case differs between
@@ -34,7 +36,7 @@ rmSync(out, { force: true });
 
 const n = (value) => value.toLocaleString("en-US");
 const rows = [];
-const add = (scenario, metric, value) => rows.push([scenario, metric, n(value)]);
+const add = (scenario, metric, value) => rows.push([scenario, metric, value]);
 
 for (const key of ["stream100", "stream20"]) {
   const s = r[key];
@@ -69,9 +71,26 @@ console.log(
     `Counts only; no timings. See tools/bench/README.md.\n`,
 );
 const head = ["Scenario", "Metric", "Value"];
-const widths = head.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i].length)));
+const table = rows.map(([scenario, metric, value]) => [scenario, metric, n(value)]);
+const widths = head.map((h, i) => Math.max(h.length, ...table.map((row) => row[i].length)));
 const line = (cells) =>
   cells.map((c, i) => (i === 2 ? c.padStart(widths[i]) : c.padEnd(widths[i]))).join("  ");
 console.log(line(head));
 console.log(widths.map((w) => "-".repeat(w)).join("  "));
-for (const row of rows) console.log(line(row));
+for (const row of table) console.log(line(row));
+
+const file = path.join(root, "tools", "bench", "baseline.json");
+if (process.argv.includes("--update")) {
+  writeFileSync(file, `${JSON.stringify(toBaseline(rows), null, 2)}\n`);
+  console.log("\nSaved as the new baseline.");
+} else {
+  const { worse, better } = compare(rows, JSON.parse(readFileSync(file, "utf8")));
+  if (better.length)
+    console.error(`\nBetter than the baseline, which must not stay behind:\n  ${better.join("\n  ")}`);
+  if (worse.length)
+    console.error(`\nWorse than the baseline. If this is worth its cost, say why in the pull request:\n  ${worse.join("\n  ")}`);
+  if (better.length || worse.length) {
+    console.error("\nTo save the new numbers, run: npm run bench -- --update");
+    process.exitCode = 1;
+  } else console.log("\nEvery number is as in the baseline.");
+}

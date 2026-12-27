@@ -9,7 +9,12 @@ gateway adapters, the same way `app/src/state/manager.test.ts` does, and print c
 They exist so performance changes can show before and after numbers. They measure work the
 JavaScript code asks for. Use the [phone performance capture](../../docs/verification.md#performance-capture)
 for frame times and measured latency. The host CI matrix and `npm run test:offline` run the benchmark
-as a separate step from `npm run test:host`. It reports counts without numeric thresholds.
+as a separate step from `npm run test:host`.
+
+The run fails when a number is more than 5% worse or better than in [baseline.json](baseline.json). Smaller
+changes pass, because a new field in the cache adds a little to every size. A better number fails too:
+with an old baseline, a later change could lose the gain unseen. After a change that is meant to move a
+number, run `npm run bench -- --update` and commit the new baseline with it.
 
 The output is deterministic. Timers are faked, IDs are counter-based UUIDs of real length, and
 nothing reads the clock. Two runs must print the same table; if they do not, that is a bug here.
@@ -57,5 +62,5 @@ is ASCII, so this equals UTF-8 bytes. "One full cache write" in the header is th
 ## Changing the benchmark
 
 Keep it counts-only and deterministic. If a change to the app makes a number move, that is the
-point; record the before and after in the pull request. Change the fixture or the scenarios only in
+point; update the baseline, and record the before and after in the pull request. Change the fixture or the scenarios only in
 their own commit, so a number never changes for two reasons at once.

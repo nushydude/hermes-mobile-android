@@ -77,7 +77,6 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-074 | P3 | feature | app-ui | M | open | Show usage by chat or agent in Ops | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-09). Confirm gateway support for `insights.get` |
 | BL-075 | P3 | feature | android-native | M | open | Offer recent chats as launcher shortcuts and direct share targets | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-12). After AUD-728 |
 | BL-077 | P3 | cleanup | tools | S | open | Lint the app with React hooks rules | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-16) |
-| BL-079 | P3 | perf | tools | S | open | Add an optional benchmark baseline check to CI | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-18). `tools/bench/` |
 | BL-080 | P3 | arch | release | M | open | Set up a production signing key and process | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-19). After AUD-728. Needs an owner decision. ADR 0010. `check-apk.ps1` expects the Preview certificate also for the release build in CI, so that call then needs its own expected signer |
 | BL-081 | P3 | arch | docs | S | blocked | Decide whether to support multiple gateways and record it | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-13). ADR; 2026-12-25: ADR 0015 proposes to stay with one gateway at a time; waiting for the owner to accept it |
 | BL-087 | P3 | security | app-ui | S | open | Let the owner leave a password or secret prompt to look at the chat, and limit how many can queue | Found in the BL-009 review. The prompt covers the whole app, has no Decline all and accepts any number of queued requests, so a runaway agent can hold the app. `app/src/components/SecureRequestModal.tsx`, `app/src/state/index.ts`; 2026-12-24: Each queued request also raises its own urgent alert since BL-014, so a limit should cover alerts too |
@@ -112,6 +111,7 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-079 | P3 | perf | tools | S | done | Add an optional benchmark baseline check to CI | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-18). `tools/bench/`; 2026-12-27: Runs in the existing CI step, where numbers that differ by more than 5% now fail |
 | BL-078 | P3 | cleanup | notifications | S | done | Install the ntfy server with a pinned version and checksum | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-17). `tools/notifications/`; 2026-12-27: Checked with a real download into a scratch checkout; the owner's server was not touched |
 | BL-076 | P3 | feature | tools | S | done | Add a command to rotate the gateway token | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-14). `tools/pc-setup.mjs`; 2026-12-27: Checked on synthetic .env files; the owner's token was not rotated |
 | BL-071 | P3 | feature | app-ui | M | done | Add saved prompts | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-06); 2026-12-27: Checked in the browser preview; not on a phone |
