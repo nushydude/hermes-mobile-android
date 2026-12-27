@@ -17,7 +17,9 @@ import { useRenderCounter } from "../state/conversationDiagnostics";
 import { colors } from "../theme";
 import type { ChatState } from "../types";
 import { BtwReplyDrawer } from "./ChatSupervisionBanners";
+import { withCommand } from "./commandList";
 import { composerActions } from "./composerActions";
+import { ComposerMenu, type ComposerPage } from "./ComposerMenu";
 import { ConnectionActions } from "./ConnectionActions";
 import { MessageInput } from "./MessageInput";
 import { unknownPrompts, waitingPrompts } from "./pendingQueue";
@@ -106,6 +108,7 @@ export function ChatComposer({
     [steerMode, setSteerMode] = useState(false),
     [steerBusy, setSteerBusy] = useState(false),
     [suggestions, setSuggestions] = useState<string[]>([]),
+    [menu, setMenu] = useState<ComposerPage | null>(null),
     [noticesHeight, setNoticesHeight] = useState(0),
     [discarded, setDiscarded] = useState<UndoOffer | null>(null);
   useBack(steerMode, () => setSteerMode(false));
@@ -118,6 +121,7 @@ export function ChatComposer({
   const btwFlight = useRef<object | null>(null);
   const steerFlight = useRef<object | null>(null);
   const focusQueuedDraft = useRef(false);
+  const focusAfterMenu = useRef(false);
   const addImageButton = useRef<ComponentRef<typeof Pressable>>(null);
   const messageInput = useRef<ComponentRef<typeof TextInput> | null>(null);
   useChatReset(id, endpointEpoch, navigationRevision, () => {
@@ -130,6 +134,7 @@ export function ChatComposer({
     setSteerBusy(false);
     setSteerMode(false);
     setSuggestions([]);
+    setMenu(null);
   });
   const assertEndpoint = () => appManager.assertEndpointEpoch(endpointEpoch);
   useEffect(() => {
@@ -226,6 +231,18 @@ export function ChatComposer({
     if (queuedDraft && focusQueuedDraft.current) messageInput.current?.focus();
     focusQueuedDraft.current = false;
   }, [queuedDraft?.admission_id]);
+  useEffect(() => {
+    if (menu || !focusAfterMenu.current) return;
+    focusAfterMenu.current = false;
+    // Android gives the chat its focus back a moment after the menu has closed.
+    const timer = setTimeout(() => messageInput.current?.focus(), 100);
+    return () => clearTimeout(timer);
+  }, [menu]);
+  function openMenu(page: ComposerPage) {
+    // Otherwise the input counts as focused, and focusing it later does not bring the keyboard back.
+    Keyboard.dismiss();
+    setMenu(page);
+  }
   function submitQueuedDraft() {
     void appManager.submitQueuedDraft(id).catch((e) => {
       if (isCurrentChat()) showError("Could not update the queued message", e);
@@ -681,7 +698,7 @@ export function ChatComposer({
             ))}
           </ScrollView>
         )}
-        {!queuedDraft && !!suggestions.length && (
+        {!queuedDraft && (!!suggestions.length || draft === "/") && (
           <View style={[ui.row, { flexWrap: "wrap" }]}>
             {suggestions.map((s) => (
               <Pressable
@@ -700,6 +717,13 @@ export function ChatComposer({
                 <Text style={{ color: colors.accent }}>{s}</Text>
               </Pressable>
             ))}
+            <Pressable
+              accessibilityRole="button"
+              onPress={singleTap(() => openMenu("commands"))}
+              style={{ minHeight: 48, paddingHorizontal: 6, justifyContent: "center" }}
+            >
+              <Text style={{ color: colors.accent, fontWeight: "700" }}>All commands</Text>
+            </Pressable>
           </View>
         )}
         {/* Last, because its time is short and the end is what shows when space is short. */}
@@ -731,25 +755,11 @@ export function ChatComposer({
             <Pressable
               ref={addImageButton}
               accessibilityRole="button"
-              accessibilityLabel="Add image"
+              accessibilityLabel="Add to message"
               disabled={
                 uploading || !!queuedDraft || !!(chat?.sessionUnavailable || chat?.localRecovery)
               }
-              onPress={() =>
-                Alert.alert("Add image", "Choose a source", [
-                  { text: "Cancel", style: "cancel" },
-                  {
-                    text: "Camera",
-                    onPress: () =>
-                      void attach(true).catch((e) => showError("Could not attach image", e)),
-                  },
-                  {
-                    text: "Photos",
-                    onPress: () =>
-                      void attach(false).catch((e) => showError("Could not attach image", e)),
-                  },
-                ])
-              }
+              onPress={singleTap(() => openMenu("menu"))}
               style={{
                 width: 48,
                 height: 48,
@@ -868,6 +878,19 @@ export function ChatComposer({
           </View>
         </View>
       </View>
+      <ComposerMenu
+        sessionId={id}
+        page={menu}
+        onPage={setMenu}
+        onPhoto={(camera) =>
+          void attach(camera).catch((e) => showError("Could not attach image", e))
+        }
+        onCommand={(name) => {
+          if (!isCurrentChat()) return;
+          appManager.setDraft(id, withCommand(appManager.captureDraft(id).text, name));
+          focusAfterMenu.current = true;
+        }}
+      />
     </>
   );
 }

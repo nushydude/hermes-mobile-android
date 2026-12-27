@@ -82,7 +82,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | `/?scenario=places` | Place Visits. Add `&recovery=sync` or set the recovery value to `connection`, `permission`, `pairing`, `capture` or `tls`. |
 
 The page event `hermes-fixture-back` stands for Android Back. With `&offline`, every other answer to a request,
-cancel, branch and export fails. The preview draws Android's own dialogs itself, so tests find them by the role
+cancel, branch, export and list of commands fails. The preview draws Android's own dialogs itself, so tests find them by the role
 `dialog`. These scenarios exercise shared screen behaviour with in-memory adapters. The browser suite uses
 a fresh loopback server on port 4173 and fails on unexpected external requests, WebSockets,
 uncaught browser exceptions or console errors. Android runtime acceptance covers location after

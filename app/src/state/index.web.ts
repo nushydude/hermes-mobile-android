@@ -946,6 +946,34 @@ export const appManager = {
       globalThis.dispatchEvent(new CustomEvent("hermes-fixture-export", { detail: params }));
       return { content: "The whole chat" } as T;
     }
+    if (method === "commands.catalog") {
+      if (unreachable()) throw new Error("Hermes is not reachable");
+      return {
+        categories: [
+          {
+            name: "Session",
+            pairs: [
+              ["/status", "Show session, model, token, and context info"],
+              ["/clear", "Clear screen and start a new session"],
+              ["/goal", "Set a standing goal Hermes works on across turns until achieved"],
+            ],
+          },
+        ],
+        // Hermes gives the skills only here, together with all commands.
+        pairs: [
+          ["/status", "Show session, model, token, and context info"],
+          ["/clear", "Clear screen and start a new session"],
+          ["/goal", "Set a standing goal Hermes works on across turns until achieved"],
+          ["/trip-planner", "Plan a trip from dates and places"],
+        ],
+        skills: { "/trip-planner": { usage: 0, origin: "user" } },
+        commands: {
+          "/status": { slash_exec: true },
+          "/clear": { slash_exec: false },
+          "/goal": { slash_exec: true },
+        },
+      } as T;
+    }
     if (method === "complete.slash") return { items: ["/help", "/btw"] } as T;
     if (method === "rollback.session_diff") {
       const lines = Array.from({ length: 300 }, (_, i) => [` row ${i}`, `-row ${i}`, `+row ${i}`]);

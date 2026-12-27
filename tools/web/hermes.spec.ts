@@ -209,7 +209,7 @@ test("controls typed reply playback without disturbing the composer", async ({ p
   await stop.focus();
   await page.keyboard.press("Enter");
   await expect(strip).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Add image" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Add to message" })).toBeFocused();
 });
 
 test("keeps the screen on only while a reply is read aloud", async ({ page }) => {
@@ -732,6 +732,46 @@ test("the result of a slash command stays in its chat until it is dismissed", as
   await expect(dialog.getByText("Unavailable in the browser preview")).toBeVisible();
   await dialog.getByRole("button", { name: "OK" }).click();
   await expect(input).toHaveValue("/unknown");
+});
+
+test("finds a command by what it does and keeps what is typed", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/?offline");
+  await openDesign(page);
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const sheet = page.getByRole("dialog");
+  await input.fill("Oslo in May");
+  await page.getByRole("button", { name: "Add to message" }).click();
+  await expect(sheet.getByRole("heading", { name: "Add to message" })).toBeVisible();
+  await expectUsableControls(page);
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: /^Command or skill/ }).click();
+  // The connection drops for a moment.
+  await expect(sheet.getByRole("alert").getByText("Hermes is not reachable")).toBeVisible();
+  await sheet.getByRole("button", { name: "Try again" }).click();
+  await expect(sheet.getByRole("button", { name: /^\/status\. Show session/ })).toBeVisible();
+  // Hermes refuses this one from a phone.
+  await expect(sheet.getByRole("button", { name: /^\/clear/ })).toHaveCount(0);
+  const search = sheet.getByRole("textbox", { name: "Search commands" });
+  await search.fill("nothing like this");
+  await expect(sheet.getByText("No command matches.")).toBeVisible();
+  await search.fill("plan a trip");
+  await expect(sheet.getByRole("button", { name: /^\// })).toHaveCount(1);
+  await expectUsableControls(page);
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: /^\/trip-planner/ }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(input).toHaveValue("/trip-planner Oslo in May");
+  await expect(input).toBeFocused();
+
+  // A slash alone leads to the same list, and Back returns to the chat.
+  await input.fill("/");
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "All commands" }).click();
+  await expect(sheet.getByRole("heading", { name: "Commands" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(input).toHaveValue("/");
 });
 
 test("Home marks a chat that gets no updates", async ({ page }) => {

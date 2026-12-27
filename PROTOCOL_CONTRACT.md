@@ -295,6 +295,11 @@ chats of later pages stay until the owner pulls down.
 archive that it just made (also not yet run against a live gateway), but cannot list archived chats. `include_hidden` is about sessions hidden
 with `session.set_hidden`.
 
+The list of commands, **from the Hermes source, not from a live gateway**: `commands.catalog` gives the
+commands in groups, and `slash_exec: false` for each one that Hermes refuses from a phone. The app hides
+those, except the ones that it does itself. The owner's own commands have no such detail. Skills are in no
+group: they are only in `pairs`, the list of all commands.
+
 Branch and export, **from the Hermes source, not from a live gateway**: the `branch` mutation is allowed while
 a turn runs. The copy ends before that turn. It is refused after an unknown execution or during a compression.
 `session.export` returns the file as text (`content`) and writes nothing on the PC. With `redact`, Hermes
