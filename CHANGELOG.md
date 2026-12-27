@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Archived chats on the phone (BL-093):** **Archived**, next to the filters above the chat list, shows the chats that are archived in Hermes. You can search them by title, open one, or put it back into the chat list.
 - **See what uses the most (BL-074):** Ops → **Usage** now lists the chats and projects that used the most tokens, with their cost where Hermes knows it. It looks at the 200 chats that you used last, and a tap opens the chat. For a chat that Hermes compressed it says "at least", because Hermes then reports only the first part.
 - **Voice conversation (BL-110):** Recording is behind one small module, with a synthetic microphone for the browser preview. A browser test talks hands-free, also without permission, with a recording that cannot be read, a message that cannot be saved, an interruption and silence.
 - **Shares from other apps (BL-109):** When a share goes to a new chat and the rest fails, the next try uses that chat instead of starting one more. The browser preview shows the share sheet, with a test for a text, an image, a cancelled upload and a discarded share.

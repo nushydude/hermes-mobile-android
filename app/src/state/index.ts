@@ -37,6 +37,7 @@ import { savedChats } from "./savedChats";
 import { queuedEditRefusal, savedQueuedDrafts, withAcceptedEdit } from "./queuedEdits";
 import { unsentWork, type UnsentWork } from "./unsentWork";
 import { alertSecureRequest, notifyEvent, reconcileSnapshot } from "../notifications";
+import { readArchivedChats, type ArchivedChat } from "./archivedChats";
 import { limitedText, ResponseTooLargeError } from "./voiceHttp";
 import { maxImageDataLength } from "../components/images";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
@@ -117,6 +118,7 @@ const initial = (): AppState => ({
   error: null,
   sessions: [],
   pendingSessionTitles: {},
+  archivedTitles: {},
   activeSessionId: null,
   chats: {},
   drafts: {},
@@ -1148,6 +1150,7 @@ export class AppManager {
           credentialsConfigured: false,
           gatewayUsesTailscale: false,
           pendingSessionTitles: {},
+          archivedTitles: {},
           connection: "offline",
           historyOpenError: false,
           error: null,
@@ -1331,6 +1334,7 @@ export class AppManager {
           credentialsConfigured: true,
           gatewayUsesTailscale: usesTailscale(origin),
           pendingSessionTitles: {},
+          archivedTitles: {},
           connection: staged.client.connectionState,
           historyOpenError: false,
           error: null,
@@ -3364,19 +3368,34 @@ export class AppManager {
     await this.refreshSessions().catch(() => {});
     return result;
   };
-  /** Archives a chat and returns what undoes it. Hermes sends no list of archived chats. */
+  /** Archives a chat and returns what undoes it. */
   archiveSession = async (sessionId: string) => {
     const epoch = this.endpointEpoch;
     const row = this.state.sessions.find((item) => item.id === sessionId);
     await this.mutate(sessionId, "archive", { archived: true });
-    return async () => {
-      this.assertEndpointEpoch(epoch);
-      await this.mutate(sessionId, "archive", { archived: false });
-      if (!row || this.state.sessions.some((item) => item.id === sessionId)) return;
-      this.update({ sessions: sortSessionRows([...this.state.sessions, row]) });
-      void this.persistList().catch(() => {});
-    };
+    return () => this.returnToList(sessionId, epoch, row);
   };
+  private async returnToList(sessionId: string, epoch: number, row?: SessionRow) {
+    this.assertEndpointEpoch(epoch);
+    await this.mutate(sessionId, "archive", { archived: false });
+    if (!row || this.state.sessions.some((item) => item.id === sessionId)) return;
+    this.update({ sessions: sortSessionRows([...this.state.sessions, row]) });
+    void this.persistList().catch(() => {});
+  }
+  listArchived = async (offset: number, epoch: number) => {
+    this.assertEndpointEpoch(epoch);
+    if (!this.credentials) throw new Error("Configure the gateway first");
+    const page = await readArchivedChats(this.credentials, offset);
+    this.assertEndpointEpoch(epoch);
+    return page;
+  };
+  openArchivedChat = ({ id, title }: ArchivedChat, epoch: number) => {
+    this.assertEndpointEpoch(epoch);
+    this.update({ archivedTitles: { ...this.state.archivedTitles, [id]: title } });
+    return this.openKnownSession(id, epoch);
+  };
+  unarchiveSession = ({ id, title, lastActive }: ArchivedChat, epoch: number) =>
+    this.returnToList(id, epoch, { id, title, last_active_at: lastActive });
   private setPinned(sessionId: string, desired: boolean): Promise<any> {
     const client = this.requireClient();
     const epoch = this.endpointEpoch;

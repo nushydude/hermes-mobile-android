@@ -691,6 +691,32 @@ describe("undo", () => {
     await expect(manager.archiveSession("old")).rejects.toThrow("busy");
     expect(has()).toBe(true);
 
+    // The same from the list of archived chats, for a chat that this phone never listed.
+    client.mutate = async (_id: string, _operation: string, payload: any) => {
+      archived = payload.archived;
+    };
+    const epoch = manager.getEndpointEpoch();
+    await manager.unarchiveSession({ id: "found", title: "Found", lastActive: 7 }, epoch);
+    expect(archived).toBe(false);
+    expect(manager.getState().sessions.find((row) => row.id === "found")).toMatchObject({
+      title: "Found",
+      last_active_at: 7,
+    });
+    const fetched = vi.fn(async (_url: string) =>
+      Response.json({ sessions: [{ id: "x", title: "X", archived: true }], total: 1 }),
+    );
+    vi.stubGlobal("fetch", fetched);
+    expect(await manager.listArchived(0, epoch)).toEqual({
+      chats: [{ id: "x", title: "X", lastActive: null }],
+      next: null,
+    });
+    const found = { id: "found", title: "Found", lastActive: 7 };
+    await manager.openArchivedChat(found, epoch);
+    expect(manager.getState()).toMatchObject({
+      activeSessionId: "found",
+      archivedTitles: { found: "Found" },
+    });
+
     // Undo belongs to the gateway of the chat.
     client.mutate = async () => {};
     const late = await manager.archiveSession("old");
@@ -699,6 +725,14 @@ describe("undo", () => {
     const other = vi.fn();
     mocks.clients.at(-1)!.mutate = other;
     await expect(late()).rejects.toThrow();
+    fetched.mockClear();
+    vi.stubGlobal("fetch", fetched);
+    await expect(manager.listArchived(0, epoch)).rejects.toThrow();
+    expect(fetched).not.toHaveBeenCalled();
+    await expect(manager.unarchiveSession(found, epoch)).rejects.toThrow();
+    expect(manager.getState().archivedTitles).toEqual({});
+    await expect(async () => manager.openArchivedChat(found, epoch)).rejects.toThrow();
+    expect(manager.getState().archivedTitles).toEqual({});
     expect(other).not.toHaveBeenCalled();
     manager.dispose();
     vi.unstubAllGlobals();

@@ -25,6 +25,7 @@ import { useBack } from "../components/useBack";
 import { MissionStrip } from "../components/MissionStrip";
 import { PcAlertsNotice } from "../components/PcAlertsNotice";
 import { PlaceVisitNotices } from "../components/PlaceVisitNotices";
+import { ArchivedChatsSheet } from "../components/ArchivedChatsSheet";
 import { AttentionInboxSheet } from "../components/AttentionInboxSheet";
 import { attentionItems as attentionItemsOf } from "../components/attentionItems";
 import { BriefingSheet } from "../components/BriefingSheet";
@@ -372,6 +373,7 @@ function HomeContent({
     foundEpoch.current = null;
     setFound(null);
     setArchived(null);
+    setArchivedOpen(false);
     setOlder("idle");
     fleetStore.reset();
     opsStore.reset();
@@ -385,6 +387,7 @@ function HomeContent({
     if (!visible) {
       setAttentionOpen(false);
       setBriefingOpen(false);
+      setArchivedOpen(false);
     }
   }, [visible, setAttentionOpen]);
   useEffect(() => {
@@ -691,6 +694,7 @@ function HomeContent({
   }, [creating, creatingHere]);
 
   const [archived, setArchived] = useState<UndoOffer | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef<string | null>(null);
   const selectionGeneration = useRef(0);
@@ -963,6 +967,27 @@ function HomeContent({
               </Text>
             </Pressable>
           ))}
+          {state.connection === "ready" && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Archived chats"
+              onPress={() => {
+                Keyboard.dismiss();
+                actionHaptic();
+                setArchivedOpen(true);
+              }}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                minHeight: 48,
+                paddingHorizontal: 15,
+              }}
+            >
+              <Ionicons name="archive-outline" size={18} color={colors.accent} />
+              <Text style={{ color: colors.accent, fontWeight: "500" }}>Archived</Text>
+            </Pressable>
+          )}
         </ScrollView>
         {state.historyTruncated && !paged && (
           <Button
@@ -1460,6 +1485,9 @@ function HomeContent({
           onClose={(done) => setArchived((offer) => (offer === done ? null : offer))}
         />
       </View>
+      {visible && archivedOpen && (
+        <ArchivedChatsSheet epoch={endpointEpoch} onClose={() => setArchivedOpen(false)} />
+      )}
       <AttentionInboxSheet
         visible={visible && attentionOpen}
         items={attentionItems}

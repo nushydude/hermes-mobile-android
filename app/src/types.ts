@@ -114,6 +114,8 @@ export interface AppState {
   /** Whether this gateway has answered with its chats since the app started. Unset while waiting. */
   sessionList?: "loaded" | "failed";
   pendingSessionTitles: Record<string, string>;
+  /** Titles of the archived chats that were opened: the list of chats leaves them out. */
+  archivedTitles: Record<string, string>;
   activeSessionId: string | null;
   historyOpenError?: boolean;
   /** Chats that send this phone nothing, because the gateway refused to open them again. */

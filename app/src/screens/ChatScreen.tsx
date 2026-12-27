@@ -680,6 +680,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       activeSessionId: s.activeSessionId,
       row: s.sessions.find((row) => row.id === s.activeSessionId),
       pendingTitle: s.pendingSessionTitles[s.activeSessionId ?? ""],
+      archivedTitle: s.archivedTitles[s.activeSessionId ?? ""],
       // Only the card for a chat that did not start needs to know, so typing changes nothing here.
       unsentText:
         !!s.chats[s.activeSessionId ?? ""]?.createError &&
@@ -693,7 +694,9 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     id = state.activeSessionId!,
     chat = useAppStore(shownChat),
     { row, endpointEpoch, navigationRevision } = state,
-    displayedTitle = state.pendingTitle ?? row?.title;
+    // A chat that is back in the list is no longer archived.
+    archivedTitle = row ? undefined : state.archivedTitle,
+    displayedTitle = state.pendingTitle ?? row?.title ?? archivedTitle;
   const sessionOutbox = useAppStore((s) =>
     s.outbox.filter((item) => item.session_id === s.activeSessionId),
   );
@@ -1685,6 +1688,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   }
   const usageSummary = chat?.usage ? formatUsage(chat.usage) : "";
   const subtitle = [
+    archivedTitle !== undefined && "Archived",
     currentConversationMode(chat?.snapshot?.info),
     row?.model || chat?.createOptions?.model || "Default model",
     state.pendingTitle !== undefined && "Saving title…",

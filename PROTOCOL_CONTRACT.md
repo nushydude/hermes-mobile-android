@@ -291,9 +291,10 @@ the stored list has answered with a `next_cursor`. Without one it behaves as des
 The app assumes the last active chat first, but only to notice that a chat of the first page is gone;
 chats of later pages stay until the owner pulls down.
 
-`session.list` has no parameter or row field for archived sessions. The app can therefore undo an
-archive that it just made (also not yet run against a live gateway), but cannot list archived chats. `include_hidden` is about sessions hidden
-with `session.set_hidden`.
+`session.list` has no parameter or row field for archived sessions. The app therefore reads them over HTTP,
+with `GET /api/sessions?archived=only`, and puts one back with the `archive` operation of `session.mutate`, after it opens the chat. **This comes from the
+Hermes source, not from a live gateway**, and neither does the undo of an archive. `include_hidden` is about
+sessions hidden with `session.set_hidden`.
 
 Usage by chat, **from the Hermes source, not from a live gateway**: `insights.get` gives only the number of
 sessions and messages. The app therefore reads `projects.tree` with `session_limit` and `preview_limit` of 200.

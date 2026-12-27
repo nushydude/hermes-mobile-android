@@ -2318,7 +2318,7 @@ test("offers to undo an archive for ten seconds", async ({ page }) => {
   await page.mouse.down();
   await page.clock.runFor(700);
   await page.mouse.up();
-  await page.getByRole("button", { name: "Archive" }).click();
+  await page.getByRole("button", { name: "Archive", exact: true }).click();
   const undo = page.getByRole("button", { name: "Undo" });
   await expect(undo).toBeVisible();
   await page.clock.runFor(9_000);
@@ -2332,7 +2332,7 @@ test("undoes an archive and the discard of a refused message or edit", async ({ 
   const undo = page.getByRole("button", { name: "Undo" });
   const chat = page.getByRole("button", { name: /Open Travel planning/ });
   await chat.click({ button: "left", delay: 700 });
-  await page.getByRole("button", { name: "Archive" }).click();
+  await page.getByRole("button", { name: "Archive", exact: true }).click();
   await expect(page.getByText("Archived “Travel planning”")).toBeVisible();
   await expect(chat).toHaveCount(0);
   await undo.click(); // fails, so the offer stays
@@ -3217,6 +3217,55 @@ test("shows in Ops which chats and projects used the most", async ({ page }) => 
   await page.getByRole("button", { name: /^Open Trip to Oslo/ }).click();
   await expect(page.getByPlaceholder("Message Hermes")).toBeVisible();
   await expect(page.getByRole("tab", { name: "Usage" })).toHaveCount(0);
+});
+
+test("finds an archived chat, and puts it back into the list", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await openGateway(page, "&offline"); // every other request fails
+  await page.getByRole("button", { name: "Archived chats", exact: true }).click();
+  const sheet = page.getByRole("dialog");
+  const more = sheet.getByRole("button", { name: "Load more" });
+  const again = sheet.getByRole("button", { name: "Try again" });
+  const chats = sheet.getByRole("button", { name: /^Open Old plan/ });
+  await expect(sheet.getByText("Hermes is not reachable")).toBeVisible();
+  await again.click();
+  await expect(chats).toHaveCount(50);
+  await expect(chats.first()).toHaveAccessibleName("Open Old plan 1, 3 days ago");
+  await expectUsableControls(page);
+
+  await sheet.getByRole("textbox", { name: "Find an archived chat" }).fill("plan 57");
+  await expect(sheet.getByText("Not among the 50 chats loaded so far.")).toBeVisible();
+  await afterDoubleTapTime(page);
+  await more.click();
+  await expect(sheet.getByText("Hermes is not reachable")).toBeVisible();
+  await afterDoubleTapTime(page);
+  await again.click();
+  await expect(chats).toHaveCount(1);
+  await expect(more).toHaveCount(0);
+
+  const unarchive = sheet.getByRole("button", { name: "Unarchive. Old plan 57" });
+  const refusal = page.getByRole("dialog").filter({ hasText: "Could not unarchive chat" });
+  await afterDoubleTapTime(page);
+  await unarchive.click();
+  await expect(refusal).toContainText("Hermes is not reachable");
+  await refusal.getByRole("button", { name: "OK" }).click();
+  await afterDoubleTapTime(page);
+  await unarchive.click();
+  await expect(sheet.getByText("“Old plan 57” is back in your chats.")).toBeVisible();
+  await expect(sheet.getByText("No archived chat matches.")).toBeVisible();
+  await sheet.getByRole("textbox").fill("");
+  await expect(chats).toHaveCount(56);
+
+  await afterDoubleTapTime(page);
+  await chats.nth(1).click();
+  await expect(page.getByPlaceholder("Message Hermes")).toBeVisible();
+  await expect(sheet).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /^Chat settings for Old plan 2, Archived · / }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await expect(page.getByRole("button", { name: /^Open Old plan 57/ })).toBeVisible();
+  await expect(sheet).toHaveCount(0);
 });
 
 test("steps through what it finds in a long chat, also in earlier messages", async ({ page }) => {

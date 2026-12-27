@@ -9,6 +9,7 @@ import { appendActivity, emptyChat } from "./reducer";
 import { savedChats } from "./savedChats";
 import { conversationDiagnostics } from "./conversationDiagnostics";
 import { unsentWork } from "./unsentWork";
+import type { ArchivedChat, ArchivedPage } from "./archivedChats";
 import { previewGateway, type Fields } from "./previewGateway";
 
 type DraftImages = NonNullable<ChatState["draftAttachments"]>;
@@ -54,6 +55,7 @@ let state: AppState = {
     { id: "failed", title: "Release notes", preview: "A message needs attention" },
   ],
   pendingSessionTitles: {},
+  archivedTitles: {},
   drafts: { design: "Review the proposed layout", travel: "" },
   chats: {
     design: {
@@ -373,6 +375,11 @@ if (scenario === "no-list") {
   state = { ...state, sessionList: undefined, chats: {}, drafts: {} };
   if (!saved) state = { ...state, sessions: [] };
 }
+let archivedChats: ArchivedChat[] = Array.from({ length: 57 }, (_, n) => ({
+  id: `archived-${n + 1}`,
+  title: `Old plan ${n + 1}`,
+  lastActive: Date.now() / 1000 - (n + 3) * 86_400,
+}));
 const manyChats = Array.from({ length: 450 }, (_, n) => ({
   id: `many-${n + 1}`,
   title: n === 449 ? "The very first chat" : `Chat ${n + 1}`,
@@ -1444,6 +1451,23 @@ export const appManager = {
       }
       update({ sessions });
     };
+  },
+  listArchived: async (offset: number, _epoch: number): Promise<ArchivedPage> => {
+    if (unreachable()) throw new Error("Hermes is not reachable");
+    const next = offset + 50;
+    return {
+      chats: archivedChats.slice(offset, next),
+      next: next < archivedChats.length ? next : null,
+    };
+  },
+  openArchivedChat: async ({ id, title }: ArchivedChat, epoch: number) => {
+    update({ archivedTitles: { ...state.archivedTitles, [id]: title } });
+    await appManager.openKnownSession(id, epoch);
+  },
+  unarchiveSession: async ({ id, title, lastActive }: ArchivedChat, _epoch: number) => {
+    if (unreachable()) throw new Error("Hermes is not reachable");
+    archivedChats = archivedChats.filter((chat) => chat.id !== id);
+    update({ sessions: [...state.sessions, { id, title, last_active_at: lastActive }] });
   },
   findByTitle: unavailable,
   reloadSessions: async () => {},
