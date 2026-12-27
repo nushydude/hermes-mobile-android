@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Erase takes the pictures too (BL-135):** **Disconnect and erase** now also deletes the pictures and lists that Android kept so that it need not load them again.
 - **Private files stay private (BL-134):** A share from another app can no longer name a file of Hermes Mobile itself. A chat that you shared as a file still works.
 - **Fewer PC alerts (BL-133):** When Hermes gives parts of the work to other agents, the PC no longer sends an alert each time one of them finishes. You get one when the answer is ready, and one when a part fails. Copy the `phone-notify` folder to your Hermes home again to get this.
 - **Names of chats (BL-132):** A chat without a title is "Untitled chat" everywhere. Ops names the chat of a process, and says in plain words what still runs after you stop it.

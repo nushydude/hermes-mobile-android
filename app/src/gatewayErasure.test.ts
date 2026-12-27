@@ -207,11 +207,13 @@ describe("erasing a gateway", () => {
         store,
       ).toBe(true);
     const removed: string[] = [];
-    m.files = ["hermes-voice-1.mp3", "ImagePicker", "http-cache"].map((name) => ({
-      name,
-      uri: `file:///cache/${name}`,
-      delete: () => void removed.push(name),
-    }));
+    m.files = ["http-cache", "hermes-voice-1.mp3", "image_cache", "ImagePicker", "other"].map(
+      (name) => ({
+        name,
+        uri: `file:///cache/${name}`,
+        delete: () => void removed.push(name),
+      }),
+    );
     expect(app.manager.unsentWork()).toMatchObject([{ items: ["Draft: Not sent yet"] }]);
     const client = m.clients.at(-1);
     expect(m.databases.size).toBe(4);
@@ -233,7 +235,12 @@ describe("erasing a gateway", () => {
       expect(db.prepare("PRAGMA secure_delete").get()).toEqual({ secure_delete: 1 });
     for (const reset of resets) expect(reset).toHaveBeenCalledTimes(1);
     expect(m.secure.size).toBe(0);
-    expect(removed).toEqual(["hermes-voice-1.mp3", "ImagePicker"]);
+    expect(removed.sort()).toEqual([
+      "ImagePicker",
+      "hermes-voice-1.mp3",
+      "http-cache",
+      "image_cache",
+    ]);
     expect(client.close).toHaveBeenCalled();
     expect(app.manager.getConfiguredOrigin()).toBe("");
     const { credentialsConfigured, sessions, chats, drafts, connection } = app.manager.getState();

@@ -91,7 +91,7 @@ the app shows the full address first. Links of any other kind can be copied but 
 - Task SQLite: bounded parent-scoped observations with an in-memory fallback.
 - Native `noBackupFilesDir`: pending incoming shares and owned copies, excluded from automatic backup.
 - Native Place Visits storage: backup-excluded databases and an encrypted Dashboard enrollment protected by Android Keystore.
-- Cache: temporary capture/playback files, image previews and chats shared as a file; Android may evict these. When the app goes to the background, [temporaryFiles](../app/src/temporaryFiles.ts) deletes those older than an hour that no draft shows.
+- Cache: temporary capture/playback files, image previews and chats shared as a file; Android may evict these. When the app goes to the background, [temporaryFiles](../app/src/temporaryFiles.ts) deletes those older than an hour that no draft shows. Android's network code also keeps pictures and lists of the gateway here (`http-cache`, `image_cache`), and erasing a gateway deletes them.
 
 Chat and location databases are app-private and unencrypted by application code. Each one is opened
 with [SECURE_DELETE](../app/src/secureDelete.ts), so SQLite overwrites deleted rows. Gateway credentials use SecureStore. Origin scoping separates saved work across gateway endpoints. The gateway serves one profile.

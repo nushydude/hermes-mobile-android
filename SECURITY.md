@@ -31,7 +31,7 @@ Only the current development line receives fixes.
   of Android is open above the app, the last screen stays in view. Without a screen lock on the phone it
   does nothing. Before Android 13 it also blocks screenshots.
 - **Disconnect and erase** in connection setup removes a gateway's token, chats, drafts, task results
-  and alerts from the phone. The same screen erases what an earlier gateway left. This does not revoke
+  and alerts from the phone, and all pictures that the app has loaded. The same screen erases what an earlier gateway left. This does not revoke
   the token: [rotate it](PC_SETUP.md#rotate-a-token-or-change-gateways) on the PC if the phone was lost
   or shared. Place Visits is paired separately and is not affected. Saved prompts belong to no gateway and
   stay until you delete them.
