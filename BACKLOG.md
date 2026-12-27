@@ -93,12 +93,12 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-119 | P3 | bug | app-state | M | open | Close small gaps in state after rare events | `app/src/state/index.ts`, `app/src/preferences.ts`. "Could not start" stays after a later start works; a setting that becomes readable tells nobody; merging a chat under a new ID drops its /btw answers; an upload that runs while the chat remounts no longer shows; changing the conversation mode can hold the send queue for 120 seconds |
 | BL-120 | P3 | ux | tools | S | open | Notice when the ntfy server on the PC is down | `tools/notifications/`. Nothing restarts it after a crash, and a failed start at sign-in is not shown |
 | BL-121 | P3 | cleanup | tools | S | open | Make the build tools survive odd paths and crash logs | `tools/android/`. A percent sign or ampersand in an APK path breaks `apksigner.bat`; `prebuild.mjs check` refuses until the logs of a crashed JVM are deleted; the cleanup does not cover builds of Gradle plugins |
-| BL-123 | P3 | ux | app-ui | S | open | Add an opened folder to the message when it is sent | `app/src/components/mentions.ts`, `MentionBar.tsx`. A tapped folder leaves `@docs/` in the text, and Hermes reads only `@folder:docs/`. An empty folder offers no **This folder** |
 
 ## Completed
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-123 | P3 | ux | app-ui | S | done | Add an opened folder to the message when it is sent | `app/src/components/mentions.ts`, `MentionBar.tsx`. A tapped folder leaves `@docs/` in the text, and Hermes reads only `@folder:docs/`. An empty folder offers no **This folder**; 2026-12-27: Follows the Hermes source; not run against a live gateway. |
 | BL-116 | P3 | ux | app-ui | S | done | Make bare web addresses and IPv6 links work in messages | `app/src/components/messageLink.ts`. A bare address is plain text, and a link to an IPv6 host cannot open; 2026-12-27: An IPv6 address without Markdown around it stays text. |
 | BL-122 | P3 | cleanup | app-ui | S | done | Make the approval risk time test independent of the load | `app/src/components/approvalRisk.test.ts`. Its limit in real time fails on a busy computer; 2026-12-27: Relies on one process for each test file, as Vitest does by default. |
 | BL-113 | P3 | ux | app-ui | S | done | Say refusals of Hermes in words | `app/src/components/describeError.ts`. Codes such as `unknown_execution` reach the owner as they are; 2026-12-27: Codes without words of their own still show the code. |

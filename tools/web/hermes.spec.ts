@@ -794,7 +794,7 @@ test("adds a file of the chat's folder with @", async ({ page }) => {
   await page.keyboard.type("do");
   await afterDoubleTapTime(page);
   await page.getByRole("button", { name: "docs/. dir" }).click();
-  await expect(input).toHaveValue("Compare this @docs/");
+  await expect(input).toHaveValue("Compare this @folder:docs/");
   await expect(page.getByRole("button", { name: "This folder. docs/" })).toBeVisible();
   await page.getByRole("button", { name: "Trip notes.md" }).click();
   await expect(input).toHaveValue("Compare this @file:`docs/Trip notes.md` ");

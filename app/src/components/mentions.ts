@@ -44,6 +44,9 @@ function quoted(path: string): string {
   return `${quote}${path}${quote}`;
 }
 
+/** What to ask Hermes for. For a word with `@folder:` it lists no files. */
+export const wordToAsk = (word: string) => word.replace(/^@folder:(?=.*\/)/, "@");
+
 /** The answer to `complete.path` for `word`. */
 export function mentionItems(answer: unknown, word: string): MentionItem[] {
   const items = (answer as { items?: unknown } | null | undefined)?.items;
@@ -58,12 +61,11 @@ export function mentionItems(answer: unknown, word: string): MentionItem[] {
     if (!path) return [{ insert: text, more: text.endsWith(":"), label, about }];
     const safe = quoted(path);
     // A folder opens, unless its name needs quotes: then only the folder itself can be added.
-    if (kind === "folder" && safe === path)
-      return [{ insert: `@${path}`, more: true, label, about }];
-    return [{ insert: `@${kind}:${safe}`, more: false, label, about }];
+    return [{ insert: `@${kind}:${safe}`, more: kind === "folder" && safe === path, label, about }];
   });
-  const folder = /^@(?!file:|folder:)(.+\/)$/.exec(word)?.[1];
-  if (folder && found.length)
+  const [, opened, folder] = /^@(?!file:)(folder:)?(?!folder:)(.+\/)$/.exec(word) ?? [];
+  // An opened folder exists, also when it is empty.
+  if (folder && (opened || found.length))
     found.unshift({
       insert: `@folder:${folder}`,
       more: false,

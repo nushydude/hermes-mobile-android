@@ -1,5 +1,12 @@
 import { expect, it } from "vitest";
-import { cursorAfter, mentionAt, mentionItems, withMention, type MentionItem } from "./mentions";
+import {
+  cursorAfter,
+  mentionAt,
+  mentionItems,
+  withMention,
+  wordToAsk,
+  type MentionItem,
+} from "./mentions";
 
 const item = (text: string, display = text, meta = "") => ({ text, display, meta });
 
@@ -53,7 +60,8 @@ it("opens folders and prefixes, and offers the folder itself", () => {
   );
   expect(found).toEqual([
     { insert: "@folder:src/", more: false, label: "This folder", about: "src/" },
-    { insert: "@src/ui/", more: true, label: "ui/", about: "dir" },
+    // Hermes reads the opened folder too, when nothing in it is chosen.
+    { insert: "@folder:src/ui/", more: true, label: "ui/", about: "dir" },
     { insert: "@file:src/a.ts", more: false, label: "a.ts", about: "" },
   ]);
   const words = ["@diff", "@staged", "@file:", "@folder:", "@git:", "@hermes", "@work"];
@@ -64,6 +72,18 @@ it("opens folders and prefixes, and offers the folder itself", () => {
     ["@staged", false],
     ["@git:", true],
   ]);
+});
+
+it("lists the files of an opened folder, and offers an empty one", () => {
+  expect(wordToAsk("@folder:src/ui/")).toBe("@src/ui/");
+  expect(wordToAsk("@folder:src/ui/b")).toBe("@src/ui/b");
+  for (const word of ["@", "@folder:", "@folder:sr", "@file:src/", "@src/"])
+    expect(wordToAsk(word)).toBe(word);
+  const itself = { insert: "@folder:new/", more: false, label: "This folder", about: "new/" };
+  expect(mentionItems({ items: [] }, "@folder:new/")).toEqual([itself]);
+  // What is only typed may not exist.
+  expect(mentionItems({ items: [] }, "@new/")).toEqual([]);
+  expect(mentionItems({ items: [item("@file:a.ts")] }, "@folder:/")).toHaveLength(1);
 });
 
 it("ignores what it cannot use, and does not fill the screen", () => {

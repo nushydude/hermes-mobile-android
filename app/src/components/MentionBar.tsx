@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text } from "react-native";
 import { appManager } from "../state";
 import { colors } from "../theme";
 import { describeError } from "./describeError";
-import { mentionItems, type MentionItem } from "./mentions";
+import { mentionItems, wordToAsk, type MentionItem } from "./mentions";
 import { settledTap } from "./tapGuard";
 import { ui } from "./UI";
 
@@ -24,7 +24,7 @@ export function MentionBar({
       live && setFound({ word, items, problem });
     const ask = (word: string) =>
       appManager
-        .request("complete.path", { word, session_id: sessionId })
+        .request("complete.path", { word: wordToAsk(word), session_id: sessionId })
         .then((answer) => mentionItems(answer, word));
     const timer = setTimeout(() => {
       // For the "@" alone Hermes names only its special words, and no files.
