@@ -3419,3 +3419,97 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
   await question.getByRole("button", { name: "Discard", exact: true }).click();
   await expect(sheet).toHaveCount(0);
 });
+
+test("holds a conversation by voice, with pauses, a refusal and an interruption", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.clock.install();
+  const asked = await openGateway(page, "&offline"); // every other message cannot be sent
+  await openDesign(page);
+  await page.clock.pauseAt(Date.now() + 60_000);
+  /** The microphone is read ten times a second, and a gap in that would pause the conversation. */
+  const pass = async (ms: number) => {
+    for (let at = 0; at < ms; at += 100) await page.clock.runFor(100);
+  };
+  const tell = (event: string, detail: unknown) =>
+    page.evaluate(
+      ([name, value]) => {
+        dispatchEvent(new CustomEvent(name as string, { detail: value }));
+      },
+      [event, detail],
+    );
+  const microphone = (detail: object) => tell("hermes-fixture-microphone", detail);
+  const says = async (words: string | null) => {
+    await expect(page.getByText("Getting the mic ready")).toBeVisible();
+    await pass(1000);
+    await expect(page.getByText("I'm listening")).toBeVisible();
+    await microphone({ level: -15, words });
+    await pass(600);
+    await expect(page.getByText("I hear you", { exact: true })).toBeVisible();
+    await microphone({ level: -60 });
+    await pass(500);
+    await expect(page.getByText("Finishing your sentence")).toBeVisible();
+    await pass(1200);
+  };
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const status = (text: string | RegExp) => page.getByText(text).first();
+
+  await microphone({ allowed: false });
+  await button("Talk in this chat").click();
+  await expect(page.getByText("VOICE CONVERSATION")).toBeVisible();
+  await expect(status("Microphone permission is needed.")).toBeVisible();
+  await expectUsableControls(page);
+  await microphone({ allowed: true });
+
+  // Each problem pauses the conversation and says why. Nothing is sent by itself after that.
+  await button("Resume").click();
+  await says(null);
+  await expect(status("Could not transcribe. Tap Resume to try again.")).toBeVisible();
+  await button("Resume").click();
+  await says("What is next?");
+  await expect(status("Could not save the message. Tap Resume to try again.")).toBeVisible();
+  expect(await asked()).toEqual([]);
+
+  await button("Resume").click();
+  await says("What is next?");
+  await expect(status("Preparing audio")).toBeVisible();
+  await tell("hermes-fixture-audio", "ready");
+  await expect(status("Hermes is speaking")).toBeVisible();
+  await expectUsableControls(page);
+
+  // A tap interrupts the reply. After a reply that ends, it listens again by itself.
+  await button("Interrupt and speak").click();
+  await says("And after that?");
+  await expect(status("Could not save the message. Tap Resume to try again.")).toBeVisible();
+  await button("Resume").click();
+  await says("And after that?");
+  await expect(status("Preparing audio")).toBeVisible();
+  await tell("hermes-fixture-audio", "ready");
+  await tell("hermes-fixture-audio", "finish");
+  await expect(status("Getting ready to listen")).toBeVisible();
+  await pass(400);
+  await expect(status("Getting the mic ready")).toBeVisible();
+  const sent = { session_id: "design", attachments: undefined };
+  expect(await asked()).toEqual([
+    ["send", { ...sent, text: "What is next?" }],
+    ["send", { ...sent, text: "And after that?" }],
+  ]);
+
+  // It does not listen to silence for ever.
+  for (let round = 0; round < 3; round++) await pass(8500);
+  await expect(status("No speech detected. Tap Resume to try again.")).toBeVisible();
+
+  await button("End voice").click();
+  const question = page.getByRole("dialog").filter({ hasText: "End voice conversation?" });
+  await question.getByRole("button", { name: "Keep open" }).click();
+  await expect(page.getByText("VOICE CONVERSATION")).toBeVisible();
+  await button("End voice").first().click();
+  await question.getByRole("button", { name: "End voice" }).click();
+  await expect(page.getByText("VOICE CONVERSATION")).toHaveCount(0);
+  await expect(page.getByText("Synthetic reply to And after that?.")).toBeVisible();
+  // What was typed before is still there.
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(
+    "Review the proposed layout",
+  );
+});

@@ -8,6 +8,8 @@ import type * as NativePlaceVisits from "./components/placeVisitsNative";
 import type * as WebPlaceVisits from "./components/placeVisitsNative.web";
 import type * as NativeVoicePlayback from "./components/voicePlaybackNative";
 import type * as WebVoicePlayback from "./components/voicePlaybackNative.web";
+import type * as NativeVoiceCapture from "./components/voiceCapture";
+import type * as WebVoiceCapture from "./components/voiceCapture.web";
 import type * as NativeTaskStore from "./state/taskStore";
 import type * as WebTaskStore from "./state/taskStore.web";
 import type * as NativeState from "./state/index";
@@ -67,6 +69,10 @@ export type _PlaceVisitSettingExport = AssertAssignable<
 export type _VoicePlaybackParity = AssertAssignable<
   typeof NativeVoicePlayback,
   typeof WebVoicePlayback
+>;
+export type _VoiceCaptureParity = AssertAssignable<
+  typeof NativeVoiceCapture,
+  typeof WebVoiceCapture
 >;
 export type _TaskStoreParity = AssertAssignable<typeof NativeTaskStore, typeof WebTaskStore>;
 export type _UseAppStoreParity = AssertAssignable<

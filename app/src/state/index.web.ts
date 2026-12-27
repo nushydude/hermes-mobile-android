@@ -1163,7 +1163,7 @@ export const appManager = {
   send: async (
     id: string,
     text: string,
-    _attachments?: { path: string; mime: string }[],
+    attachments?: { path: string; mime: string }[],
     options?: {
       preserveDraft?: boolean;
       consumeAttachments?: boolean;
@@ -1172,25 +1172,24 @@ export const appManager = {
       captured?: CapturedDraft;
     },
   ) => {
-    if (gateway) {
-      gateway.mutate("send", { session_id: id, text, attachments: _attachments });
-      const chat = state.chats[id];
-      const row_id = chat.messages.length + 1;
-      appManager.setDraft(id, "");
-      const answer = { role: "assistant", text: `Synthetic reply to ${text}.`, row_id: row_id + 1 };
-      const messages = [...chat.messages, { role: "user", text, row_id }, answer];
-      update({ chats: { ...state.chats, [id]: { ...chat, messages } } });
-      return `fixture-${++nextSubmission}`;
-    }
-    if (!typedAudioFixture) return unavailable();
+    if (!typedAudioFixture && !gateway) return unavailable();
     const release = options?.captured
       ? appManager.beginDraftOperation(id, options.captured, "send")
       : undefined;
     try {
+      gateway?.mutate("send", { session_id: id, text, attachments });
       const submission = `fixture-${++nextSubmission}`;
       if (!options?.preserveDraft) {
         if (options?.captured) appManager.replaceCapturedDraft(id, options.captured, "");
         else appManager.setDraft(id, "");
+      }
+      const reply = `Synthetic reply to ${text}.`;
+      if (gateway) {
+        const chat = state.chats[id];
+        const row_id = chat.messages.length + 1;
+        const answer = { role: "assistant", text: reply, row_id: row_id + 1 };
+        const messages = [...chat.messages, { role: "user", text, row_id }, answer];
+        update({ chats: { ...state.chats, [id]: { ...chat, messages } } });
       }
       for (const listener of voiceListeners) {
         listener({
@@ -1198,7 +1197,7 @@ export const appManager = {
           session_id: id,
           payload: {
             status: "complete",
-            text: `Synthetic reply to ${text}.`,
+            text: reply,
             persisted_turn: { submission_id: submission },
           },
         });
@@ -1398,6 +1397,11 @@ export const appManager = {
     const remaining = prompt.questions.length - lockedQuestions.size;
     if (!remaining) removePrompt(sessionId, promptId);
     return { locked: true, expired: false, remaining, raw: {} };
+  },
+  /** The synthetic microphone puts the words themselves in the recording. */
+  transcribeAudio: async (dataUrl: string, _signal: AbortSignal, _epoch: number) => {
+    const bytes = Uint8Array.from(atob(dataUrl.split(",")[1]), (char) => char.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
   },
   speakAudio: unavailable,
   uploadImage: async (dataUrl: string, filename: string, signal?: AbortSignal) => {

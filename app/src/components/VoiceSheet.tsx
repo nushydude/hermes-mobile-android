@@ -13,14 +13,6 @@ import {
   Image,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import {
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  setAudioModeAsync,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from "expo-audio";
-import { File } from "expo-file-system";
 import { conversationDiagnostics } from "../state/conversationDiagnostics";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { appManager, useAppStore } from "../state";
@@ -38,6 +30,13 @@ import { VoiceCorrelation } from "./voiceCorrelation";
 import { speechParts, speechText } from "./voiceText";
 import { voiceLeaseValid, type SpeechOwner, type SpeechLease } from "./speechOwner";
 import { queueVoiceAudioMode, registerVoiceCleanup, waitVoiceCleanup } from "./voiceAudioMode";
+import {
+  mayRecord,
+  readRecording,
+  removeRecording,
+  setVoiceAudioMode,
+  useVoiceRecorder,
+} from "./voiceCapture";
 
 type Props = {
   sessionId: string;
@@ -57,13 +56,6 @@ type Props = {
   onAttach: (camera: boolean) => Promise<void>;
   onRemoveImage: (image: { uri: string; path: string; mime: string }) => void;
   onImagesSent: (images: { uri: string; path: string; mime: string }[]) => void;
-};
-const remove = (uri: string | null | undefined) => {
-  if (!uri) return;
-  try {
-    const file = new File(uri);
-    if (file.exists) file.delete();
-  } catch {}
 };
 export function VoiceSheet({
   sessionId,
@@ -86,15 +78,8 @@ export function VoiceSheet({
 }: Props) {
   const insets = useSafeAreaInsets();
   const traceRef = useRef<number | null>(null);
-  const recorder = useAudioRecorder({
-    ...RecordingPresets.HIGH_QUALITY,
-    sampleRate: 16000,
-    numberOfChannels: 1,
-    bitRate: 32000,
-    isMeteringEnabled: true,
-  });
+  const [recorder, recording] = useVoiceRecorder();
   const promptCount = useAppStore((s) => s.chats[sessionId]?.prompts.length ?? 0);
-  const recording = useAudioRecorderState(recorder, 100);
   const recordingRef = useRef(recording);
   recordingRef.current = recording;
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- A new recorder starts without a measure.
@@ -141,7 +126,7 @@ export function VoiceSheet({
     };
     const discard = async () => {
       const uri = await stopRecorder();
-      remove(uri);
+      removeRecording(uri);
       if (recordedFile.current === uri) recordedFile.current = null;
     };
     let instance: VoiceController;
@@ -168,10 +153,10 @@ export function VoiceSheet({
           !s.outbox.some((item) => item.session_id === sessionId)
         );
       },
-      permission: async () => (await requestRecordingPermissionsAsync()).granted,
+      permission: mayRecord,
       prepare: async () => {
         await waitVoiceCleanup();
-        await queueVoiceAudioMode(setAudioModeAsync, true, scopeValid);
+        await queueVoiceAudioMode(setVoiceAudioMode, true, scopeValid);
         await recorder.prepareToRecordAsync();
       },
       start: () => {
@@ -187,9 +172,7 @@ export function VoiceSheet({
       transcribe: async (uri, signal) => {
         const trace = traceRef.current;
         conversationDiagnostics.mark(trace, "transcription_start");
-        const file = new File(uri);
-        if (!file.exists || file.size < 128 || file.size > 5 * 1024 * 1024) throw new Error();
-        const b64 = await file.base64();
+        const b64 = await readRecording(uri);
         if (signal.aborted || !scopeValid()) throw new Error();
         const result = await appManager.transcribeAudio(
           "data:audio/mp4;base64," + b64,
@@ -421,7 +404,7 @@ export function VoiceSheet({
       unsub();
       watch.current?.();
       registerVoiceCleanup(controller.end());
-      remove(recordedFile.current);
+      removeRecording(recordedFile.current);
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- Running this again would end the conversation.
   }, [controller]);
