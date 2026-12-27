@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { AccessibilityInfo, Platform, Text, View } from "react-native";
 import { settledTap } from "./tapGuard";
 import { Button, ui } from "./UI";
@@ -30,12 +30,13 @@ export function UndoBar({
 }) {
   const [undoing, setUndoing] = useState<UndoOffer | null>(null);
   const busy = !!offer && undoing === offer;
+  const end = useEffectEvent(onClose);
   useEffect(() => {
     if (!offer || busy) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let open = true;
     void offerTime().then((ms) => {
-      if (open && ms !== null) timer = setTimeout(() => onClose(offer), ms);
+      if (open && ms !== null) timer = setTimeout(() => end(offer), ms);
     });
     return () => {
       open = false;

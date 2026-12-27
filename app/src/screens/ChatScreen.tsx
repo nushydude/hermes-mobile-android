@@ -894,7 +894,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       unsubscribeBackground();
       unsubscribe();
     };
-  }, [speechOwner]);
+  }, [id, endpointEpoch, origin]);
   useEffect(
     () =>
       subscribeSpeakReplies(() => {
@@ -906,24 +906,27 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       }),
     [speechOwner],
   );
-  const openVoice = (reply?: string) => {
-    for (const close of speechWatches.current) close();
-    typedLease.current?.release();
-    typedLease.current = null;
-    voiceLease.current?.release();
-    const lease = speechOwner.acquire();
-    voiceLease.current = lease;
-    setVoiceImages({ owner: lease, images: [] });
-    setVoice({
-      reply,
-      lease,
-      sessionId: id,
-      origin,
-      epoch: endpointEpoch,
-      revision: navigationRevision,
-      owner: speechOwner,
-    });
-  };
+  const openVoice = useCallback(
+    (reply?: string) => {
+      for (const close of speechWatches.current) close();
+      typedLease.current?.release();
+      typedLease.current = null;
+      voiceLease.current?.release();
+      const lease = speechOwner.acquire();
+      voiceLease.current = lease;
+      setVoiceImages({ owner: lease, images: [] });
+      setVoice({
+        reply,
+        lease,
+        sessionId: id,
+        origin,
+        epoch: endpointEpoch,
+        revision: navigationRevision,
+        owner: speechOwner,
+      });
+    },
+    [id, origin, endpointEpoch, navigationRevision, speechOwner],
+  );
   const closeVoice = (lease: SpeechLease) => {
     lease.release();
     if (voiceLease.current === lease) {
@@ -991,6 +994,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         (handle) => cancelAnimationFrame(handle),
         () => list.current?.scrollToEnd({ animated: false }),
       ),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Each chat follows its own newest message.
     [id, endpointEpoch],
   );
   useEffect(() => {
@@ -1029,7 +1033,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     const unsub = subscribeVoiceEntry(check);
     check();
     return unsub;
-  }, [id, endpointEpoch, origin, navigationRevision, speechOwner]);
+  }, [id, endpointEpoch, origin, navigationRevision, openVoice]);
   useEffect(() => {
     if (!settings || isProvisionalSessionId(id)) return;
     let live = true;
@@ -1076,6 +1080,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     return () => {
       live = false;
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- The model of the row is a fallback only.
   }, [settings, id, endpointEpoch, modelRetry]);
   function closeSettings() {
     settingsScope.current++;
@@ -1392,7 +1397,6 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     },
     [id, isCurrentChat],
   );
-  const onReadReply = useCallback((reply: string) => openVoice(reply), [speechOwner]);
   const [answeredIn, setAnsweredIn] = useState<string | null>(null);
   const onAnswered = useCallback(() => {
     if (!isCurrentChat()) return;
@@ -1442,7 +1446,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             value={item.value}
             sessionId={id}
             showActivity={showActivity}
-            onReadReply={onReadReply}
+            onReadReply={openVoice}
             onActions={onActions}
             searchQuery={findOpen ? findQuery : ""}
             focused={findOpen && !!findQuery.trim() && item.key === findKey}
@@ -1474,7 +1478,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       id,
       endpointEpoch,
       showActivity,
-      onReadReply,
+      openVoice,
       onActions,
       onAnswered,
       findOpen,
@@ -1513,7 +1517,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             secondary
             onPress={() => {
               try {
-                assertEndpoint();
+                appManager.assertEndpointEpoch(endpointEpoch);
                 follow.prependStart();
                 void appManager
                   .loadOlder(id)
@@ -2084,7 +2088,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         target={actionTarget}
         onClose={() => setActionTarget(null)}
         onQuote={onQuote}
-        onRead={onReadReply}
+        onRead={openVoice}
         turn={turnOf(lastTurn, actionTarget?.rowId)}
         onTakeBack={takeBack}
         isCurrent={isCurrentChat}

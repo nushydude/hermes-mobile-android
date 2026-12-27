@@ -397,6 +397,7 @@ function HomeContent({
         approvals: fleet.pendingApprovals,
         origin: configuredOrigin || undefined,
       }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- The keys stand for the chats, which are too large to follow here.
     [
       fleet.pendingApprovals,
       attentionKey,
@@ -422,6 +423,7 @@ function HomeContent({
         fleet,
         pendingSessionTitles: state.pendingSessionTitles,
       }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- The keys stand for the chats, which are too large to follow here.
     [
       configuredOrigin,
       lastReviewedAt,
@@ -517,6 +519,7 @@ function HomeContent({
     [endpointEpoch],
   );
   const workspaces = useMemo(() => recentWorkspaces(state.sessions), [state.sessions]);
+  const connected = state.connection === "ready";
   useEffect(() => {
     if (!creatingHere || createPanel !== "model") return;
     let live = true;
@@ -548,7 +551,7 @@ function HomeContent({
       live = false;
       foreground.remove();
     };
-  }, [creatingHere, createPanel, modelScope, modelRetry, state.connection === "ready"]);
+  }, [creatingHere, createPanel, modelScope, modelRetry, connected]);
   function openCreate() {
     if (createFlight.current) return;
     const cached = appManager.getNewChatModelCatalogue();

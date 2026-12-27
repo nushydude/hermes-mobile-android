@@ -17,7 +17,7 @@
     "test:android": "pwsh -NoProfile -File tools/android/check.ps1",
     "test:android:release": "pwsh -NoProfile -File tools/android/check.ps1 -Release",
     "test:android:cleanup": "node --test tools/android/archive.test.mjs tools/android/cleanup.test.mjs tools/android/prebuild.test.mjs tools/android/release-check.test.mjs",
-    "test:offline": "npm run test:android:cleanup && npm run verify:provenance && npm run typecheck && npm run format:check && npm run test:host && npm run bench && npm run test:web && npm run build:android:bundle && npm run test:android",
+    "test:offline": "npm run test:android:cleanup && npm run verify:provenance && npm run typecheck && npm run lint && npm run format:check && npm run test:host && npm run bench && npm run test:web && npm run build:android:bundle && npm run test:android",
     "typecheck": "npm run typecheck --workspaces --if-present && tsc -p tsconfig.tools.json",
     "test": "npm run test --workspace @hermes-mobile/protocol",
     "test:host": "npm test && npm run test:app && node --test \"app/plugins/**/*.test.cjs\" tools/audit.test.mjs tools/backlog.test.mjs tools/bench/compare.test.mjs tools/cleanup-generated.test.mjs tools/close-worktree.test.mjs tools/config.test.mjs tools/docs-capabilities.test.mjs tools/pc-setup.test.mjs tools/setup-qr-guidance.test.mjs tools/sync-contract.test.mjs tools/smoke/fixture.test.mjs tools/smoke/timing-summary.test.mjs tools/notifications/show-subscription-qr.test.mjs tools/smoke/core.test.mjs tools/smoke/audio-core.test.mjs && python -m unittest discover -s tools/notifications/tests -p \"test_*.py\"",
@@ -42,12 +42,14 @@
     "test:preferences": "vitest run --config app/vitest.config.ts",
     "probe:rename": "vitest run --config tools/smoke/vitest.rename-live.config.ts",
     "probe:recovery": "vitest run --config tools/smoke/vitest.recovery-live.config.ts",
+    "lint": "oxlint --deny-warnings --report-unused-disable-directives app packages tools/web",
     "format": "prettier --write \"app/{App*.tsx,index*.ts,polyfills.ts,metro.config.js}\" \"{app/src,app/plugins,app/modules/hermes-sharing,packages/hermes-protocol/src,packages/hermes-protocol/test,tools/web}/**/*.{ts,tsx,js,cjs,mjs}\"",
     "format:check": "prettier --check \"app/{App*.tsx,index*.ts,polyfills.ts,metro.config.js}\" \"{app/src,app/plugins,app/modules/hermes-sharing,packages/hermes-protocol/src,packages/hermes-protocol/test,tools/web}/**/*.{ts,tsx,js,cjs,mjs}\""
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
     "@types/node": "26.6.6",
+    "oxlint": "1.98.0",
     "prettier": "3.9.10",
     "qrcode-terminal": "^0.12.0",
     "typescript": "~6.0.3",

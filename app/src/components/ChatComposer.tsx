@@ -170,6 +170,7 @@ export function ChatComposer({
       live = false;
       clearTimeout(timer);
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Only the draft asks for other suggestions.
   }, [draft, endpointEpoch, id]);
   const status = chatStatus({
     connection,
@@ -215,12 +216,13 @@ export function ChatComposer({
         }
       });
   }
+  const editedId = queuedDraft?.admission_id;
   useEffect(() => {
     if (
       steerMode &&
       (!chat?.running ||
         attachments.length > 0 ||
-        !!queuedDraft ||
+        editedId !== undefined ||
         chat?.sessionUnavailable ||
         chat?.localRecovery)
     ) {
@@ -230,14 +232,14 @@ export function ChatComposer({
     steerMode,
     chat?.running,
     attachments.length,
-    !!queuedDraft,
+    editedId,
     chat?.sessionUnavailable,
     chat?.localRecovery,
   ]);
   useEffect(() => {
-    if (queuedDraft && focusQueuedDraft.current) messageInput.current?.focus();
+    if (editedId !== undefined && focusQueuedDraft.current) messageInput.current?.focus();
     focusQueuedDraft.current = false;
-  }, [queuedDraft?.admission_id]);
+  }, [editedId]);
   useEffect(() => {
     if (menu || !focusAfterMenu.current) return;
     focusAfterMenu.current = false;

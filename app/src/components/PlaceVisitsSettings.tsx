@@ -116,6 +116,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
     if (Platform.OS === "web") globalThis.addEventListener("focus", refreshOnFocus);
     return () => {
       active.current = false;
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- It counts the reads, and holds no view.
       generation.current++;
       subscription.remove();
       focus?.remove();

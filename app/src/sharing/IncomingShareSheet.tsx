@@ -38,7 +38,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
     setTarget(null);
     setQuery("");
     setError("");
-  }, [item?.id, epoch]);
+  }, [item?.id, item?.text, epoch]);
   useEffect(() => {
     if (!enabled) return;
     let live = true,

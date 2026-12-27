@@ -17,6 +17,7 @@ interpreter. From the repository root:
 npm ci
 npm run verify:provenance
 npm run typecheck
+npm run lint
 npm run format:check
 npm run test:android:cleanup
 npm run test:host

@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["react"],
+  "categories": { "correctness": "off" },
+  "ignorePatterns": ["packages/hermes-protocol/src/vendor/**"],
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "@expo/vector-icons",
+            "message": "It packs every icon font. Import one set, such as @expo/vector-icons/Ionicons."
+          }
+        ]
+      }
+    ]
+  }
+}

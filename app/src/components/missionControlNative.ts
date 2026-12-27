@@ -32,7 +32,6 @@ function loadNativeModule(): HermesMissionControlModule | null {
   if (cachedModule !== undefined) return cachedModule;
   try {
     // Lazily require expo-modules-core so this module degrades gracefully in Vitest or older dev builds.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const core = require("expo-modules-core") as {
       requireOptionalNativeModule?: <T>(name: string) => T | null;
     };

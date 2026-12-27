@@ -23,6 +23,7 @@ The checks use synthetic data. Initial provisioning may download dependencies, b
 | Command | What it verifies |
 | --- | --- |
 | `npm run typecheck` / `npm run format:check` | Check TypeScript workspaces and the configured first-party JavaScript/TypeScript formatting scope. |
+| `npm run lint` | Check the rules of React hooks and a few imports with Oxlint ([`.oxlintrc.json`](../.oxlintrc.json)). Give the reason beside a rule that you turn off for one place. A comment that turns off nothing fails too. |
 | `npm run backlog:check` | Validate [`BACKLOG.md`](../BACKLOG.md) structure, unique `BL-###` IDs, and allowed field values (also exercised by `npm run test:host`). |
 | `npm run test:host` | Run protocol, app, preference, plugin and host-tool suites with fixtures. |
 | `npm run bench` | Measure deterministic cache and state work using a synthetic app manager workload. Fails when a number clearly differs from the [baseline](../tools/bench/README.md). |

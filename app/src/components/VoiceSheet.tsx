@@ -97,6 +97,7 @@ export function VoiceSheet({
   const recording = useAudioRecorderState(recorder, 100);
   const recordingRef = useRef(recording);
   recordingRef.current = recording;
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- A new recorder starts without a measure.
   const meterBridge = useMemo(() => new VoiceMeterBridge(), [recorder]);
   const recordedFile = useRef<string | null>(null);
   const stopping = useRef<Promise<string | null> | null>(null),
@@ -113,6 +114,8 @@ export function VoiceSheet({
   const scopeValid = () => AppState.currentState === "active" && identityValid();
   const playback = owner.playback;
   useEffect(() => () => lease.release(), [lease]);
+  // One controller for the whole conversation. All that it uses belongs to its lease and its chat.
+  /* oxlint-disable react-hooks/exhaustive-deps */
   const controller = useMemo(() => {
     const stopPlayback = lease.stop;
     const stopRecorder = () => {
@@ -273,6 +276,7 @@ export function VoiceSheet({
     });
     return instance;
   }, [sessionId, origin, endpointEpoch, recorder, lease]);
+  /* oxlint-enable react-hooks/exhaustive-deps */
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.getState,
@@ -419,6 +423,7 @@ export function VoiceSheet({
       registerVoiceCleanup(controller.end());
       remove(recordedFile.current);
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Running this again would end the conversation.
   }, [controller]);
   const close = () => {
     watch.current?.();
