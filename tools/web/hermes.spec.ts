@@ -3041,6 +3041,67 @@ test("chooses a model and a reasoning level", async ({ page }) => {
   expect(await asked()).toEqual([["reasoning", { effort: "max" }]]);
 });
 
+test("asks about a model change that waited for the end of a turn", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const asked = await openGateway(page, "&offline"); // every other change fails
+  await openDesign(page);
+  const updated = (payload: object) =>
+    page.evaluate(
+      (detail) => void dispatchEvent(new CustomEvent("hermes-fixture-event", { detail })),
+      { type: "session.updated", payload: { operation: "model", ...payload } },
+    );
+  const payload = { model: "qwen-4-large", provider: "workshop" };
+  const question = (confirm: string) => ({
+    status: "confirmation_required",
+    confirm,
+    confirm_message: "This model costs more.",
+    payload,
+    committed_model: "gpt-6.1-sol",
+  });
+  const title = page.getByText("Change the model to qwen-4-large?");
+  const change = page.getByRole("button", { name: "Change model" });
+  await updated(question("yes-0"));
+  await expect(title).toBeVisible();
+  await expect(page.getByText("This model costs more.")).toBeVisible();
+  await expectUsableControls(page);
+  await page.getByRole("button", { name: "Keep gpt-6.1-sol" }).click();
+  await expect(title).toHaveCount(0);
+  // Hermes asks the same again when another device opens the chat.
+  await updated(question("yes-0"));
+  await updated({ operation: "rename" });
+  await expect(title).toHaveCount(0);
+
+  await updated(question("yes-2"));
+  await afterDoubleTapTime(page);
+  await change.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Hermes is not reachable");
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await afterDoubleTapTime(page);
+  await change.click();
+  // The chat has moved on, so Hermes asks once more.
+  await expect(page.getByText("The Workshop PC has to start first.")).toBeVisible();
+  await afterDoubleTapTime(page);
+  await change.click();
+  await expect(dialog).toContainText("Hermes is not reachable");
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await afterDoubleTapTime(page);
+  await change.click();
+  await expect(title).toHaveCount(0);
+  await expect(page.getByText("Custom · qwen-4-large")).toBeVisible();
+  expect(await asked()).toEqual([
+    ["model", { ...payload, confirm: "yes-2" }],
+    ["model", { ...payload, confirm: "yes-1" }],
+  ]);
+
+  await updated({ status: "refused", target_model: "gpt-6-luna", reason: "unknown_model" });
+  await expect(page.getByText("The model was not changed to gpt-6-luna.")).toBeVisible();
+  await expect(page.getByText("Hermes refused this (unknown_model).")).toBeVisible();
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByText("The model was not changed to gpt-6-luna.")).toHaveCount(0);
+});
+
 test("reviews the changes of a chat and restores a checkpoint", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   const asked = await openGateway(page, "&offline"); // every other change fails

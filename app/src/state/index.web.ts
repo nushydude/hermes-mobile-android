@@ -5,7 +5,8 @@ import type { CompletionEvent } from "../components/voiceCorrelation";
 import { withCommandResult } from "../components/commandResult";
 import { lastOwnTurn, MOVED_ON, sameTurn, withoutTurn, type OwnTurn } from "../components/lastTurn";
 import type { GatewayEvent } from "@hermes-mobile/protocol";
-import { appendActivity, emptyChat } from "./reducer";
+import { modelNotice, type ModelNotice } from "./modelNotice";
+import { appendActivity, emptyChat, reduceEvent } from "./reducer";
 import { savedChats } from "./savedChats";
 import { conversationDiagnostics } from "./conversationDiagnostics";
 import { unsentWork } from "./unsentWork";
@@ -419,6 +420,11 @@ if (scenario === "refused")
       },
     ],
   };
+if (scenario === "gateway")
+  globalThis.addEventListener("hermes-fixture-event", (event) => {
+    const design = reduceEvent(state.chats.design, (event as CustomEvent<GatewayEvent>).detail);
+    update({ chats: { ...state.chats, design } });
+  });
 if (scenario === "streaming") {
   (globalThis as any).hermesFixtureRenders = () => {
     if (!conversationDiagnostics.isEnabled()) conversationDiagnostics.setEnabled(true);
@@ -1151,6 +1157,7 @@ export const appManager = {
     const answer = gateway?.mutate(operation, payload) as { status?: string } | undefined;
     if (answer && operation === "model" && answer.status === "applied")
       update({
+        chats: { ...state.chats, [id]: { ...state.chats[id], modelNotice: undefined } },
         sessions: state.sessions.map((row) =>
           row.id === id ? { ...row, model: payload.model } : row,
         ),
@@ -1352,6 +1359,25 @@ export const appManager = {
   },
   dismissReviewSummary: (sessionId: string, id?: string): void => {
     dismissWebChatEntry(sessionId, "reviewSummaries", id);
+  },
+  dismissModelNotice: (sessionId: string): void => {
+    const chat = state.chats[sessionId];
+    const notice = { ...chat.modelNotice!, dismissed: true };
+    update({ chats: { ...state.chats, [sessionId]: { ...chat, modelNotice: notice } } });
+  },
+  confirmModelChange: async (sessionId: string, notice: ModelNotice): Promise<unknown> => {
+    const result = await appManager.mutate(sessionId, "model", notice.ask);
+    const chat = state.chats[sessionId];
+    if (result.status === "confirmation_required") {
+      const asked = modelNotice(undefined, {
+        operation: "model",
+        payload: notice.ask,
+        // It does not name the model of the chat, which may no longer be that of the first question.
+        ...result,
+      });
+      update({ chats: { ...state.chats, [sessionId]: { ...chat, modelNotice: asked } } });
+    }
+    return result.status;
   },
   stop: async (sessionId: string): Promise<{ hold_stored?: boolean } | null> => {
     const chat = state.chats[sessionId];

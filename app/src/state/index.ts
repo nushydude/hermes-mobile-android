@@ -33,6 +33,7 @@ import {
   userSubmissionId,
 } from "./reducer";
 import { ImageReads } from "./imageReads";
+import { modelNotice, type ModelNotice } from "./modelNotice";
 import { savedChats } from "./savedChats";
 import { queuedEditRefusal, savedQueuedDrafts, withAcceptedEdit } from "./queuedEdits";
 import { unsentWork, type UnsentWork } from "./unsentWork";
@@ -3354,6 +3355,9 @@ export class AppManager {
       if (this.state.connection === "ready") void this.refreshSessions().catch(() => {});
       return result;
     }
+    // This choice takes the place of one that waits.
+    if (operation === "model" && asObject(result).status !== "confirmation_required")
+      this.setModelNotice(sessionId, undefined);
     if (operation === "archive") {
       // A refresh reads only the first page of the list, which may never have had this row.
       this.inventoryRevision++;
@@ -3367,6 +3371,29 @@ export class AppManager {
     // The change is made, also when the list cannot be read again now.
     await this.refreshSessions().catch(() => {});
     return result;
+  };
+  private setModelNotice(sessionId: string, modelNotice: ModelNotice | undefined) {
+    const chat = this.state.chats[sessionId];
+    if (chat && chat.modelNotice !== modelNotice) this.setChat(sessionId, { ...chat, modelNotice });
+  }
+  dismissModelNotice = (sessionId: string): void => {
+    const notice = this.state.chats[sessionId]?.modelNotice;
+    if (notice) this.setModelNotice(sessionId, { ...notice, dismissed: true });
+  };
+  /** Makes a change that Hermes asked about. When the chat has moved on, Hermes asks again. */
+  confirmModelChange = async (sessionId: string, notice: ModelNotice): Promise<unknown> => {
+    const epoch = this.endpointEpoch;
+    const result = asObject(await this.mutate(sessionId, "model", { ...notice.ask }));
+    if (this.endpointEpoch === epoch && result.status === "confirmation_required") {
+      const asked = modelNotice(undefined, {
+        operation: "model",
+        payload: notice.ask,
+        // It does not name the model of the chat, which may no longer be that of the first question.
+        ...result,
+      });
+      this.setModelNotice(sessionId, asked);
+    }
+    return result.status;
   };
   /** Archives a chat and returns what undoes it. */
   archiveSession = async (sessionId: string) => {

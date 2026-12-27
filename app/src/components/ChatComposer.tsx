@@ -26,6 +26,7 @@ import { MentionBar } from "./MentionBar";
 import { mentionTyped, withMention, type Mention, type MentionItem } from "./mentions";
 import { MessageInput } from "./MessageInput";
 import { unknownPrompts, waitingPrompts } from "./pendingQueue";
+import { ModelNoticeCard } from "./ModelNoticeCard";
 import { QueuedDraftBar, QueuedMessages, queuedDraftStatus } from "./QueuedMessages";
 import { commandText } from "./commandResult";
 import { modelPayload, parseSlash } from "./slash";
@@ -604,6 +605,13 @@ export function ChatComposer({
               </View>
             </Card>
           ))}
+        {chat?.modelNotice && !chat.modelNotice.dismissed && (
+          <ModelNoticeCard
+            sessionId={id}
+            notice={chat.modelNotice}
+            disabled={!!(chat.sessionUnavailable || chat.localRecovery)}
+          />
+        )}
         <QueuedMessages
           sessionId={id}
           onDiscarded={setDiscarded}

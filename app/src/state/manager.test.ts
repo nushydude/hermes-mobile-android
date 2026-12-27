@@ -6919,6 +6919,52 @@ describe("taking back the last turn", () => {
     expect(held()).toBeUndefined();
     manager.dispose();
   });
+  it("answers what Hermes asks about a model change that had to wait", async () => {
+    const { manager, client } = await opened();
+    client.openSession = async () => ({ session_id: "s" }); // it is open, so no new snapshot comes
+    const payload = { model: "big", provider: "lab" };
+    client.opts.onEvent({
+      type: "session.updated",
+      session_id: "s",
+      payload: {
+        operation: "model",
+        status: "confirmation_required",
+        confirm: "token-1",
+        payload,
+        committed_model: "small",
+      },
+    });
+    (manager as any).flushEvents();
+    const notice = () => manager.getState().chats.s.modelNotice;
+    expect(notice()?.ask).toEqual({ ...payload, confirm: "token-1" });
+    manager.dismissModelNotice("s");
+    expect(notice()?.dismissed).toBe(true);
+
+    // The chat has moved on, so the first answer no longer counts.
+    client.mutate = vi.fn(async () => ({ status: "confirmation_required", confirm: "token-2" }));
+    expect(await manager.confirmModelChange("s", notice()!)).toBe("confirmation_required");
+    expect(client.mutate).toHaveBeenLastCalledWith("s", "model", {
+      ...payload,
+      confirm: "token-1",
+    });
+    expect(notice()).toMatchObject({ ask: { ...payload, confirm: "token-2" }, current: "" });
+    expect(notice()?.dismissed).toBeUndefined();
+
+    client.mutate = vi.fn(async () => {
+      throw new Error("Hermes is not reachable");
+    });
+    await expect(manager.confirmModelChange("s", notice()!)).rejects.toThrow("not reachable");
+    expect(notice()?.ask?.confirm).toBe("token-2");
+
+    client.mutate = vi.fn(async () => ({ status: "deferred" }));
+    expect(await manager.confirmModelChange("s", notice()!)).toBe("deferred");
+    expect(client.mutate).toHaveBeenLastCalledWith("s", "model", {
+      ...payload,
+      confirm: "token-2",
+    });
+    expect(notice()).toBeUndefined();
+    manager.dispose();
+  });
   it("says whether a cancelled message had started", async () => {
     const { manager } = await opened();
     const cancel = (receipt: object) => {

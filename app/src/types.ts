@@ -4,6 +4,7 @@ import type {
   PendingSubmission,
   Snapshot,
 } from "@hermes-mobile/protocol";
+import type { ModelNotice } from "./state/modelNotice";
 
 export type SessionRow = Record<string, unknown> & {
   id: string;
@@ -26,6 +27,8 @@ export interface ChatState {
   pending: unknown[];
   /** A Stop holds the queued messages back. Absent when the gateway cannot do that. */
   queueHeld?: boolean;
+  /** Stays when it is dismissed, because Hermes can ask the same again. */
+  modelNotice?: ModelNotice;
   usage: unknown;
   running: boolean;
   localMessages: Array<{

@@ -1,5 +1,6 @@
 import type { GatewayEvent, Snapshot } from "@hermes-mobile/protocol";
 import type { ChatState, SessionRow } from "../types";
+import { modelNotice } from "./modelNotice";
 import { withDeadlines } from "./promptDeadline";
 
 const obj = (v: unknown): Record<string, any> =>
@@ -138,6 +139,8 @@ export function snapshotChat(
     ...(clearStream
       ? { liveText: "", blocks: [], partialUnavailable: false, moaStatus: null }
       : {}),
+    // The events that ended it may be missing. While the change waits, Hermes asks again after this.
+    modelNotice: previous.modelNotice?.dismissed ? previous.modelNotice : undefined,
   };
 }
 function nextFallbackId(existing: Array<{ id: string }>, prefix: string): string {
@@ -211,7 +214,8 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
     if (Array.isArray(p.pending)) next.pending = p.pending;
     if (typeof p.queue_held === "boolean") next.queueHeld = p.queue_held;
     if (Array.isArray(p.prompts)) next.prompts = withDeadlines(p.prompts, next.prompts);
-  } else if (type === "session.usage") next.usage = p;
+  } else if (type === "session.updated") next.modelNotice = modelNotice(next.modelNotice, p);
+  else if (type === "session.usage") next.usage = p;
   else if (type === "approval.request" || type === "clarify.request")
     next.prompts = [
       ...next.prompts.filter((x) => obj(x).prompt_id !== p.prompt_id),
