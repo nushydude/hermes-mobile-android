@@ -160,9 +160,10 @@ function compare(fresh) {
   }
   if (changed.length) console.log(`Updated in the Android project:\n${changed.join("\n")}`);
 }
-/** The project's files, without build output and the local SDK path. */
+/** The project's files, without build output, the local SDK path and what a crashed Java left. */
 function files(root) {
-  const local = /^((app\/)?(build|\.gradle|\.cxx|\.kotlin|\.idea)\/|local\.properties$)/;
+  const local =
+    /^((app\/)?(build|\.gradle|\.cxx|\.kotlin|\.idea)\/|(local\.properties|(hs_err|replay)_pid\d+\.log)$)/;
   return readdirSync(root, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => relative(root, join(entry.parentPath, entry.name)).replaceAll("\\", "/"))

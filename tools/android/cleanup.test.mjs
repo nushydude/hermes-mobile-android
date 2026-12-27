@@ -211,7 +211,11 @@ test(
     copyFileSync(new URL("check-apk.ps1", import.meta.url), join(scripts, "check-apk.ps1"));
     const sdk = join(root, ".toolchain", "android-sdk");
     mkdirSync(join(root, ".toolchain", "java"), { recursive: true });
-    writeFileSync(join(scripts, "env.ps1"), `$env:ANDROID_HOME = '${sdk.replaceAll("'", "''")}'`);
+    const quoted = (path) => `'${path.replaceAll("'", "''")}'`;
+    writeFileSync(
+      join(scripts, "env.ps1"),
+      `$env:ANDROID_HOME = ${quoted(sdk)}; $env:JAVA_HOME = ${quoted(root)}`,
+    );
     for (const version of ["9.0.0", "36.0.0", "37.0.0-rc1"])
       mkdirSync(join(sdk, "build-tools", version), { recursive: true });
     const buildTools = join(sdk, "build-tools", "36.0.0");
@@ -226,25 +230,34 @@ writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ apk, tools, signer,
   dex: readdirSync(folder + "/dex") }));
 process.exit(signer ? 1 : 0);`,
     );
-    const apk = join(root, "my [new] app.apk");
+    const apk = join(root, "my [new] 100% &more %PATH%.apk");
     const zip = `Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::Open($env:APK, 'Create')
 foreach ($name in 'classes.dex', 'classes2.dex', 'assets/classes3.dex') { $archive.CreateEntry($name).Open().Dispose() }
 $archive.Dispose()`;
-    writeFileSync(join(root, "zip.ps1"), zip.replace("$env:APK", `'${apk.replaceAll("'", "''")}'`));
+    writeFileSync(join(root, "zip.ps1"), zip.replace("$env:APK", quoted(apk)));
     assert.equal(runPowerShell(join(root, "zip.ps1")).status, 0);
     const check = (...more) =>
       runPowerShell(join(scripts, "check-apk.ps1"), "-ApkPath", apk, ...more);
     const left = () => readdirSync(join(root, ".artifacts"));
 
-    const signer = join(buildTools, "apksigner.bat");
-    writeFileSync(signer, "@echo DOES NOT VERIFY\r\n@exit /b 1\r\n");
+    // Stands in for Java, which runs the signature check of the newest finished build tools.
+    const signer = (output, status) =>
+      writeFileSync(
+        join(root, "bin", "java.ps1"),
+        `$jar = ${quoted(join(buildTools, "lib", "apksigner.jar"))}
+if ($args[-1] -cne ${quoted(apk)} -or $args -notcontains $jar -or $args -notcontains 'verify') { exit 9 }
+'${output}'
+exit ${status}`,
+      );
+    mkdirSync(join(root, "bin"));
+    signer("DOES NOT VERIFY", 1);
     const invalid = check();
     assert.equal(invalid.status, 1);
     assert.match(invalid.stderr, /signature is not valid[^]*DOES NOT VERIFY/);
     assert.deepEqual(left(), []);
 
-    writeFileSync(signer, "@echo Number of signers: 1\r\n@exit /b 0\r\n");
+    signer("Number of signers: 1", 0);
     const passed = check();
     assert.equal(passed.status, 0, passed.stderr);
     assert.deepEqual(JSON.parse(readFileSync(seen, "utf8")), {

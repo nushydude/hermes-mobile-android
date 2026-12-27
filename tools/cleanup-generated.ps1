@@ -1,6 +1,7 @@
 # Preview or remove regenerable Hermes Mobile build caches and superseded APKs.
 # Keeps .toolchain/, installed packages, unversioned aliases, nested evidence, and the highest versioned APK in .artifacts/.
 # Gradle builds the Android part of each package inside node_modules/, so its output there is removed too.
+# The output of the Gradle plugins in there stays: it is about 2 MB.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [switch]$Apply,

@@ -86,12 +86,12 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-109 | P3 | cleanup | web-fixture | M | open | Browser journey: incoming shares | `app/src/sharing/IncomingShareSheet.tsx`. From BL-041: the sheet is not in `app/App.web.tsx` yet |
 | BL-110 | P3 | cleanup | web-fixture | M | open | Browser journey: hands-free voice conversation | `app/src/components/VoiceSheet.tsx`. From BL-041: needs a synthetic audio adapter. Reading aloud and the app lock are covered |
 | BL-111 | P3 | cleanup | web-fixture | S | open | Browser journey: a new chat up to its first message | `app/src/screens/HomeScreen.tsx`. From BL-041: workspace, model, an image and the first message |
-| BL-121 | P3 | cleanup | tools | S | open | Make the build tools survive odd paths and crash logs | `tools/android/`. A percent sign or ampersand in an APK path breaks `apksigner.bat`; `prebuild.mjs check` refuses until the logs of a crashed JVM are deleted; the cleanup does not cover builds of Gradle plugins |
 
 ## Completed
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-121 | P3 | cleanup | tools | S | done | Make the build tools survive odd paths and crash logs | `tools/android/`. A percent sign or ampersand in an APK path breaks `apksigner.bat`; `prebuild.mjs check` refuses until the logs of a crashed JVM are deleted; the cleanup does not cover builds of Gradle plugins; 2026-12-27: Checked with a real APK. The Gradle output of plugins in node_modules is about 2 MB and stays, as a comment in the cleanup script says. |
 | BL-120 | P3 | ux | tools | S | done | Notice when the ntfy server on the PC is down | `tools/notifications/`. Nothing restarts it after a crash, and a failed start at sign-in is not shown; 2026-12-27: The phone says it on Home, after a crash as well as after a failed start at logon. Nothing new runs on the PC. Not tried on a phone. |
 | BL-077 | P3 | cleanup | tools | S | done | Lint the app with React hooks rules | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-16); 2026-12-27: Oxlint with the rules of hooks. Kotlin has no linter yet. |
 | BL-119 | P3 | bug | app-state | M | done | Close small gaps in state after rare events | `app/src/state/index.ts`, `app/src/preferences.ts`. "Could not start" stays after a later start works; a setting that becomes readable tells nobody; merging a chat under a new ID drops its /btw answers; an upload that runs while the chat remounts no longer shows; changing the conversation mode can hold the send queue for 120 seconds; 2026-12-27: Not tried on a phone. |

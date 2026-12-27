@@ -32,8 +32,9 @@ try {
             [IO.Compression.ZipFileExtensions]::ExtractToFile($_, (Join-Path $dexRoot $_.Name))
         }
     } finally { $archive.Dispose() }
-    $apksigner = Join-Path $buildTools.FullName $(if ($IsWindows) { 'apksigner.bat' } else { 'apksigner' })
-    $report = & $apksigner verify --verbose --print-certs $apk 2>&1 | ForEach-Object { "$_" }
+    # Not through apksigner.bat, which cannot take a path with a percent sign or an ampersand.
+    $java = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin/java' } else { 'java' }
+    $report = & $java -Xmx1024M -jar (Join-Path $buildTools.FullName 'lib/apksigner.jar') verify --verbose --print-certs $apk 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) { throw "The APK signature is not valid. $($report -join "`n")" }
     $report | Set-Content -LiteralPath (Join-Path $work 'signer.txt')
     & node (Join-Path $PSScriptRoot 'release-check.mjs') $apk $work $buildTools.FullName $ExpectedSignerSha256

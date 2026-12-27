@@ -97,6 +97,8 @@ test("replaces what is out of date, and keeps keys, local settings and build out
     "android/app/build/outputs/app.apk": "apk",
     "android/.gradle/cache": "cache",
     "android/app/.cxx/object": "object",
+    "android/hs_err_pid44804.log": "crash",
+    "android/replay_pid44804.log": "crash",
   };
   for (const [file, text] of Object.entries(kept)) write(file, text);
   assert.equal(run("check").status, 0);
@@ -121,7 +123,11 @@ test("replaces what is out of date, and keeps keys, local settings and build out
   assert.equal(read("android/app/debug.keystore"), "k");
 
   // Names that are local elsewhere do not hide a file that ends up in the APK.
-  for (const file of ["app/src/main/java/build/X.kt", "app/src/main/res/raw.keystore"]) {
+  for (const file of [
+    "app/src/main/java/build/X.kt",
+    "app/src/main/res/raw.keystore",
+    "app/src/main/assets/hs_err_pid1.log",
+  ]) {
     write("android/" + file, "");
     assert.match(run("check").error, new RegExp(file.replaceAll(".", "\\.")));
     rmSync(join(app, "android", file));
