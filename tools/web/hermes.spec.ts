@@ -867,6 +867,42 @@ test("saves a prompt, changes it, uses it and deletes it", async ({ page }) => {
   await expect(sheet.getByText(/^Save here what you often ask/)).toBeVisible();
 });
 
+test("keeps an unfinished prompt when a notification opens another chat", async ({ page }) => {
+  await page.goto("/?scenario=destination-share");
+  await openDesign(page);
+  const sheet = page.getByRole("dialog");
+  const field = sheet.getByRole("textbox", { name: "Prompt" });
+  const openPrompts = async () => {
+    await afterDoubleTapTime(page);
+    await page.getByRole("button", { name: "Add to message" }).click();
+    await afterDoubleTapTime(page);
+    await sheet.getByRole("button", { name: /^Saved prompt/ }).click();
+    await afterDoubleTapTime(page);
+  };
+  await openPrompts();
+  await sheet.getByRole("button", { name: "Save what is typed now" }).click();
+  await field.fill("Compare both layouts");
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent("hermes-fixture-switch-session", { detail: "travel" })),
+  );
+  await expect(sheet).toHaveCount(0);
+  // It stays when the menu closes from another page, and when the chat closes.
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "Add to message" }).click();
+  await afterDoubleTapTime(page);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: /Open Travel planning/ }).click();
+  await openPrompts();
+  await expect(field).toHaveValue("Compare both layouts");
+  await sheet.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    sheet.getByRole("button", { name: "Compare both layouts", exact: true }),
+  ).toBeVisible();
+});
+
 test("Home marks a chat that gets no updates", async ({ page }) => {
   await page.goto("/?scenario=no-updates");
   await expect(

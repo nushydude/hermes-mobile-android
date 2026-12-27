@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentProps } from "react";
+import { useState, type ComponentProps } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { appManager } from "../state";
@@ -40,6 +40,12 @@ function Choice({
   );
 }
 
+/**
+ * Another chat or Home, opened from a notification, closes the menu from outside. An unfinished prompt
+ * then waits here until the owner opens the saved prompts again.
+ */
+let unfinished: PromptEdit | null = null;
+
 /** What can be added to a message. */
 export function ComposerMenu({
   sessionId,
@@ -62,18 +68,20 @@ export function ComposerMenu({
   onFile?: () => void;
   onPrompt: (prompt: string) => void;
 }) {
-  const [edit, setEdit] = useState<PromptEdit | null>(null);
-  useEffect(() => {
-    // Another chat closes the menu from outside.
-    if (!page) setEdit(null);
-  }, [page]);
+  const [kept, setKept] = useState(unfinished);
+  const setEdit = (next: PromptEdit | null) => {
+    unfinished = next;
+    setKept(next);
+  };
+  const edit = page === "prompts" ? kept : null;
   const close = () => onPage(null);
   const leaveEdit = (then: () => void) => () => {
+    if (!edit) return then();
     const leave = () => {
       setEdit(null);
       then();
     };
-    if (!edit || edit.text.trim() === (edit.saved ?? "")) return leave();
+    if (edit.text.trim() === (edit.saved ?? "")) return leave();
     Alert.alert("Discard this text?", "It is not saved.", [
       { text: "Keep editing", style: "cancel" },
       { text: "Discard", style: "destructive", onPress: leave },
