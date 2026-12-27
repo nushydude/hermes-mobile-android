@@ -23,10 +23,13 @@ Only the current development line receives fixes.
   app-level database encryption. Secure the device and its backups accordingly.
 - **App lock** in Settings asks for the phone's own fingerprint, face or PIN when the app opens and after
   a minute away, and keeps chats out of the app switcher. It guards against someone who holds the unlocked
-  phone. It does not encrypt anything. Alerts, their **Deny** button, the widget, the Quick Settings tile
-  and voice that is already running are not behind it. While a share sheet or a permission question of
-  Android is open above the app, the last screen stays in view. Without a screen lock on the phone it does
-  nothing. Before Android 13 it also blocks screenshots.
+  phone. It does not encrypt anything. Alerts, their **Deny** button, the widget, the Quick Settings tile,
+  recent chats on the app icon and in Android's share sheet, and voice that is already running are not
+  behind it. Those places name chats only after you turn on **Show chat names** in Settings, except alerts.
+  A chat that you put on the home screen stays there after you turn the names off or erase the gateway. It
+  is then named only "Chat", and you remove its icon yourself. While a share sheet or a permission question
+  of Android is open above the app, the last screen stays in view. Without a screen lock on the phone it
+  does nothing. Before Android 13 it also blocks screenshots.
 - **Disconnect and erase** in connection setup removes a gateway's token, chats, drafts, task results
   and alerts from the phone. The same screen erases what an earlier gateway left. This does not revoke
   the token: [rotate it](PC_SETUP.md#rotate-a-token-or-change-gateways) on the PC if the phone was lost

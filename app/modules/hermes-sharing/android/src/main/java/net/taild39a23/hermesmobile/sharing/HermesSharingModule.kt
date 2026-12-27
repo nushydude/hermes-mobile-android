@@ -36,12 +36,17 @@ class HermesSharingModule : Module() {
       sendEvent(EVENT)
     }
 
+    AsyncFunction("setRecentChats") { offered: List<RecentChat>, others: List<RecentChat> ->
+      ChatShortcuts.show(context(), offered, others)
+    }
+
     AsyncFunction("shareFile") { uri: Uri, mime: String, name: String ->
       appContext.throwingActivity.startActivity(shareFileIntent(uri, mime, name))
     }.runOnQueue(Queues.MAIN)
   }
 
-  private fun inbox() = ShareInbox(requireNotNull(appContext.reactContext) { "Application context unavailable" })
+  private fun context() = requireNotNull(appContext.reactContext) { "Application context unavailable" }
+  private fun inbox() = ShareInbox(context())
   private fun notifyChanged(error: String?) = sendEvent(EVENT, mapOf("error" to error))
   private fun isShare(intent: Intent) = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE
 }

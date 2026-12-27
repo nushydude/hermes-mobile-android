@@ -114,8 +114,10 @@ export const subscribePlaceBriefingTriggers = placeBriefingTriggers.subscribe;
 export const setPlaceBriefingTriggers = placeBriefingTriggers.set;
 export const usePlaceBriefingTriggers = placeBriefingTriggers.use;
 
+/** Chat names in the widget, on the app icon and in Android's share sheet. */
 const widgetShowTitles = flag("widget_show_titles");
 export const getWidgetShowTitles = widgetShowTitles.get;
+export const isWidgetShowTitlesKnown = widgetShowTitles.isKnown;
 export const subscribeWidgetShowTitles = widgetShowTitles.subscribe;
 export const setWidgetShowTitles = widgetShowTitles.set;
 export const useWidgetShowTitles = widgetShowTitles.use;

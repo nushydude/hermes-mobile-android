@@ -46,6 +46,12 @@ class ShareInboxTest {
     assertEquals(listOf(SHARE_NOT_SAVED), notices)
   }
 
+  @Test fun keepsTheChatThatWasChosenInTheShareSheet() {
+    assertNull(inbox.receive(text("For a chat").putExtra(Intent.EXTRA_SHORTCUT_ID, "chat:travel")))
+    assertNull(inbox.receive(text("For the inbox").putExtra(Intent.EXTRA_SHORTCUT_ID, "hermes_inbox")))
+    assertEquals(mapOf("For a chat" to "travel", "For the inbox" to null), pending().associate { it["text"] to it["chat"] })
+  }
+
   @Test fun aDamagedShareDoesNotHideTheOthers() {
     listOf("First", "Second").forEach { assertNull(inbox.receive(text(it))) }
     directory.listFiles()!!.first { it.readText().contains("First") }.writeText("{")

@@ -137,6 +137,7 @@ internal class ShareInbox(private val context: Context) {
         ?: intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString() ?: ""
       require(rawText.length <= MAX_TEXT) { "Shared text is too long (limit 100,000 characters)." }
       savedText = rawText
+      ChatShortcuts.chosenChat(intent)?.let { manifest.put("chat", it) }
       val images = readUris(intent)
       require(images.size <= MAX_IMAGES) { "A share can include up to 10 images." }
       require(rawText.isNotBlank() || images.isNotEmpty()) { "This share has no supported text or images." }
@@ -334,6 +335,7 @@ internal class ShareInbox(private val context: Context) {
         val result = mutableMapOf<String, Any>("id" to id, "text" to json.getString("text"), "images" to images,
           "createdAt" to json.getLong("createdAt"))
         if (json.has("error")) result["error"] = json.getString("error")
+        if (json.has("chat")) result["chat"] = json.getString("chat")
         result
       } catch (_: Exception) {
         mapOf("id" to id, "text" to "", "images" to emptyList<Any>(), "createdAt" to file.lastModified(),

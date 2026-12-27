@@ -15,7 +15,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
   const [items, setItems] = useState<IncomingShare[]>([]),
     [text, setText] = useState(""),
     [query, setQuery] = useState("");
-  const [target, setTarget] = useState<string | null>(null),
+  const [picked, setTarget] = useState<string | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const flight = useRef<object | null>(null),
@@ -33,6 +33,9 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
     setBusy(false);
   };
   const item = items[0];
+  // Chosen in Android's share sheet already. It is only offered, because other apps can name a chat too.
+  const suggested = state.sessions.find((row) => row.id === item?.chat && !row.session_unavailable);
+  const target = picked ?? suggested?.id ?? null;
   useEffect(() => {
     setText(item?.text ?? "");
     setTarget(null);
@@ -320,7 +323,10 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
                 {target === "new" ? "✓ " : ""}New chat · gateway defaults
               </Text>
             </Pressable>
-            {state.sessions
+            {(suggested
+              ? [suggested, ...state.sessions.filter((row) => row !== suggested)]
+              : state.sessions
+            )
               .filter(
                 (row) =>
                   !row.session_unavailable &&

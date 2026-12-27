@@ -338,6 +338,10 @@ test("does not read typed replies when the preference is off", async ({ page }) 
   await page.goto("/?scenario=typed-audio");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "Chats", exact: true }).click();
+  const names = page.getByRole("switch", { name: "Show chat names" });
+  await expect(names).not.toBeChecked();
+  await names.click();
+  await expect(names).toBeChecked();
   await page.getByRole("switch", { name: "Read typed replies aloud" }).click();
   await page.getByRole("button", { name: "Back to chats" }).click();
   await page.getByRole("button", { name: /Open Design review/ }).click();
@@ -3421,7 +3425,12 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
   const png = (await page.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 } })).toString(
     "base64",
   );
-  const share = (number: number, text: string, images: string[] = [], error?: string) =>
+  const share = (
+    number: number,
+    text: string,
+    images: string[] = [],
+    more: { error?: string; chat?: string } = {},
+  ) =>
     page.evaluate(
       (detail) => void dispatchEvent(new CustomEvent("hermes-fixture-share", { detail })),
       {
@@ -3434,7 +3443,7 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
           size: 64,
         })),
         createdAt: number,
-        error,
+        ...more,
       },
     );
   await share(1, "A walk along the river");
@@ -3486,7 +3495,7 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
   ]);
 
   // A share that came incomplete says so, and goes only after a question.
-  await share(3, "Half a page", [], "One image could not be read.");
+  await share(3, "Half a page", [], { error: "One image could not be read." });
   await expect(sheet.getByText("One image could not be read.")).toBeVisible();
   const discard = sheet.getByRole("button", { name: "Discard shared item" });
   await discard.click();
@@ -3496,6 +3505,23 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
   await discard.click();
   await question.getByRole("button", { name: "Discard", exact: true }).click();
   await expect(sheet).toHaveCount(0);
+
+  // Android's share sheet can name a chat. One that this phone does not list is not used.
+  const chosen = sheet.getByRole("radio", { checked: true });
+  await share(4, "For nobody", [], { chat: "elsewhere" });
+  await expect(add).toBeVisible();
+  await expect(chosen).toHaveCount(0);
+  await expect(add).toBeDisabled();
+  await afterDoubleTapTime(page);
+  await discard.click();
+  await question.getByRole("button", { name: "Discard", exact: true }).click();
+  await share(5, "Pack the tent", [], { chat: "travel" });
+  await expect(chosen).toHaveAccessibleName("Travel planning");
+  await expect(sheet.getByRole("radio").nth(1)).toHaveAccessibleName("Travel planning");
+  await afterDoubleTapTime(page);
+  await add.click();
+  await expect(sheet).toHaveCount(0);
+  await expect(message).toHaveValue(/A walk along the Saône\s+Pack the tent/);
 });
 
 test("holds a conversation by voice, with pauses, a refusal and an interruption", async ({

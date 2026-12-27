@@ -15,6 +15,7 @@ import { ChatScreen } from "./src/screens/ChatScreen";
 import { SecureRequestModal } from "./src/components/SecureRequestModal";
 import { AppLockCover, watchAppLock } from "./src/components/AppLockCover";
 import { IncomingShareSheet } from "./src/sharing/IncomingShareSheet";
+import { watchLauncherChats } from "./src/sharing/launcherChats";
 export default function App() {
   return (
     <SafeAreaProvider>
@@ -45,6 +46,7 @@ function Screens() {
   useEffect(() => setupNotifications(), []);
   useEffect(() => watchTemporaryFiles(), []);
   useEffect(() => watchAppLock(), []);
+  useEffect(() => watchLauncherChats(), []);
   const initialize = () => {
     setInitFailed(false);
     void appManager.initialize().catch(() => setInitFailed(true));

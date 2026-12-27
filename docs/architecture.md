@@ -143,6 +143,14 @@ checkpoints the combined draft before discarding the native source. Retry uses t
 to avoid appending twice. No automatic send. A freshly redelivered OS intent can still produce
 another reviewable item; identical intentional shares are not collapsed by content.
 
+## Recent chats outside the app
+
+With **Show chat names** on, [launcherChats.ts](../app/src/sharing/launcherChats.ts) gives Android the
+four chats that were used last. Android offers them on the app icon and as targets in its share sheet. A
+chat that was chosen there comes with the share and is selected in the chooser, where the owner still
+confirms it, because any app can send that field. When the setting goes off or the gateway changes, the
+app takes the chats back and turns off those that the owner put on the home screen.
+
 ## Home screen widget
 
 The app writes a small snapshot of its state, and the [widget](../app/modules/hermes-mission-control/android/src/main/java/net/taild39a23/hermesmobile/missioncontrol/HermesWidgetProvider.kt)

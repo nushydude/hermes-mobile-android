@@ -9,6 +9,7 @@ const {
   addShortcutsMetaData,
   writeShortcutsXml,
 } = require("./withMissionControlAndroid");
+const { addIncomingShareFilters } = require("./withIncomingShares");
 
 test("attaches android.app.shortcuts meta-data to MainActivity idempotently", () => {
   const existingMeta = {
@@ -62,6 +63,26 @@ test("builds static shortcuts XML for inbox and ops deep links", () => {
   for (const item of SHORTCUT_STRINGS) {
     assert.match(xml, new RegExp(`@string/${item.name}`));
   }
+});
+
+test("offers recent chats in the share sheet for what the app accepts", () => {
+  const xml = buildShortcutsXml("net.taild39a23.hermesmobile");
+  const target = /<share-target ([^>]*)>([\s\S]*?)<\/share-target>/.exec(xml);
+  assert.equal(target[1], 'android:targetClass="net.taild39a23.hermesmobile.MainActivity"');
+  const types = [...target[2].matchAll(/mimeType="([^"]+)"/g)].map((match) => match[1]);
+  const { "intent-filter": filters } = addIncomingShareFilters({});
+  const accepted = filters.map((filter) => filter.data[0].$["android:mimeType"]);
+  assert.deepEqual(types, [...new Set(accepted)]);
+  // Android only offers chats that carry the category of this target.
+  const category = /<category android:name="([^"]+)"/.exec(target[2])[1];
+  const kotlin = fs.readFileSync(
+    path.join(
+      __dirname,
+      "../modules/hermes-sharing/android/src/main/java/net/taild39a23/hermesmobile/sharing/ChatShortcuts.kt",
+    ),
+    "utf8",
+  );
+  assert.ok(kotlin.includes(`CHAT_CATEGORY = "${category}"`));
 });
 
 test("writes res/xml/hermes_shortcuts.xml idempotently", () => {

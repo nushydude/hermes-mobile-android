@@ -11,6 +11,9 @@ const DEFAULT_ANDROID_PACKAGE = "net.taild39a23.hermesmobile";
 const SHORTCUTS_META_NAME = "android.app.shortcuts";
 const SHORTCUTS_RESOURCE = "@xml/hermes_shortcuts";
 
+/** The recent chats that the app offers in Android's share sheet: ChatShortcuts.kt names it too. */
+const CHAT_CATEGORY = "net.taild39a23.hermesmobile.category.CHAT";
+
 const SHORTCUT_STRINGS = [
   { name: "hermes_shortcut_inbox_short", value: "Attention Inbox" },
   { name: "hermes_shortcut_inbox_long", value: "Open Attention Inbox" },
@@ -47,6 +50,11 @@ function buildShortcutsXml(androidPackage = DEFAULT_ANDROID_PACKAGE) {
       android:targetClass="${targetClass}"
       android:data="hermesmobile://ops" />
   </shortcut>
+  <share-target android:targetClass="${targetClass}">
+    <data android:mimeType="text/plain" />
+    <data android:mimeType="image/*" />
+    <category android:name="${CHAT_CATEGORY}" />
+  </share-target>
 </shortcuts>
 `;
 }

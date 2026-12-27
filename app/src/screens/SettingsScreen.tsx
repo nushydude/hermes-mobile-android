@@ -46,11 +46,13 @@ import {
   setMonitorMode,
   setShowActivity,
   setSpeakReplies,
+  setWidgetShowTitles,
   useAppLockWanted,
   useBackgroundAudio,
   useMonitorMode,
   useShowActivity,
   useSpeakReplies,
+  useWidgetShowTitles,
 } from "../preferences";
 import { useAppStore } from "../state";
 import { conversationDiagnostics } from "../state/conversationDiagnostics";
@@ -259,6 +261,7 @@ function ChatPreferences() {
   const showActivity = useShowActivity();
   const speakReplies = useSpeakReplies();
   const backgroundAudio = useBackgroundAudio();
+  const showNames = useWidgetShowTitles();
   return (
     <>
       <SettingsCard
@@ -304,6 +307,28 @@ function ChatPreferences() {
           onChange={(value) => {
             try {
               setBackgroundAudio(value);
+            } catch (e) {
+              showError("Could not save setting", e);
+            }
+          }}
+        />
+      </SettingsCard>
+      <SettingsCard
+        title="Outside the app"
+        icon="apps-outline"
+        color={colors.lavender}
+        surface={colors.lavenderSurface}
+      >
+        <PreferenceSwitch
+          label="Show chat names"
+          description={
+            "Hold the app icon to open a recent chat, share from another app straight to one, and see " +
+            "which chat is working in the widget. App lock does not hide these names."
+          }
+          value={showNames}
+          onChange={(value) => {
+            try {
+              setWidgetShowTitles(value);
             } catch (e) {
               showError("Could not save setting", e);
             }
