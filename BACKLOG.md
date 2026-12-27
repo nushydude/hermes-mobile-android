@@ -76,7 +76,6 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-066 | P3 | security | app-ui | S | open | Show the host and ask before connecting from a setup QR | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-754). `app/src/screens/SetupScreen.tsx` |
 | BL-074 | P3 | feature | app-ui | M | open | Show usage by chat or agent in Ops | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-09). Confirm gateway support for `insights.get` |
 | BL-075 | P3 | feature | android-native | M | open | Offer recent chats as launcher shortcuts and direct share targets | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-12). After AUD-728 |
-| BL-076 | P3 | feature | tools | S | open | Add a command to rotate the gateway token | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-14). `tools/pc-setup.mjs` |
 | BL-077 | P3 | cleanup | tools | S | open | Lint the app with React hooks rules | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-16) |
 | BL-078 | P3 | cleanup | notifications | S | open | Install the ntfy server with a pinned version and checksum | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-17). `tools/notifications/` |
 | BL-079 | P3 | perf | tools | S | open | Add an optional benchmark baseline check to CI | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-18). `tools/bench/` |
@@ -114,6 +113,7 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-076 | P3 | feature | tools | S | done | Add a command to rotate the gateway token | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-14). `tools/pc-setup.mjs`; 2026-12-27: Checked on synthetic .env files; the owner's token was not rotated |
 | BL-071 | P3 | feature | app-ui | M | done | Add saved prompts | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-06); 2026-12-27: Checked in the browser preview; not on a phone |
 | BL-070 | P3 | feature | app-ui | M | done | Mention project files with `@` in the composer | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-05). Confirm gateway support for `complete.path`; 2026-12-27: Follows the Hermes source; not run against a live gateway or on a phone |
 | BL-069 | P3 | feature | app-ui | M | done | Add a command browser with descriptions | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-04). Confirm gateway support for `commands.catalog`; 2026-12-27: Follows the Hermes source; not run against a live gateway or on a phone. Check on a phone that the keyboard returns after the menu closes |

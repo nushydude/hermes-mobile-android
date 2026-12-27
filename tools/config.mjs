@@ -27,8 +27,16 @@ export function subscriptionUrl(value, origin) {
 }
 
 // Parse only literal deployment-token assignments; never include their values in errors.
+const TOKEN_LINE = /^([^\S\r\n]*(?:export[^\S\r\n]+)?HERMES_DASHBOARD_SESSION_TOKEN[^\S\r\n]*=[^\S\r\n]*)(.*)$/gm;
 export function tokenEntries(text) {
-  return [...text.matchAll(/^[^\S\r\n]*(?:export[^\S\r\n]+)?HERMES_DASHBOARD_SESSION_TOKEN[^\S\r\n]*=[^\S\r\n]*(.*)$/gm)].map(match => match[1]);
+  return [...text.matchAll(TOKEN_LINE)].map(match => match[2]);
+}
+export function replaceDeploymentToken(text, token) {
+  const entries = tokenEntries(text);
+  if (!entries.length) throw new Error('There is no token to rotate. Run provision first.');
+  if (entries.length > 1) throw new Error('The Hermes .env sets the token more than once. Keep one line and try again.');
+  if (/^["']?file:/.test(entries[0])) throw new Error('The Hermes .env names another file for the token. Replace the token there.');
+  return text.replace(TOKEN_LINE, (_line, start) => start + token);
 }
 export function parseDeploymentToken(text) {
   const entries = tokenEntries(text);

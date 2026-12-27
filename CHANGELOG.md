@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Rotate the gateway token (BL-076):** `node tools/pc-setup.mjs rotate` puts a new token in the Hermes `.env` without showing it and says what to do next. Until now you had to edit the file by hand.
 - **Saved prompts (BL-071):** Save what you often ask, and add it to a message with **+**, **Saved prompt**. The prompts stay on the phone, also when you erase a gateway.
 - **Add files of the PC with @ (BL-070):** Type `@` in a message, or choose **File or folder on the PC** under **+**, and Hermes offers files and folders from the folder of the chat. Hermes reads the chosen file with your message.
 - **Find a command or skill (BL-069):** **+** beside the message field now opens a menu: photos, and all commands and skills of Hermes with what they do. Search them by name or by what they do. A chosen command goes before what is already typed. Typing `/` also leads there, with **All commands**.

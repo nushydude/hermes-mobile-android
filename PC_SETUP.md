@@ -37,7 +37,14 @@ Preserve uncertain outbox entries while troubleshooting. Review the existing del
 
 ## Rotate a token or change gateways
 
-Replace the dashboard token with a fresh cryptographically random value in the gateway's private environment. Preserve other environment entries and restart in an agreed maintenance window. Verify that the new token works and the old token is rejected, then reprovision the phone. Keep credential-bearing backups private. Startup and rollback depend on your deployment. Record and restore only settings you changed.
+Rotate the token when a phone is lost, or when a setup QR or the token may have been seen by others:
+
+1. Run `node tools/pc-setup.mjs rotate`. It puts a new random token in place of the old one in the Hermes `.env`, keeps everything else there, and shows neither token. It changes nothing when the token is set more than once or is kept in another file.
+2. Restart the gateway in a maintenance window. Until then the old token can still work.
+3. Run `node tools/pc-setup.mjs verify`, with `HERMES_MOBILE_GATEWAY_URL` set. The gateway accepts one token, so when the new one works, the old one is rejected. If the new one is rejected after the restart, the old one is still valid: the program that starts the gateway, for example Hermes Desktop, had the old token and passed it on. Restart that program too.
+4. Provision each phone again with `npm run setup:qr`. Home Dashboard's enrollment is separate and stays.
+
+Keep credential-bearing backups private. Startup and rollback depend on your deployment. Record and restore only settings you changed.
 
 Updating the token for the same origin keeps that origin's local data. To switch to a different origin, first resolve drafts and pending work. The app keeps its chat cache scoped to each origin. Use the original application ID and signing key when updating the APK in place to preserve provisioning and drafts. See [signing and update identity](docs/development.md#signing-and-update-identity) and [notification setup](NOTIFICATIONS.md).
 
