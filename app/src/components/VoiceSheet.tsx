@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { conversationDiagnostics } from "../state/conversationDiagnostics";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { appManager, useAppStore } from "../state";
+import { getSpeakEarly } from "../preferences";
 import { Button, Card, ui } from "./UI";
 import { Sheet } from "./Sheet";
 import { colors } from "../theme";
@@ -27,6 +28,7 @@ import { voiceVisualLevel } from "./voiceVisual";
 import { roomMotion, roomMotionSpec } from "./voiceRoomMotion";
 import { useScreenOn, voiceNeedsScreen } from "./screenAwake";
 import { VoiceCorrelation } from "./voiceCorrelation";
+import { StreamedReply } from "./streamingTts";
 import { speechParts, speechText } from "./voiceText";
 import { voiceLeaseValid, type SpeechOwner, type SpeechLease } from "./speechOwner";
 import { queueVoiceAudioMode, registerVoiceCleanup, waitVoiceCleanup } from "./voiceAudioMode";
@@ -200,6 +202,15 @@ export function VoiceSheet({
           if (timeout) clearTimeout(timeout);
           if (watch.current === close) watch.current = null;
         };
+        /** Two minutes without news from Hermes end the wait, but do not stop its voice. */
+        const wait = () => {
+          if (timeout) clearTimeout(timeout);
+          timeout = setTimeout(() => {
+            if (["preparing", "playing"].includes(playback.getState().phase)) wait();
+            else instance.settle(true);
+          }, 120000);
+        };
+        const written = getSpeakEarly() ? new StreamedReply() : null;
         const correlation = new VoiceCorrelation(
           sessionId,
           (submission) =>
@@ -217,12 +228,26 @@ export function VoiceSheet({
             conversationDiagnostics.mark(trace, "reply_complete");
             setPlaybackTrace(trace);
             close();
-            if (status === "complete" && spoken.trim()) {
+            const rest = written?.complete(spoken, event.payload?.response_previewed === true);
+            if (status === "complete") {
               setTimeout(() => {
-                if (identityValid()) void instance.reply(spoken);
+                if (identityValid()) void instance.reply(spoken, rest);
               }, 0);
             } else instance.settle();
           },
+          written
+            ? (event) => {
+                if (timeout) wait();
+                const text = event.payload?.text;
+                const words =
+                  event.type === "message.delta"
+                    ? written.delta(text ?? null)
+                    : written.interim(text ?? "");
+                if (!words || !identityValid()) return;
+                setPlaybackTrace(trace);
+                instance.speakEarly(words);
+              }
+            : undefined,
         );
         unsubEvent = appManager.subscribeVoiceEvents((event) => {
           if (event.session_id === sessionId && event.type === "session.replay_gap")
@@ -247,7 +272,7 @@ export function VoiceSheet({
           throw new DefiniteVoiceSendError();
         }
         correlation.bind(submission);
-        if (!closed && valid()) timeout = setTimeout(() => instance.settle(true), 120000);
+        if (!closed && valid()) wait();
         else if (!identityValid()) close();
       },
       play: async (text, signal) => {
@@ -255,6 +280,9 @@ export function VoiceSheet({
         if (!parts.length) throw new Error("No speakable text");
         return lease.play(parts, signal);
       },
+      speak: (words, signal) => lease.play(speechParts(words), signal, true),
+      addSpeech: (words) => lease.append(speechParts(words)),
+      finishSpeech: lease.finish,
       stopPlayback,
     });
     return instance;
@@ -287,7 +315,10 @@ export function VoiceSheet({
       subscription.remove();
     };
   }, []);
-  const motion = roomMotion(state.phase, state.activity, reduceMotion),
+  const audio = useSyncExternalStore(playback.subscribe, playback.getState, playback.getState);
+  /** Between two things that Hermes says while it still works, the conversation waits. */
+  const phase = state.phase === "playing" && audio.phase === "waiting" ? "sent" : state.phase;
+  const motion = roomMotion(phase, state.activity, reduceMotion),
     motionSpec = roomMotionSpec[motion];
   useEffect(() => {
     pulse.stopAnimation();
@@ -413,7 +444,6 @@ export function VoiceSheet({
     registerVoiceCleanup(controller.end());
     onClose();
   };
-  const audio = useSyncExternalStore(playback.subscribe, playback.getState, playback.getState);
   useScreenOn(voiceNeedsScreen(state.phase, audio.phase));
   const replay = () => {
     setPlaybackTrace(null);
@@ -422,10 +452,10 @@ export function VoiceSheet({
   const [waitingSeconds, setWaitingSeconds] = useState(0);
   useEffect(() => {
     setWaitingSeconds(0);
-    if (state.phase !== "sent") return;
+    if (phase !== "sent") return;
     const timer = setInterval(() => setWaitingSeconds((n) => n + 1), 1000);
     return () => clearInterval(timer);
-  }, [state.phase]);
+  }, [phase]);
   const clock = (seconds: number) =>
     `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
   /** The large button while one reply is read. */
@@ -448,7 +478,7 @@ export function VoiceSheet({
             : "I'm listening"
       : state.phase === "transcribing"
         ? "Transcribing"
-        : state.phase === "sent"
+        : phase === "sent"
           ? waitingSeconds >= 20
             ? "Still waiting for the reply"
             : "Waiting for Hermes"
@@ -497,11 +527,11 @@ export function VoiceSheet({
     const hearing =
       state.phase === "recording" &&
       (state.activity?.phase === "speaking" || state.activity?.phase === "pause");
-    const processing = ["transcribing", "sending", "sent", "cooldown"].includes(state.phase);
+    const processing = ["transcribing", "sending", "sent", "cooldown"].includes(phase);
     const orbColor =
-      state.phase === "paused"
+      phase === "paused"
         ? "#60786a"
-        : state.phase === "playing"
+        : phase === "playing"
           ? "#d2f3df"
           : hearing
             ? "#c9f0d5"
@@ -625,8 +655,14 @@ export function VoiceSheet({
                 >
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={state.phase === "playing" ? "Interrupt and speak" : status}
-                    disabled={state.phase !== "playing"}
+                    accessibilityLabel={
+                      phase !== "playing"
+                        ? status
+                        : state.notice
+                          ? "Stop the voice"
+                          : "Interrupt and speak"
+                    }
+                    disabled={phase !== "playing"}
                     onPress={() => controller.interruptAndSpeak()}
                     style={{
                       width: 142,
@@ -642,7 +678,7 @@ export function VoiceSheet({
                       name={
                         state.phase === "paused"
                           ? "pause"
-                          : state.phase === "playing"
+                          : phase === "playing"
                             ? "volume-high"
                             : processing
                               ? "ellipsis-horizontal"
@@ -662,13 +698,13 @@ export function VoiceSheet({
                   {status}
                 </Text>
                 <Text style={{ color: colors.muted, textAlign: "center", maxWidth: 285 }}>
-                  {state.phase === "playing"
-                    ? "Tap the orb to interrupt and speak."
+                  {phase === "playing"
+                    ? (state.notice ?? "Tap the orb to interrupt and speak.")
                     : state.phase === "recording"
                       ? hearing
                         ? "I hear you. Keep talking."
                         : "Speak when you are ready."
-                      : state.notice ||
+                      : (phase === state.phase && state.notice) ||
                         state.error ||
                         (processing
                           ? "Hermes is working on your message."

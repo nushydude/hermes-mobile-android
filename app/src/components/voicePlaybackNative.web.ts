@@ -10,9 +10,10 @@ export function nativeVoicePlayback(
   onStarted?: () => void,
 ): PlaybackAdapter {
   return {
-    acquire: async () => {
+    acquire: async (text) => {
       if (scenario !== "typed-audio" && scenario !== "gateway")
         throw new Error("Audio is unavailable in the browser preview");
+      globalThis.dispatchEvent(new CustomEvent("hermes-fixture-spoken", { detail: text }));
 
       // Deliberately allow a late resolve after cancellation to exercise generation fencing.
       await new Promise<void>((resolve, reject) => {

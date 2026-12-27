@@ -4,19 +4,33 @@ export type CompletionEvent = {
   admission_id?: unknown;
   payload?: any;
 };
+const MOST_WAITING = 5000;
+/** Finds the events of one submission, also those that come before its admission is known. */
 export class VoiceCorrelation {
   private id: string | null = null;
   private pending: CompletionEvent[] = [];
+  /** What Hermes writes before the end of the turn. */
+  private written: CompletionEvent[] = [];
   private done = false;
   constructor(
     private session: string,
     private admission: (submission: string) => string | undefined,
     private matched: (event: CompletionEvent) => void,
+    private writes?: (event: CompletionEvent) => void,
   ) {}
   event(event: CompletionEvent) {
-    if (this.done || event.type !== "message.complete" || event.session_id !== this.session) return;
-    this.pending.push(event);
-    if (this.pending.length > 100) this.pending.shift();
+    if (this.done || event.session_id !== this.session) return;
+    if (event.type === "message.complete") {
+      this.pending.push(event);
+      if (this.pending.length > 100) this.pending.shift();
+    } else if (
+      this.writes &&
+      (event.type === "message.delta" || event.type === "message.interim")
+    ) {
+      this.written.push(event);
+      // With a gap in it, the text would make no sense. The whole reply is spoken instead.
+      if (this.written.length > MOST_WAITING) this.writes = undefined;
+    } else return;
     this.flush();
   }
   bind(submission: string) {
@@ -30,19 +44,24 @@ export class VoiceCorrelation {
   private flush() {
     if (!this.id || this.done) return;
     const admission = this.admission(this.id);
+    if (admission) {
+      const mine = this.written.filter((e) => e.admission_id === admission);
+      this.written = [];
+      for (const event of mine) this.writes?.(event);
+    }
     const event = this.pending.find(
       (e) =>
         e.payload?.persisted_turn?.submission_id === this.id ||
         (!!admission && e.admission_id === admission),
     );
     if (event) {
-      this.done = true;
-      this.pending = [];
+      this.close();
       this.matched(event);
     }
   }
   close() {
     this.done = true;
     this.pending = [];
+    this.written = [];
   }
 }

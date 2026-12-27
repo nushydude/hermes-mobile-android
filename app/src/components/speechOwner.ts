@@ -11,8 +11,14 @@ export class SpeechOwner {
     const owns = () => this.current === token;
     return {
       owns,
-      play: (parts: string[], signal: AbortSignal) =>
-        owns() ? this.playback.play(parts, signal) : Promise.resolve("stopped" as const),
+      play: (parts: string[], signal: AbortSignal, open?: boolean) =>
+        owns() ? this.playback.play(parts, signal, open) : Promise.resolve("stopped" as const),
+      append: (parts: string[]) => {
+        if (owns()) this.playback.append(parts);
+      },
+      finish: () => {
+        if (owns()) this.playback.finish();
+      },
       stop: () => {
         if (owns()) this.playback.stop();
       },

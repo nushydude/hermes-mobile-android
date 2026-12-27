@@ -32,10 +32,18 @@ export type VoiceAdapters = {
   transcribe: (uri: string, signal: AbortSignal) => Promise<string>;
   send: (text: string, valid: () => boolean, images?: VoiceImages) => Promise<void>;
   play: (text: string, signal: AbortSignal) => Promise<void | "finished" | "stopped">;
+  /** Speaks words that `addSpeech` can add to, until `finishSpeech`. */
+  speak?: (words: string, signal: AbortSignal) => Promise<void | "finished" | "stopped">;
+  addSpeech?: (words: string) => void;
+  finishSpeech?: () => void;
   stopPlayback: () => void;
 };
 const NEEDS_ATTENTION = "Conversation paused because the chat needs attention.";
 const NO_SPEECH = "No speech detected. Tap Resume to try again.";
+const STILL_WORKING =
+  "Hermes is still working on your message. Tap Resume when its reply is in the chat.";
+/** How often a new turn waits for the chat to be free, after the last one was spoken. */
+const REARM_TRIES = 10;
 
 /** A hands-free conversation, or without one only the reading of a reply. */
 export class VoiceController {
@@ -46,6 +54,11 @@ export class VoiceController {
   private operation: Promise<void> = Promise.resolve();
   private conversation = false;
   private pending = false;
+  /** Words that came while the message was still being saved. */
+  private earlyWords: string[] = [];
+  /** Whether Hermes is spoken while it writes, and whether the user has interrupted that. */
+  private speaksEarly = false;
+  private interrupted = false;
   private silenceRetries = 0;
   private vad: VoiceActivity | null = null;
   private state: VoiceState = { phase: "idle", error: null, notice: null, activity: null };
@@ -82,6 +95,8 @@ export class VoiceController {
     this.controller = null;
     this.clearTimer();
     this.vad = null;
+    this.speaksEarly = false;
+    this.interrupted = false;
     this.adapter.stopPlayback();
     const prior = this.operation;
     const cleanup = this.discard();
@@ -156,7 +171,9 @@ export class VoiceController {
     void this.start();
   };
   resume = () => {
-    if (!this.conversation || this.pending || !this.canCapture()) return;
+    if (!this.conversation) return;
+    if (this.pending) this.set({ notice: STILL_WORKING });
+    if (this.pending || !this.canCapture()) return;
     this.silenceRetries = 0;
     this.set({ phase: "idle", notice: null, error: null });
     void this.start();
@@ -169,6 +186,13 @@ export class VoiceController {
   };
   interruptAndSpeak = () => {
     if (this.state.phase !== "playing") return;
+    if (this.pending) {
+      // Hermes still works on the turn, so a new message has to wait for its end.
+      this.halt();
+      this.interrupted = true;
+      this.set({ phase: "sent", notice: "I will listen as soon as Hermes is done." });
+      return;
+    }
     this.pause();
     this.resume();
   };
@@ -266,14 +290,20 @@ export class VoiceController {
     const gen = this.generation;
     this.pending = true;
     this.earlyReply = null;
+    this.earlyWords = [];
+    this.speaksEarly = false;
+    this.interrupted = false;
     this.set({ phase: "sending", error: null, notice: null });
     try {
       await this.adapter.send(text, () => this.current(gen), images);
       if (this.current(gen)) {
         this.set({ phase: "sent" });
         const reply = this.earlyReply;
+        const words = this.earlyWords.join(" ");
         this.earlyReply = null;
+        this.earlyWords = [];
         if (reply) void this.reply(reply);
+        else if (words) this.speakEarly(words);
       }
       return true;
     } catch (error) {
@@ -296,7 +326,7 @@ export class VoiceController {
     this.adapter.stopPlayback();
     this.set({ phase: "idle", error: null });
   };
-  private rearm(gen: number) {
+  private rearm(gen: number, tries = REARM_TRIES) {
     this.clearTimer();
     this.set({ phase: "cooldown", error: null });
     this.timer = setTimeout(() => {
@@ -304,18 +334,48 @@ export class VoiceController {
       if (this.canCapture()) {
         this.set({ phase: "idle" });
         void this.start();
-      } else this.pause(NEEDS_ATTENTION);
+      } else if (tries > 0 && this.ready()) this.rearm(gen, tries - 1);
+      else this.pause(NEEDS_ATTENTION);
     }, 400);
   }
-  /** Speaks the reply to what was said, and then listens again. */
-  reply = async (text: string) => {
+  /** Speaks the next words of a turn that goes on. */
+  speakEarly = (words: string) => {
+    if (!words || !this.conversation || !this.pending || this.interrupted) return;
+    if (this.state.phase === "sending") this.earlyWords.push(words);
+    else if (this.speaksEarly) this.adapter.addSpeech?.(words);
+    else if (this.state.phase === "sent" && this.ready() && this.adapter.speak) {
+      this.speaksEarly = true;
+      void this.play(words, this.adapter.speak, "Tap the orb to stop the voice.");
+    }
+  };
+  /**
+   * Speaks the reply to what was said, and then listens again. `rest` is what is left of it when
+   * Hermes was spoken while it wrote.
+   */
+  reply = async (text: string, rest = "") => {
     if (!this.conversation) return;
+    if (!text.trim() && !this.speaksEarly && !this.interrupted) {
+      this.settle();
+      return;
+    }
     this.pending = false;
     if (this.state.phase === "sending") {
       this.earlyReply = text;
       return;
     }
     if (this.state.phase === "paused") return;
+    if (this.interrupted) {
+      this.interrupted = false;
+      this.rearm(this.generation);
+      return;
+    }
+    if (this.speaksEarly) {
+      this.speaksEarly = false;
+      this.set({ notice: null });
+      if (rest) this.adapter.addSpeech?.(rest);
+      this.adapter.finishSpeech?.();
+      return;
+    }
     if (!this.ready()) {
       this.pause(NEEDS_ATTENTION);
       return;
@@ -328,15 +388,15 @@ export class VoiceController {
     this.stopReading();
     await this.play(text);
   };
-  private play = async (text: string) => {
+  private play = async (text: string, speak = this.adapter.play, notice: string | null = null) => {
     if (!this.adapter.valid() || !["idle", "sent", "error"].includes(this.state.phase)) return;
     const gen = ++this.generation;
     this.controller?.abort();
     this.controller = new AbortController();
     this.adapter.stopPlayback();
-    this.set({ phase: "playing", error: null });
+    this.set({ phase: "playing", error: null, notice });
     try {
-      const result = await this.adapter.play(text, this.controller.signal);
+      const result = await speak(text, this.controller.signal);
       if (!this.current(gen)) return;
       if (!this.conversation) this.set({ phase: "idle" });
       else if (result === "finished") this.rearm(gen);

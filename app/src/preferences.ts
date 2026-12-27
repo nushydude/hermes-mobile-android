@@ -108,6 +108,12 @@ export const subscribeBackgroundAudio = backgroundAudio.subscribe;
 export const setBackgroundAudio = backgroundAudio.set;
 export const useBackgroundAudio = backgroundAudio.use;
 
+/** Whether a voice conversation speaks while Hermes still writes. A trial, so off at first. */
+const speakEarly = flag("speak_early");
+export const getSpeakEarly = speakEarly.get;
+export const setSpeakEarly = speakEarly.set;
+export const useSpeakEarly = speakEarly.use;
+
 /** Chat names in the widget, on the app icon and in Android's share sheet. */
 const widgetShowTitles = flag("widget_show_titles");
 export const getWidgetShowTitles = widgetShowTitles.get;

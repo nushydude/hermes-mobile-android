@@ -101,7 +101,8 @@ export function TypedReplyAudio({
   useScreenOn(
     !readsWithScreenOff && !!lease?.owns() && (phase === "preparing" || phase === "playing"),
   );
-  if (!lease?.owns() || phase === "idle" || phase === "error") return null;
+  // Only a voice conversation has a program that waits for more.
+  if (!lease?.owns() || phase === "idle" || phase === "error" || phase === "waiting") return null;
 
   const stop = () => {
     if (leaseRef.current !== lease) return false;

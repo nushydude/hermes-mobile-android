@@ -583,3 +583,208 @@ it("waits for no-speech cleanup before allowing a handoff", async () => {
     vi.useRealTimers();
   }
 });
+
+describe("speech while Hermes still writes", () => {
+  /** A conversation whose message was sent. */
+  async function sent(ready: () => boolean = () => true) {
+    const f = fixture();
+    const spoken = deferred<"finished" | "stopped">();
+    const adapter = Object.assign(f.adapter, {
+      captureReady: vi.fn(ready),
+      speak: vi.fn((_words: string, _signal: AbortSignal) => spoken.promise),
+      addSpeech: vi.fn(),
+      finishSpeech: vi.fn(),
+    });
+    await listening(f);
+    await f.controller.stop();
+    expect(phase(f)).toBe("sent");
+    return { ...f, adapter, spoken };
+  }
+
+  it("adds each part to one program, and listens after the last one", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await sent();
+      f.controller.speakEarly("");
+      expect(phase(f)).toBe("sent");
+      f.controller.speakEarly("I will look.");
+      expect(phase(f)).toBe("playing");
+      // The microphone has to wait for the end of the turn, so the orb only stops the voice.
+      expect(f.controller.getState().notice).toBe("Tap the orb to stop the voice.");
+      f.controller.speakEarly("It is fine.");
+      await f.controller.reply("It is fine. Bye.", "Bye.");
+      expect(f.controller.getState().notice).toBeNull();
+      expect(f.adapter.speak.mock.calls.map(([words]) => words)).toEqual(["I will look."]);
+      expect(f.adapter.addSpeech.mock.calls).toEqual([["It is fine."], ["Bye."]]);
+      expect(f.adapter.finishSpeech).toHaveBeenCalledOnce();
+      expect(f.adapter.play).not.toHaveBeenCalled();
+      f.controller.speakEarly("Too late.");
+      expect(f.adapter.addSpeech).toHaveBeenCalledTimes(2);
+      f.spoken.resolve("finished");
+      await vi.advanceTimersByTimeAsync(400);
+      expect(phase(f)).toBe("recording");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("speaks the whole reply when nothing was said before, and settles without one", async () => {
+    let f = await sent();
+    await f.controller.reply("All of it.", "of it.");
+    expect(f.adapter.play).toHaveBeenCalledWith("All of it.", expect.anything());
+    f = await sent();
+    await f.controller.reply("", "");
+    expect(phase(f)).toBe("paused");
+    f = await sent();
+    f.controller.speakEarly("It is fine.");
+    await f.controller.reply("", "");
+    expect(f.adapter.finishSpeech).toHaveBeenCalledOnce();
+    expect(phase(f)).toBe("playing");
+  });
+
+  it("keeps words that come while the message is saved, unless the reply is there too", async () => {
+    for (const whole of [false, true]) {
+      const f = fixture();
+      const saved = deferred<void>();
+      const speak = vi.fn(async () => {});
+      Object.assign(f.adapter, { speak, send: () => saved.promise });
+      await listening(f);
+      const stopped = f.controller.stop();
+      await vi.waitFor(() => expect(phase(f)).toBe("sending"));
+      f.controller.speakEarly("One.");
+      f.controller.speakEarly("Two.");
+      if (whole) await f.controller.reply("One. Two. Three.", "Three.");
+      expect(speak).not.toHaveBeenCalled();
+      saved.resolve();
+      await stopped;
+      if (whole) expect(f.adapter.play).toHaveBeenCalledWith("One. Two. Three.", expect.anything());
+      else expect(speak).toHaveBeenCalledWith("One. Two.", expect.anything());
+      expect(speak).toHaveBeenCalledTimes(whole ? 0 : 1);
+      await f.controller.end();
+    }
+  });
+
+  it("stops for good after a pause, an error of the turn or the end of voice", async () => {
+    for (const stop of ["pause", "settle", "end"] as const) {
+      const f = await sent();
+      f.controller.speakEarly("I will look.");
+      const signal = f.adapter.speak.mock.calls[0][1];
+      const stops = vi.mocked(f.adapter.stopPlayback).mock.calls.length;
+      f.controller[stop]();
+      expect(signal.aborted).toBe(true);
+      expect(f.adapter.stopPlayback).toHaveBeenCalledTimes(stops + 1);
+      f.controller.speakEarly("More.");
+      await f.controller.reply("The reply.", "The reply.");
+      expect(f.adapter.addSpeech).not.toHaveBeenCalled();
+      expect(f.adapter.play).not.toHaveBeenCalled();
+      expect(phase(f)).toBe(stop === "end" ? "idle" : "paused");
+    }
+  });
+
+  it("says that Hermes still works when a paused conversation cannot go on", async () => {
+    const f = await sent();
+    f.controller.speakEarly("I will look.");
+    f.controller.pause();
+    f.controller.resume();
+    expect(f.controller.getState()).toMatchObject({
+      phase: "paused",
+      notice: expect.stringContaining("Hermes is still working on your message."),
+    });
+    await f.controller.reply("The reply.");
+    f.controller.resume();
+    await f.controller.waitForCleanup();
+    expect(phase(f)).toBe("recording");
+  });
+
+  it("is quiet after an interruption, and listens when the turn has ended", async () => {
+    vi.useFakeTimers();
+    try {
+      let free = true;
+      const f = await sent(() => free);
+      free = false;
+      f.controller.speakEarly("I will look.");
+      f.controller.interruptAndSpeak();
+      expect(f.controller.getState()).toMatchObject({
+        phase: "sent",
+        notice: "I will listen as soon as Hermes is done.",
+      });
+      f.controller.speakEarly("More.");
+      expect(f.adapter.speak).toHaveBeenCalledOnce();
+      await f.controller.reply("The reply.", "The reply.");
+      expect(f.adapter.play).not.toHaveBeenCalled();
+      // The chat needs a moment until it takes a new message.
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(phase(f)).toBe("cooldown");
+      free = true;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(phase(f)).toBe("recording");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up when the chat does not become free", async () => {
+    vi.useFakeTimers();
+    try {
+      let free = true;
+      const f = await sent(() => free);
+      free = false;
+      f.controller.speakEarly("Done.");
+      await f.controller.reply("Done.", "");
+      f.spoken.resolve("finished");
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(phase(f)).toBe("cooldown");
+      await vi.advanceTimersByTimeAsync(400);
+      expect(phase(f)).toBe("paused");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("what Hermes writes for one submission", () => {
+  const delta = (text: string, admission_id: string, session_id = "mine") => ({
+    type: "message.delta",
+    session_id,
+    admission_id,
+    payload: { text },
+  });
+  function correlation() {
+    const texts: string[] = [];
+    let admission: string | undefined;
+    const c = new VoiceCorrelation(
+      "mine",
+      () => admission,
+      (event) => texts.push(`end: ${event.payload.text}`),
+      (event) => texts.push(event.payload.text),
+    );
+    return { c, texts, admit: (id: string) => (admission = id) };
+  }
+
+  it("waits for the admission and leaves out other turns and chats", () => {
+    const { c, texts, admit } = correlation();
+    c.event(delta("one", "a"));
+    c.bind("submission");
+    c.event(delta("foreign", "b"));
+    c.event(delta("elsewhere", "a", "other"));
+    c.event({ ...delta("two", "a"), type: "message.interim" });
+    c.event({ ...delta("tool", "a"), type: "tool.start" });
+    expect(texts).toEqual([]);
+    admit("a");
+    c.refresh();
+    c.event(delta("three", "a"));
+    c.event({ ...delta("all", "a"), type: "message.complete" });
+    c.event(delta("late", "a"));
+    expect(texts).toEqual(["one", "two", "three", "end: all"]);
+  });
+
+  it("gives only the end when too much came before the admission", () => {
+    const { c, texts, admit } = correlation();
+    c.bind("submission");
+    for (let i = 0; i < 5001; i++) c.event(delta("x", "a"));
+    admit("a");
+    c.event(delta("y", "a"));
+    c.event({ ...delta("all", "a"), type: "message.complete" });
+    expect(texts).toEqual(["end: all"]);
+  });
+});

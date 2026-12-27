@@ -106,14 +106,20 @@ replaces only that part with a notice.
 ## Voice
 
 Voice is foreground, half-duplex and continuity-first: capture -> gateway complete-file STT ->
-ordinary durable text submission -> exactly matched final reply -> gateway TTS -> playback ->
+ordinary durable text submission -> exactly matched reply -> gateway TTS -> playback ->
 optional next capture. It does not use auxiliary `voice_turn` routing,
 change selected settings, create a replacement session, or treat spoken assent as approval.
 
 One native meter stream drives the timer and detector. Initial room calibration, sustained speech
 and quiet duration determine the hands-free endpoint. Missing/stale readings, requests and connection
 gaps pause it. Playback/capture do not intentionally overlap. Only natural completion of the current
-automatic reply rearms listening. Provisional deltas may precede more tool work, so they are not spoken.
+automatic reply rearms listening.
+
+By default only the final reply is spoken. With the trial **Start speaking early**,
+[StreamedReply](../app/src/components/streamingTts.ts) decides which words of a running turn are certain,
+[VoicePlayback](../app/src/components/voicePlayback.ts) keeps its program open for them, and the final
+reply adds only what was not yet spoken. [ADR 0006](adr/0006-continuity-first-voice.md) lists
+the limits.
 
 Optional typed-reply speech uses the same exclusive foreground playback owner. A compact strip
 above the composer controls playback of the exact reply to a local typed submission. Stopping

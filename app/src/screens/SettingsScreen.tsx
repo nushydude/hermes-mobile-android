@@ -26,6 +26,7 @@ import { useNotificationPermission } from "../components/useNotificationPermissi
 import { getMonitorStatus, subscribeMonitorStatus } from "../notifications";
 import {
   setBackgroundAudio,
+  setSpeakEarly,
   setCollectTimings,
   setMonitorMode,
   setShowActivity,
@@ -33,6 +34,7 @@ import {
   setWidgetShowTitles,
   useAppLockWanted,
   useBackgroundAudio,
+  useSpeakEarly,
   useMonitorMode,
   useShowActivity,
   useSpeakReplies,
@@ -215,6 +217,7 @@ function AppLockSettings() {
 function ChatPreferences() {
   const showActivity = useShowActivity();
   const speakReplies = useSpeakReplies();
+  const speakEarly = useSpeakEarly();
   const backgroundAudio = useBackgroundAudio();
   const showNames = useWidgetShowTitles();
   return (
@@ -245,11 +248,26 @@ function ChatPreferences() {
       >
         <PreferenceSwitch
           label="Read typed replies aloud"
-          description="Voice conversations speak replies independently of this setting."
+          description="Voice conversations always speak the replies."
           value={speakReplies === true}
           onChange={(value) => {
             try {
               setSpeakReplies(value);
+            } catch (e) {
+              showError("Could not save setting", e);
+            }
+          }}
+        />
+        <PreferenceSwitch
+          label="Start speaking early (trial)"
+          description={
+            "In a voice conversation, hear Hermes while it is still writing, also what it says " +
+            "between its steps. When this is off, you hear only complete replies."
+          }
+          value={speakEarly}
+          onChange={(value) => {
+            try {
+              setSpeakEarly(value);
             } catch (e) {
               showError("Could not save setting", e);
             }

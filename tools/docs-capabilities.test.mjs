@@ -103,11 +103,7 @@ test("docs/STATUS.md defines Current capability matrix with verified paths and h
     }
   }
 
-  for (const requiredHelper of [
-    /streamingTts\.ts/,
-  ]) {
-    const found = helperRows.find((r) => requiredHelper.test(r.raw));
-    assert.ok(found, `Expected Helper-only row matching ${requiredHelper}`);
+  for (const found of helperRows) {
     assert.match(
       found.entryPoint,
       /no active UI|^none\b/i,

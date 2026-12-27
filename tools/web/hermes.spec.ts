@@ -3913,14 +3913,10 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
   await expect(message).toHaveValue(/A walk along the Saône\s+Pack the tent/);
 });
 
-test("holds a conversation by voice, with pauses, a refusal and an interruption", async ({
-  page,
-}) => {
+/** Steers the clock and what the app hears and speaks. Installs the clock, so call it first. */
+async function voiceStage(page: Page) {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.clock.install();
-  const asked = await openGateway(page, "&offline"); // every other message cannot be sent
-  await openDesign(page);
-  await page.clock.pauseAt(Date.now() + 60_000);
   /** The microphone is read ten times a second, and a gap in that would pause the conversation. */
   const pass = async (ms: number) => {
     for (let at = 0; at < ms; at += 100) await page.clock.runFor(100);
@@ -3945,8 +3941,18 @@ test("holds a conversation by voice, with pauses, a refusal and an interruption"
     await expect(page.getByText("Finishing your sentence")).toBeVisible();
     await pass(1200);
   };
-  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const button = (name: string | RegExp) => page.getByRole("button", { name, exact: true });
   const status = (text: string | RegExp) => page.getByText(text).first();
+  return { pass, tell, microphone, says, button, status };
+}
+
+test("holds a conversation by voice, with pauses, a refusal and an interruption", async ({
+  page,
+}) => {
+  const { pass, tell, microphone, says, button, status } = await voiceStage(page);
+  const asked = await openGateway(page, "&offline"); // every other message cannot be sent
+  await openDesign(page);
+  await page.clock.pauseAt(Date.now() + 60_000);
 
   await microphone({ allowed: false });
   await button("Talk in this chat").click();
@@ -4005,6 +4011,98 @@ test("holds a conversation by voice, with pauses, a refusal and an interruption"
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(
     "Review the proposed layout",
   );
+});
+
+test("starts to speak while Hermes still writes, and can be interrupted", async ({ page }) => {
+  const { pass, tell, says, button, status } = await voiceStage(page);
+  await page.addInitScript(() => {
+    (window as any).spoken = [];
+    addEventListener("hermes-fixture-spoken", (event) =>
+      (window as any).spoken.push((event as CustomEvent).detail),
+    );
+  });
+  const spoken = () => page.evaluate(() => (window as any).spoken.splice(0));
+  await openGateway(page, "&writes");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "Chats", exact: true }).click();
+  const early = page.getByRole("switch", { name: "Start speaking early (trial)" });
+  await expect(early).not.toBeChecked();
+  await early.click();
+  await expect(early).toBeChecked();
+  await page.getByRole("button", { name: "Back to chats" }).click();
+  await openDesign(page);
+  await page.clock.pauseAt(Date.now() + 60_000);
+  let turn = 0;
+  const hermes = (type: string, payload: object) =>
+    tell("hermes-fixture-event", { type, admission_id: `fixture-${turn}`, payload });
+  const writes = (text: string | null) => hermes("message.delta", { text });
+
+  await button("Talk in this chat").click();
+  await says("What broke the build?");
+  await expect(status("Waiting for Hermes")).toBeVisible();
+  turn = 1;
+  // A remark is spoken when it is complete. Then the conversation waits while Hermes works.
+  await writes("I will look at ");
+  expect(await spoken()).toEqual([]);
+  await writes("the logs.");
+  await writes(null);
+  await hermes("message.interim", { text: "I will look at the logs.", already_streamed: true });
+  await expect(status("Preparing audio")).toBeVisible();
+  await tell("hermes-fixture-audio", "ready");
+  await expect(status("Hermes is speaking")).toBeVisible();
+  await tell("hermes-fixture-audio", "finish");
+  await expect(status("Waiting for Hermes")).toBeVisible();
+  await expect(status("Hermes is working on your message.")).toBeVisible();
+  await expect(button(/^(Interrupt and speak|Stop the voice)$/)).toHaveCount(0);
+
+  // The reply starts before it is complete, and nothing of it is spoken twice.
+  await writes("The disk of the server was full. I have made some room. Run:\n\n```sh\nnpm test. ");
+  expect(await spoken()).toEqual([
+    "I will look at the logs.",
+    "The disk of the server was full. I have made some room. Run:",
+  ]);
+  await tell("hermes-fixture-audio", "ready");
+  const reply =
+    "The disk of the server was full. I have made some room. Run:\n\n```sh\nnpm test. \n```\n\nBye.";
+  await hermes("message.complete", { status: "complete", text: reply });
+  await pass(100);
+  expect(await spoken()).toEqual(["The code is in chat. Bye."]);
+  await tell("hermes-fixture-audio", "ready");
+  await tell("hermes-fixture-audio", "finish");
+  await expect(status("Hermes is speaking")).toBeVisible();
+  await tell("hermes-fixture-audio", "finish");
+  await expect(status("Getting ready to listen")).toBeVisible();
+  await pass(400);
+
+  // After an interruption Hermes finishes its work in silence, and then it listens.
+  await says("What else?");
+  turn = 2;
+  await writes("There is one more thing that you should know about. It");
+  await tell("hermes-fixture-audio", "ready");
+  await expect(status("Tap the orb to stop the voice.")).toBeVisible();
+  await button("Stop the voice").click();
+  await expect(status("I will listen as soon as Hermes is done.")).toBeVisible();
+  await spoken();
+  await writes(" is about the backup of last night, which did not run. ");
+  await hermes("message.complete", {
+    status: "complete",
+    text: "There is one more thing that you should know about. It is about the backup.",
+  });
+  await pass(500);
+  expect(await spoken()).toEqual([]);
+  await expect(status("Getting the mic ready")).toBeVisible();
+
+  // A paused conversation says why it cannot go on yet.
+  await says("Then tell me.");
+  await button("Pause").click();
+  await button("Resume").click();
+  await expect(status(/^Hermes is still working on your message\./)).toBeVisible();
+  turn = 3;
+  await hermes("message.complete", { status: "complete", text: "It did not run." });
+  await pass(100);
+  expect(await spoken()).toEqual([]);
+  await button("Resume").click();
+  await expect(status("Getting the mic ready")).toBeVisible();
 });
 
 test("shows what became of each sent message and what is safe to do", async ({ page }) => {

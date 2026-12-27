@@ -478,8 +478,10 @@ if (scenario === "refused")
   };
 if (scenario === "gateway")
   globalThis.addEventListener("hermes-fixture-event", (event) => {
-    const design = reduceEvent(state.chats.design, (event as CustomEvent<GatewayEvent>).detail);
+    const { detail } = event as CustomEvent<GatewayEvent>;
+    const design = reduceEvent(state.chats.design, detail);
     update({ chats: { ...state.chats, design } });
+    for (const listener of voiceListeners) listener({ session_id: "design", ...detail });
   });
 if (scenario === "streaming") {
   (globalThis as any).hermesFixtureRenders = () => {
@@ -1288,6 +1290,20 @@ export const appManager = {
         else appManager.setDraft(id, "");
       }
       const reply = `Synthetic reply to ${text}.`;
+      if (gateway && new URLSearchParams(globalThis.location.search).has("writes")) {
+        // The test writes the reply, with `hermes-fixture-event`.
+        const chat = state.chats[id];
+        const message = {
+          submission_id: submission,
+          admission_id: submission,
+          text,
+          status: "accepted" as const,
+          enqueue_order: nextSubmission,
+        };
+        const localMessages = [...chat.localMessages, message];
+        update({ chats: { ...state.chats, [id]: { ...chat, running: true, localMessages } } });
+        return submission;
+      }
       if (gateway) {
         const chat = state.chats[id];
         const row_id = chat.messages.length + 1;

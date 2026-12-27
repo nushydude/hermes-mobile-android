@@ -86,7 +86,9 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 
 The page event `hermes-fixture-back` stands for Android Back, and `hermes-fixture-share` for a share
 from another app. In a voice conversation, `hermes-fixture-microphone` sets what the microphone hears.
-`hermes-fixture-audio` with `ready`, `fail` or `finish` moves the playback of a reply on. With
+`hermes-fixture-audio` with `ready`, `fail` or `finish` moves the playback of a reply on, and the
+preview reports what it speaks with `hermes-fixture-spoken`. With `&writes` in the gateway scenario, the
+test writes the reply with `hermes-fixture-event`. With
 `&offline`, every other answer to a request, cancel, branch, export and list of commands fails. With
 `&steps`, starting a chat and uploading an image wait for the page event `hermes-fixture-step` with
 `create` or `upload`. The preview draws Android's own dialogs itself, so tests find them by the role
@@ -262,6 +264,8 @@ an update failure. The owner requested to perform device behaviour testing perso
   this phone** with a file on the phone and one in the cloud. Hermes can read the file that the draft names.
 - Explicit model/provider/reasoning choices, effective effort, deferred change and favourites after restart.
 - Hands-free calibration, speech/pause feedback, automatic exactly-once send, quiet/noisy rooms and fallback.
+- With **Start speaking early** on: a long reply starts before it is complete, a turn with tools speaks its
+  remarks, nothing is spoken twice or cut at a joint, code is not read out, and a tap silences the rest.
 - Long wait for a voice reply, matching reply playback, controls, headset routing and background/navigation cleanup.
 - With **Read typed replies aloud** enabled, check the compact controls, composer focus and TalkBack
   focus after stopping reply audio. Check that a stopped turn produces no auto-play.
