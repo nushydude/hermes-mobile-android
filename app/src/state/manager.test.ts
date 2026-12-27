@@ -2794,6 +2794,31 @@ it("resolves an alias selected by drain and preserves queued edit and prompt ord
   manager.dispose();
 });
 
+it("asks what became of a sent message when events were missed", async () => {
+  mocks.rows = new Map();
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture-a");
+  mocks.ackReceipt = { admission_id: "admission" };
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  await manager.openSession("s");
+  await manager.send("s", "added to a running turn");
+  await flush();
+  const status = () => manager.getState().chats.s.localMessages[0].status;
+  expect(status()).toBe("accepted");
+  mocks.receiptResult = { status: "terminal", outcome: "steered" };
+  const { opts } = mocks.clients[0];
+  const snapshot = { session_id: "s", messages: [], pending: [], prompts: [] };
+  opts.onSnapshot("s", snapshot, "resume");
+  await flush();
+  expect(status()).toBe("accepted");
+  opts.onSnapshot("s", snapshot, "rebuild");
+  await flush();
+  expect(status()).toBe("completed");
+  manager.dispose();
+});
+
 it("keeps a settled saved copy at its origin without blocking gateway changes or resubmitting", async () => {
   mocks.rows = new Map();
   mocks.secure.set("hermes.baseUrl", "https://a.test");

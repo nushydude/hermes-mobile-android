@@ -5,6 +5,15 @@ export type CompletionEvent = {
   payload?: any;
 };
 const MOST_WAITING = 5000;
+/** Whether the chat has nothing left to wait for from this message, which can be gone from it. */
+export function turnIsOver(
+  messages: Array<{ submission_id: string; status: string; row_ids?: number[] }> | undefined,
+  submission: string | null,
+) {
+  const message = messages?.find((x) => x.submission_id === submission);
+  // Until its turn starts, only this shows that Hermes has the message.
+  return message?.status !== "accepted" || !!message.row_ids;
+}
 /** Finds the events of one submission, also those that come before its admission is known. */
 export class VoiceCorrelation {
   private id: string | null = null;

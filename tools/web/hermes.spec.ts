@@ -4177,6 +4177,25 @@ test("starts to speak while Hermes still writes, and can be interrupted", async 
   expect(await spoken()).toEqual([]);
   await button("Resume").click();
   await expect(status("Getting the mic ready")).toBeVisible();
+
+  // It also goes on when only the chat learns that the turn has ended.
+  await says("And today?");
+  await tell("hermes-fixture-event", { type: "session.replay_gap" });
+  await expect(status("Conversation paused because chat events were missed.")).toBeVisible();
+  await page.clock.fastForward(118_000);
+  await button("Resume").click();
+  await expect(status(/^Hermes is still working on your message\./)).toBeVisible();
+  await tell("hermes-fixture-event", {
+    type: "message.complete",
+    session_id: "not for the voice screen",
+    admission_id: "fixture-4",
+    payload: { status: "complete", text: "It ran." },
+  });
+  await button("Resume").click();
+  await expect(status("Getting the mic ready")).toBeVisible();
+  // The two minutes that it would have waited for that turn do not end the new recording.
+  await pass(4000);
+  await expect(status("I'm listening")).toBeVisible();
 });
 
 test("shows what became of each sent message and what is safe to do", async ({ page }) => {

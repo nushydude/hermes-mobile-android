@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { VoiceController, DefiniteVoiceSendError, type VoiceAdapters } from "./voiceController";
-import { VoiceCorrelation } from "./voiceCorrelation";
+import { turnIsOver, VoiceCorrelation } from "./voiceCorrelation";
 import { registerVoiceCleanup, waitVoiceCleanup } from "./voiceAudioMode";
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -300,6 +300,20 @@ it("speaks a reply that comes before the message is saved, once", async () => {
   f.controller.end();
 });
 
+it("knows from the chat whether the turn of a message can still come", () => {
+  const message = (submission_id: string, status: string, row_ids?: number[]) => ({
+    submission_id,
+    status,
+    row_ids,
+  });
+  const other = message("other", "accepted");
+  expect(turnIsOver([other, message("own", "accepted")], "own")).toBe(false);
+  expect(turnIsOver([other, message("own", "accepted", [7])], "own")).toBe(true);
+  expect(turnIsOver([other, message("own", "completed")], "own")).toBe(true);
+  expect(turnIsOver([other], "own")).toBe(true);
+  expect(turnIsOver(undefined, null)).toBe(true);
+});
+
 describe("hands-free loop", () => {
   it("discards the recording before sending and keeps pending work paused until its reply", async () => {
     const f = fixture();
@@ -316,6 +330,54 @@ describe("hands-free loop", () => {
     await f.controller.reply("done");
     expect(f.controller.hasPending()).toBe(false);
     expect(f.adapter.play).not.toHaveBeenCalled();
+    f.controller.end();
+  });
+  it("goes on after a missed reply once the chat is free again", async () => {
+    let free = true,
+      over = true;
+    const saved = deferred<void>();
+    const f = fixture();
+    f.adapter.captureReady = () => free;
+    f.adapter.turnOver = () => over;
+    f.adapter.forgetTurn = vi.fn();
+    f.adapter.send = vi.fn(() => saved.promise);
+    await listening(f);
+    const stopped = f.controller.stop();
+    await vi.waitFor(() => expect(phase(f)).toBe("sending"));
+    // The chat does not show the message yet.
+    f.controller.pause();
+    f.controller.resume();
+    expect(phase(f)).toBe("paused");
+    expect(f.controller.hasPending()).toBe(true);
+    saved.resolve();
+    await stopped;
+    const photo = [{ path: "photo", mime: "image/jpeg" }];
+    for (const [isFree, isOver] of [
+      [false, false],
+      [true, false], // Hermes has the message, and its turn has not started
+      [false, true],
+    ]) {
+      free = isFree;
+      over = isOver;
+      f.controller.resume();
+      expect(f.controller.getState()).toMatchObject({
+        phase: "paused",
+        notice: expect.stringContaining("Hermes is still working on your message."),
+      });
+      expect(await f.controller.sendImages(photo)).toBe(false);
+      expect(f.controller.hasPending()).toBe(true);
+    }
+    expect(f.adapter.forgetTurn).not.toHaveBeenCalled();
+    free = true;
+    f.controller.resume();
+    await vi.waitFor(() => expect(phase(f)).toBe("recording"));
+    // Or the timeout of the missed turn would end this recording.
+    expect(f.adapter.forgetTurn).toHaveBeenCalledTimes(1);
+    await f.controller.stop();
+    f.controller.pause();
+    expect(await f.controller.sendImages(photo)).toBe(true);
+    expect(f.adapter.forgetTurn).toHaveBeenCalledTimes(2);
+    expect(f.adapter.send).toHaveBeenLastCalledWith("", expect.any(Function), photo);
     f.controller.end();
   });
   it("pauses on missing metering and never resumes on its own", async () => {

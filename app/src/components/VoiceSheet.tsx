@@ -27,7 +27,7 @@ import { VoiceMeterBridge } from "./voiceMeterBridge";
 import { voiceVisualLevel } from "./voiceVisual";
 import { roomMotion, roomMotionSpec } from "./voiceRoomMotion";
 import { useScreenOn, voiceNeedsScreen } from "./screenAwake";
-import { VoiceCorrelation } from "./voiceCorrelation";
+import { turnIsOver, VoiceCorrelation } from "./voiceCorrelation";
 import { StreamedReply } from "./streamingTts";
 import { speechParts, speechText } from "./voiceText";
 import { voiceLeaseValid, type SpeechOwner, type SpeechLease } from "./speechOwner";
@@ -131,6 +131,7 @@ export function VoiceSheet({
       removeRecording(uri);
       if (recordedFile.current === uri) recordedFile.current = null;
     };
+    let submitted: string | null = null;
     let instance: VoiceController;
     instance = new VoiceController({
       valid: scopeValid,
@@ -155,6 +156,8 @@ export function VoiceSheet({
           !s.outbox.some((item) => item.session_id === sessionId)
         );
       },
+      turnOver: () => turnIsOver(appManager.getState().chats[sessionId]?.localMessages, submitted),
+      forgetTurn: () => watch.current?.(),
       permission: mayRecord,
       prepare: async () => {
         await waitVoiceCleanup();
@@ -265,7 +268,7 @@ export function VoiceSheet({
             diagnosticTrace: trace,
           });
           if (!result) throw new Error();
-          submission = result;
+          submission = submitted = result;
           conversationDiagnostics.mark(trace, "submission_saved");
         } catch {
           close();

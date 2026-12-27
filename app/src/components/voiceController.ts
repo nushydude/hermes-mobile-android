@@ -24,6 +24,10 @@ export type VoiceAdapters = {
   ready?: () => boolean;
   /** Whether a message can be sent now. */
   captureReady?: () => boolean;
+  /** Whether the chat shows that the turn of the last message has ended. */
+  turnOver?: () => boolean;
+  /** Stops waiting for the reply to the last message. */
+  forgetTurn?: () => void;
   permission: () => Promise<boolean>;
   prepare: () => Promise<void>;
   start: () => void;
@@ -54,6 +58,7 @@ export class VoiceController {
   private operation: Promise<void> = Promise.resolve();
   private conversation = false;
   private pending = false;
+  private saving = false;
   /** Words that came while the message was still being saved. */
   private earlyWords: string[] = [];
   /** Whether Hermes is spoken while it writes, and whether the user has interrupted that. */
@@ -158,9 +163,18 @@ export class VoiceController {
   private canCapture() {
     return this.ready() && (this.adapter.captureReady?.() ?? true);
   }
+  /** Whether the reply to the last message is still to come. Its end can be missed, but the chat shows it. */
+  private waits() {
+    if (this.pending && !this.saving && this.canCapture() && this.adapter.turnOver?.()) {
+      this.pending = false;
+      // Its timeout would otherwise end the next recording.
+      this.adapter.forgetTurn?.();
+    }
+    return this.pending;
+  }
   startConversation = () => {
     this.conversation = true;
-    if (this.pending || !this.canCapture()) {
+    if (this.waits() || !this.canCapture()) {
       this.set({
         phase: "paused",
         notice: "Resolve the pending turn or return to a ready chat before resuming.",
@@ -172,8 +186,9 @@ export class VoiceController {
   };
   resume = () => {
     if (!this.conversation) return;
-    if (this.pending) this.set({ notice: STILL_WORKING });
-    if (this.pending || !this.canCapture()) return;
+    const waits = this.waits();
+    if (waits) this.set({ notice: STILL_WORKING });
+    if (waits || !this.canCapture()) return;
     this.silenceRetries = 0;
     this.set({ phase: "idle", notice: null, error: null });
     void this.start();
@@ -280,7 +295,7 @@ export class VoiceController {
       !images.length ||
       !this.conversation ||
       this.state.phase !== "paused" ||
-      this.pending ||
+      this.waits() ||
       !this.canCapture()
     )
       return false;
@@ -288,7 +303,7 @@ export class VoiceController {
   };
   private submit = async (text: string, images?: VoiceImages) => {
     const gen = this.generation;
-    this.pending = true;
+    this.pending = this.saving = true;
     this.earlyReply = null;
     this.earlyWords = [];
     this.speaksEarly = false;
@@ -296,6 +311,7 @@ export class VoiceController {
     this.set({ phase: "sending", error: null, notice: null });
     try {
       await this.adapter.send(text, () => this.current(gen), images);
+      this.saving = false;
       if (this.current(gen)) {
         this.set({ phase: "sent" });
         const reply = this.earlyReply;
@@ -307,6 +323,7 @@ export class VoiceController {
       }
       return true;
     } catch (error) {
+      this.saving = false;
       const definite = error instanceof DefiniteVoiceSendError;
       if (definite) this.pending = false;
       if (this.current(gen))

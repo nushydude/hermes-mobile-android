@@ -1559,6 +1559,9 @@ export class AppManager {
         if (this.state.activeSessionId === sessionId && this.state.historyOpenError)
           this.update({ historyOpenError: false });
         this.confirmTranscript(sessionId);
+        // The end of a message can be among the missed events. After a reconnect, `reopen` asks.
+        if (reason === "rebuild" && this.state.connection === "ready")
+          void this.recoverReceipts(sessionId, client);
         void reconcileSnapshot(credentials.origin, sessionId, snapshot).catch(() => {});
       },
       onEvent: (event) => {

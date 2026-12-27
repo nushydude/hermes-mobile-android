@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Voice conversation goes on (BL-138):** When the app missed the end of a reply, for example after a lost connection, **Resume** works again as soon as Hermes is done. Before, you had to leave the voice screen and start again.
 - **Chats, not sessions (BL-137):** The app calls a chat "chat" everywhere, also in the Inbox, Changes, Context, Ops and error messages. Before, many texts said "session".
 - **Shared images upload once (BL-136):** When one image of a share fails, the next try uploads only the images that are missing.
 - **Erase takes the pictures too (BL-135):** **Disconnect and erase** now also deletes the pictures and lists that Android kept so that it need not load them again.
