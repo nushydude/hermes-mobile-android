@@ -292,7 +292,8 @@ describe("classifyCommandRisk", () => {
     });
 
     it("stays fast on a very long command", () => {
-      const started = performance.now();
+      // The time of the processor, which other work on the computer does not add to.
+      const before = process.cpuUsage();
       // Many steps, many words, open brackets, and endings that never come.
       for (const unit of [
         ...["rm -r ", "sudo rm ", "curl x | ", "cp a ", "git push ", "$(a ", '"rm ', "((", "`a "],
@@ -319,8 +320,9 @@ describe("classifyCommandRisk", () => {
         `tee ${"x ".repeat(20_000)} <<E\n${body}E\nsh x`,
       ])
         classifyCommandRisk(command);
-      expect(performance.now() - started).toBeLessThan(5_000);
-    });
+      const { user, system } = process.cpuUsage(before);
+      expect((user + system) / 1_000).toBeLessThan(5_000);
+    }, 60_000);
 
     it("reads any text without failing", () => {
       for (const text of [
