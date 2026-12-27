@@ -24,7 +24,8 @@ size and the start of a text. **Copy to PC and add to draft** uploads the file a
 chosen chat, and the draft then names the copy on the PC. The same path serves **File from this phone** in the composer,
 which takes any type of file, because there the owner picks it and Hermes only stores it.
 
-Validate content URIs, MIME types and image signatures. A PDF must have the mark of one, and a text no
+Validate content URIs, MIME types and image signatures. Refuse an address of this app's own files, except a
+chat that was shared as a file, because only this app could read them for the other app. A PDF must have the mark of one, and a text no
 zero bytes unless it is UTF-16. Bound text to 100,000 characters, each image to 25 MiB, each document to
 the 16 MiB that Hermes takes, a share to 10 files and 100 MiB, and committed inbox entries to 20. Use a 15-second
 whole-share provider deadline and at most two daemon provider workers. The aggregate native inbox

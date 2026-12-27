@@ -15,6 +15,16 @@ internal object SharePolicy {
   fun validId(id: String): Boolean = try { UUID.fromString(id).toString() == id } catch (_: Exception) { false }
   fun contentUri(scheme: String?): Boolean = scheme == "content"
 
+  /**
+   * Whether an address names a private file of this app. Another app cannot read it, but it can ask this
+   * app to. A chat that the owner shared as a file is meant for other apps, so it can come back.
+   */
+  fun privateFile(authority: String?, path: String?, packageName: String): Boolean {
+    if (authority?.substringAfterLast('@')?.startsWith("$packageName.") != true) return false
+    val parts = path.orEmpty().removePrefix("/").split('/')
+    return parts.size != 3 || parts.take(2) != listOf("cached_expo_files", "hermes-exports")
+  }
+
   fun mime(resolved: String?, declared: String?): String? {
     val actual = resolved?.lowercase(Locale.ROOT) ?: return null
     val requested = declared?.lowercase(Locale.ROOT) ?: return null

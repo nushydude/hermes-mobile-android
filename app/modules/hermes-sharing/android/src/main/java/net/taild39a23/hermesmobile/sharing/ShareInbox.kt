@@ -27,7 +27,9 @@ internal const val SHARE_REFUSED = "Could not save this share because the inbox 
 internal const val SHARE_NOT_SAVED = "Could not save the shared item. Please try sharing it again."
 private const val MARKER = "net.taild39a23.hermesmobile.PRIVATE_SHARE_MARKER"
 private val ORPHAN_PATTERN = Regex("^([0-9a-f-]{36})(?:-[0-9]\\.(?:bin|part)|\\.json\\.tmp)$")
+private const val PRIVATE_FILE = "The other app named a private file of Hermes Mobile, so nothing was read."
 private val SAFE_SHARE_ERRORS = setOf(
+  PRIVATE_FILE,
   "Shared text is too long (limit 100,000 characters).",
   "A share can include up to 10 files.",
   "This share has no supported text, image or document.",
@@ -196,6 +198,7 @@ internal class ShareInbox(private val context: Context) {
     return uris.mapIndexed { index, uri ->
       requireActive(active)
       require(SharePolicy.contentUri(uri.scheme)) { "Only files shared through Android are supported." }
+      require(!SharePolicy.privateFile(uri.authority, uri.path, context.packageName)) { PRIVATE_FILE }
       val resolved = context.contentResolver.getType(uri)
       val mime = (if (sharesImages(declared)) SharePolicy.mime(resolved, declared) else SharePolicy.documentMime(resolved, declared))
         ?: throw IllegalArgumentException("This file type is unsupported or does not match the share.")

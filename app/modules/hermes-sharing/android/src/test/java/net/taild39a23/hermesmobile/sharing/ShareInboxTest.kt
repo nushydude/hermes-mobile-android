@@ -86,6 +86,26 @@ class ShareInboxTest {
     assertEquals(listOf(listOf("text/plain", "# Zürich")), text.listOf("files").map { listOf(it["mime"], it["excerpt"]) })
   }
 
+  @Test fun readsNoPrivateFileOfThisAppForAnotherApp() {
+    val own = "${context.packageName}.FileSystemFileProvider"
+    val files = Robolectric.setupContentProvider(FakeFiles::class.java, own)
+    fun share(folder: String, authority: String = own): Map<String, Any> {
+      val name = files.add("Chat.txt", "text/plain", "Synthetic".toByteArray()).lastPathSegment
+      return saved(files("text/plain", Uri.parse("content://$authority/$folder/$name")))
+    }
+    val refused = "The other app named a private file of Hermes Mobile, so nothing was read."
+    for (folder in listOf(
+      "expo_files/SQLite", "cached_expo_files", "cached_expo_files/ImagePicker",
+      "cached_expo_files/hermes-exports/..", "cached_expo_files/hermes-exports/%2E%2E", "cached_expo_files/hermes-exports%2F..%2Fa"
+    )) share(folder).let {
+      assertEquals(folder, refused, it["error"])
+      assertEquals(folder, emptyList<Any>(), it.listOf("files"))
+    }
+    assertEquals(refused, share("expo_files/SQLite", "0@$own")["error"])
+    // The owner shared this chat, and chose this app.
+    assertEquals(listOf("Chat.txt"), share("cached_expo_files/hermes-exports").listOf("files").map { it["name"] })
+  }
+
   @Test fun refusesADocumentByItsContent() {
     fun error(type: String, content: ByteArray, resolved: String? = type) =
       saved(files(type, provider.add("a", resolved, content))).let {
