@@ -1,3 +1,4 @@
+import { approvalChange, type ApprovalChange } from "./approvalChange";
 import { approvalFacts, approvalJobs, type ApprovalFact, type ApprovalJob } from "./approvalFacts";
 
 /** Approval and question requests from an agent, in the shape that Chat and the Inbox both show. */
@@ -14,6 +15,8 @@ export interface AgentRequest {
   command?: string;
   description?: string;
   facts?: ApprovalFact[];
+  /** The change of a file. It is shown in place of the command, which has only a part of it. */
+  change?: ApprovalChange;
   /** The scheduled jobs that an allow creates. The answer names those that the owner keeps. */
   jobs?: ApprovalJob[];
   question?: string;
@@ -56,12 +59,14 @@ export function readAgentRequest(prompt: unknown): AgentRequest {
       };
     });
   const facts = approvalFacts(p);
+  const change = approvalChange(p);
   const jobs = approvalJobs(p.jobs);
   return {
     kind: isQuestionPrompt(p) ? "clarify" : "approval",
     ...text("command"),
     ...text("description"),
     ...(facts.length ? { facts } : {}),
+    ...(change ? { change } : {}),
     ...(jobs.length ? { jobs } : {}),
     ...text("question"),
     ...(Array.isArray(p.choices) ? { choices: p.choices } : {}),

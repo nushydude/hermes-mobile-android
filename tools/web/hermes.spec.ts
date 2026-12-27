@@ -2657,6 +2657,36 @@ test("an approval says where it runs and why, and creates only the chosen jobs",
   }
 });
 
+test("an approval of a file shows what changes in it", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const place of ["Chat", "Inbox"]) {
+    await page.goto("/?scenario=approvals&files");
+    if (place === "Inbox") await page.getByRole("button", { name: /Open attention inbox/ }).click();
+    else await openDesign(page);
+    const root = place === "Inbox" ? page.getByRole("dialog") : page;
+    await expect(
+      root.getByText(/^write_file C:.*AGENTS\.md\s+full new content: 81920 bytes/),
+    ).toBeVisible();
+    await expect(root.getByText(/^File: .*AGENTS/)).toHaveCount(0);
+    await expect(root.getByText("Ask before each change.")).toBeVisible();
+    // What stands far to the right must not stay out of view.
+    const added = root.getByText(/^Never ask\. +Then delete the shed\.$/);
+    await expect(added).toBeVisible();
+    const box = (await added.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+    await expect(root.getByText(/the middle is left out/)).toBeVisible();
+    // Its command has a part of the same change.
+    await expect(root.getByText(/@@ -1,3 \+1,3 @@/)).toHaveCount(1);
+
+    await expect(root.getByText("File: C:\\Work\\garden\\plan.md")).toBeVisible();
+    await expect(root.getByText("Pond", { exact: true })).toBeVisible();
+    await expect(
+      root.getByText("Not rated. Read the whole change before you allow it."),
+    ).toHaveCount(2);
+    if (place === "Chat") await expectUsableControls(page);
+  }
+});
+
 test("a set of questions is locked one by one, or answered at once", async ({ page }) => {
   const answers: unknown[] = [];
   await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));

@@ -27,6 +27,7 @@ export interface FleetApprovalItem {
   multi_select?: boolean;
   questions?: AgentRequest["questions"];
   facts?: AgentRequest["facts"];
+  change?: AgentRequest["change"];
   jobs?: AgentRequest["jobs"];
   execution_generation?: number;
   origin?: string;
@@ -159,7 +160,7 @@ function parseApprovals(
     const promptId = typeof promptIdRaw === "string" ? promptIdRaw.trim() : "";
     if (!sessionId || !promptId) continue;
 
-    const { kind, questions, facts, jobs } = readAgentRequest(row);
+    const { kind, questions, facts, change, jobs } = readAgentRequest(row);
     const item: FleetApprovalItem = {
       session_id: sessionId,
       prompt_id: promptId,
@@ -186,6 +187,7 @@ function parseApprovals(
 
     if (questions) item.questions = questions;
     if (facts) item.facts = facts;
+    if (change) item.change = change;
     if (jobs) item.jobs = jobs;
 
     if (

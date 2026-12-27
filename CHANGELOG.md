@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Approvals of a file show the change (BL-126):** When Hermes asks before it writes to a file, the request shows the file and the lines that change, in the chat and in the Inbox. Before, it showed a part of the change as plain text, or only the name of the file.
 - **Postponed model changes (BL-125):** A model chosen while Hermes works applies after the turn. When Hermes then wants a confirmation, or refuses the model, the chat now says so and offers the change again. Before, the old model stayed without a word.
 - **Paused queue (BL-124):** After a Stop on the PC, the chat says that the queued messages are paused, with a **Resume queue** button. Stop on the phone now does the same as on the PC: it also pauses the queued messages and a running goal. Before, Hermes went on with the next queued message. An older Hermes works as before.
 - **Current Hermes protocol files (BL-095):** The app uses the protocol files of the Hermes version of 27 December 2026. Nothing changes in the app by itself. A vendored file that the app never used is gone.

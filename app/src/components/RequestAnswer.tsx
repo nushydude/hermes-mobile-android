@@ -12,7 +12,9 @@ import {
 } from "./agentRequest";
 import { visibleText } from "./agentText";
 import type { CommandRiskNotice } from "./approvalRisk";
+import { changeHead, type ApprovalChange } from "./approvalChange";
 import { CommandRisk } from "./CommandRisk";
+import { DiffView } from "./DiffView";
 import { isSecondTap } from "./tapGuard";
 import { TimeLeft } from "./TimeLeft";
 import { Button, ui } from "./UI";
@@ -126,6 +128,53 @@ interface Controls {
   fail: (message: string) => void;
 }
 
+function FileChange({
+  change,
+  command,
+  risk,
+}: {
+  change: ApprovalChange;
+  command?: string;
+  risk: CommandRiskNotice;
+}) {
+  const head = changeHead(command);
+  return (
+    <>
+      {!!head && (
+        <Text selectable style={styles.commandText}>
+          {visibleText(head)}
+        </Text>
+      )}
+      {(!change.path || !head.includes(change.path)) && (
+        <Text selectable style={ui.text}>
+          <Text style={styles.factLabel}>File: </Text>
+          {visibleText(change.path) || "Hermes did not name it"}
+        </Text>
+      )}
+      {risk.badge ? (
+        <CommandRisk risk={risk} />
+      ) : (
+        <Text style={styles.hint}>Not rated. Read the whole change before you allow it.</Text>
+      )}
+      {change.diff ? (
+        <DiffView
+          diff={visibleText(change.diff)}
+          oneFile
+          notice={
+            change.partial
+              ? "This change is long, so the middle is left out. Look at it on the PC before you allow it."
+              : undefined
+          }
+        />
+      ) : (
+        <Text style={ui.text}>
+          {change.lineEnds ? "Only the ends of lines change." : "The file stays the same."}
+        </Text>
+      )}
+    </>
+  );
+}
+
 function Approval({
   request,
   risk,
@@ -162,7 +211,9 @@ function Approval({
           {visibleText(request.description)}
         </Text>
       )}
-      {request.command ? (
+      {request.change ? (
+        <FileChange change={request.change} command={request.command} risk={risk} />
+      ) : request.command ? (
         <View style={styles.command}>
           <CommandRisk risk={risk} />
           <Text selectable style={styles.commandText}>

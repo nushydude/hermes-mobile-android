@@ -335,6 +335,13 @@ uses, the contract since `062877be89` only has additions. The app does not opt i
 the hello handshake, the device name and the count of working sessions stay off. **None of this has run against a
 live gateway.**
 
+- A Stop sends `hold_queue: true` when the gateway reports `queue_held`. Hermes then treats it as the Stop of a
+  person: it holds the queued messages and pauses a running goal. An older gateway refuses the field.
+  `prompt.resume_queue` lets the queue go on, and so does a new message.
+- A model chosen during a turn is applied after it. When Hermes then needs a confirmation or refuses it, only a
+  `session.updated` event says so. The app repeats the change with the `confirm` of that event.
+- An approval of a file has the change in `file_diff`, or both texts in `edit` when an editor started the chat.
+
 From the Hermes Agent source of 24 December 2026 (`062877be89`), **not from a live gateway**:
 
 - `approval.respond` and `clarify.respond` return `status`, `resolved` or `already_resolved`. The second

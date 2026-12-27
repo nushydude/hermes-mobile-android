@@ -36,8 +36,11 @@ function parseGitHeaderPath(line: string): string | null {
   return null;
 }
 
-/** Every file and line of a diff. What is drawn at once is up to the view. */
-export function parseUnifiedDiff(raw: string): DiffFile[] {
+/**
+ * Every file and line of a diff. What is drawn at once is up to the view. With `oneFile` the diff has
+ * hunks only, so a line that looks like the header of another file is a change.
+ */
+export function parseUnifiedDiff(raw: string, oneFile = false): DiffFile[] {
   if (!raw || !raw.trim()) return [];
 
   // Only \n ends a line of a diff: a lone \r belongs to the text of the file.
@@ -70,7 +73,7 @@ export function parseUnifiedDiff(raw: string): DiffFile[] {
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i];
 
-    if (line.startsWith("diff --git ")) {
+    if (!oneFile && line.startsWith("diff --git ")) {
       const path = parseGitHeaderPath(line) ?? "Changes";
       current = { path, additions: 0, deletions: 0, lines: [] };
       files.push(current);
@@ -85,6 +88,7 @@ export function parseUnifiedDiff(raw: string): DiffFile[] {
     // A removed "-- x" and an added "++ y" look like a file header, but they end their hunk exactly.
     const endsHunk = oldLeft === 1 && newLeft === 1;
     if (
+      !oneFile &&
       line.startsWith("--- ") &&
       (inHeader || (nextIsPlusHeader && (!inHunk || (afterNextIsHunk && !endsHunk))))
     ) {
@@ -104,7 +108,7 @@ export function parseUnifiedDiff(raw: string): DiffFile[] {
       continue;
     }
 
-    if (line.startsWith("+++ ") && (inHeader || !current)) {
+    if (!oneFile && line.startsWith("+++ ") && (inHeader || !current)) {
       const candidate = cleanPath(line.slice(4));
       const file = ensureFile();
       if (candidate && candidate !== "/dev/null") {

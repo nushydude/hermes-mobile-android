@@ -33,6 +33,8 @@ export interface DiffViewProps {
   notice?: string;
   compact?: boolean;
   defaultExpanded?: boolean;
+  /** The hunks of one file, for a decision about it. No part of a line may be out of view. */
+  oneFile?: boolean;
 }
 
 function linePrefix(kind: DiffLine["kind"]): string {
@@ -48,11 +50,13 @@ const DiffLines = memo(function DiffLines({
   from,
   to,
   compact,
+  wrap,
 }: {
   lines: DiffLine[];
   from: number;
   to: number;
   compact: boolean;
+  wrap: boolean;
 }) {
   return (
     <>
@@ -73,7 +77,7 @@ const DiffLines = memo(function DiffLines({
               isMeta && styles.lineMeta,
             ]}
           >
-            {!compact && !isHunk && !isMeta && (
+            {!compact && !wrap && !isHunk && !isMeta && (
               <Text style={styles.gutter}>
                 {line.oldLine != null ? String(line.oldLine).padStart(4, " ") : "    "}{" "}
                 {line.newLine != null ? String(line.newLine).padStart(4, " ") : "    "}
@@ -88,13 +92,14 @@ const DiffLines = memo(function DiffLines({
               selectable
               style={[
                 styles.codeText,
+                wrap && styles.codeTextWrap,
                 isAdd && styles.codeTextAdd,
                 isDel && styles.codeTextDel,
                 isHunk && styles.codeTextHunk,
                 isMeta && styles.codeTextMeta,
               ]}
             >
-              {clip(line.text) || " "}
+              {(wrap ? line.text : clip(line.text)) || " "}
             </Text>
           </View>
         );
@@ -106,10 +111,12 @@ const DiffLines = memo(function DiffLines({
 function DiffFileCard({
   file,
   compact,
+  wrap,
   initialExpanded,
 }: {
   file: DiffFile;
   compact: boolean;
+  wrap: boolean;
   initialExpanded: boolean;
 }) {
   const [expanded, setExpanded] = useState(initialExpanded);
@@ -122,6 +129,20 @@ function DiffFileCard({
     file.additions > 0 && `${file.additions} added`,
     file.deletions > 0 && `${file.deletions} removed`,
   ].filter(Boolean);
+  const lines = (
+    <View style={styles.linesColumn}>
+      {parts.map(([from, to]) => (
+        <DiffLines
+          key={from}
+          lines={file.lines}
+          from={from}
+          to={to}
+          compact={compact}
+          wrap={wrap}
+        />
+      ))}
+    </View>
+  );
 
   return (
     <View style={[styles.card, compact && styles.cardCompact]}>
@@ -157,18 +178,15 @@ function DiffFileCard({
         </View>
       </Pressable>
 
-      {expanded && (
+      {expanded && wrap && <View style={styles.codeScroll}>{lines}</View>}
+      {expanded && !wrap && (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator
           style={styles.codeScroll}
           contentContainerStyle={styles.codeContent}
         >
-          <View style={styles.linesColumn}>
-            {parts.map(([from, to]) => (
-              <DiffLines key={from} lines={file.lines} from={from} to={to} compact={compact} />
-            ))}
-          </View>
+          {lines}
         </ScrollView>
       )}
       {expanded && drawn < total && (
@@ -185,8 +203,14 @@ function DiffFileCard({
   );
 }
 
-export function DiffView({ diff, notice, compact = false, defaultExpanded }: DiffViewProps) {
-  const files = useMemo(() => parseUnifiedDiff(diff), [diff]);
+export function DiffView({
+  diff,
+  notice,
+  compact = false,
+  defaultExpanded,
+  oneFile = false,
+}: DiffViewProps) {
+  const files = useMemo(() => parseUnifiedDiff(diff, oneFile), [diff, oneFile]);
   const [drawnFiles, setDrawnFiles] = useState(MORE_FILES);
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -234,6 +258,7 @@ export function DiffView({ diff, notice, compact = false, defaultExpanded }: Dif
           key={`${file.path}-${idx}`}
           file={file}
           compact={compact}
+          wrap={oneFile}
           initialExpanded={startsOpen[idx]}
         />
       ))}
@@ -392,6 +417,9 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontSize: 12,
     lineHeight: 18,
+  },
+  codeTextWrap: {
+    flex: 1,
   },
   codeTextAdd: {
     color: colors.text,

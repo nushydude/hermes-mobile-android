@@ -189,6 +189,18 @@ describe("parseUnifiedDiff", () => {
     expect(files[0].lines[2]).toEqual({ kind: "del", text: "-- old comment", oldLine: 2 });
   });
 
+  it("takes no line for a file header when it knows that there is one file", () => {
+    // Hermes cut the middle, and with it the header of the hunk that these lines belong to.
+    const raw = [" ⋯", "-⋯", "--- x", "+++ y", "@@ -9 +9 @@", "-a", "+b", "diff --git a/z b/z"];
+    const files = parseUnifiedDiff(raw.join("\n"), true);
+    expect(files.map(({ path, additions, deletions }) => [path, additions, deletions])).toEqual([
+      ["Changes", 2, 3],
+    ]);
+    expect(files[0].lines.map(({ text }) => text)).toEqual(
+      expect.arrayContaining(["-- x", "++ y", "diff --git a/z b/z"]),
+    );
+  });
+
   it("says what happened to a file without changed lines", () => {
     const raw = [
       "diff --git a/old name.ts b/new.ts",
