@@ -1,5 +1,6 @@
 import { describeError } from "../components/describeError";
 import { useSyncExternalStore } from "react";
+import { CHAT_USAGE_LIMIT, parseChatUsage, type ChatUsage } from "./chatUsage";
 import { appManager } from "./index";
 
 export interface OpsCronJob {
@@ -94,6 +95,13 @@ export interface OpsState {
   processesInventoryPartial: boolean;
   processesNotice: string | null;
   usage: OpsUsage | null;
+  /** Loaded apart from the rest, because it is much work for the PC. Null until it was read. */
+  chatUsage: ChatUsage | null;
+  chatUsageLoading: boolean;
+  /** Why the last attempt failed. What was read before stays. */
+  chatUsageError: string | null;
+  /** This gateway cannot tell. */
+  chatUsageUnsupported: boolean;
   mcpServers: OpsMcpServer[];
   mcpTestResults: Record<string, OpsMcpTestResult>;
   refreshing: boolean;
@@ -114,6 +122,10 @@ function initialState(): OpsState {
     processesInventoryPartial: false,
     processesNotice: null,
     usage: null,
+    chatUsage: null,
+    chatUsageLoading: false,
+    chatUsageError: null,
+    chatUsageUnsupported: false,
     mcpServers: [],
     mcpTestResults: {},
     refreshing: false,
@@ -459,6 +471,7 @@ function collectProcessSessionIds(): { sessionIds: string[]; truncated: boolean 
 
 let state: OpsState = initialState();
 let activeRefresh: object | null = null;
+let activeChatUsage: object | null = null;
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -720,6 +733,33 @@ export const opsStore = {
       lastUpdatedAt: succeededCount > 0 ? Date.now() : state.lastUpdatedAt,
       error: succeededCount === 0 && errors.length > 0 ? errors[0] : null,
     });
+  },
+
+  async refreshChatUsage(epoch: number): Promise<void> {
+    if (appManager.getEndpointEpoch() !== epoch || activeChatUsage) return;
+    const flight = {};
+    activeChatUsage = flight;
+    setState({ ...state, chatUsageLoading: true });
+    let result: Partial<OpsState>;
+    try {
+      const chatUsage = parseChatUsage(
+        await appManager.request<unknown>("projects.tree", {
+          session_limit: CHAT_USAGE_LIMIT,
+          preview_limit: CHAT_USAGE_LIMIT,
+        }),
+      );
+      if (!chatUsage) throw new Error("Hermes sent an answer that this app cannot read.");
+      result = { chatUsage, chatUsageError: null, chatUsageUnsupported: false };
+    } catch (error) {
+      result = isUnsupportedRpcError(error)
+        ? { chatUsage: null, chatUsageError: null, chatUsageUnsupported: true }
+        : { chatUsageError: errorMessage(error, "Unable to load usage by chat.") };
+    }
+    // After a reset this belongs to another gateway.
+    if (activeChatUsage !== flight) return;
+    activeChatUsage = null;
+    if (appManager.getEndpointEpoch() !== epoch) result = {};
+    setState({ ...state, ...result, chatUsageLoading: false });
   },
 
   async runCronJob(
@@ -1158,6 +1198,7 @@ export const opsStore = {
 
   reset(): void {
     activeRefresh = null;
+    activeChatUsage = null;
     setState(initialState());
   },
 };

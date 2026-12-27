@@ -295,6 +295,12 @@ chats of later pages stay until the owner pulls down.
 archive that it just made (also not yet run against a live gateway), but cannot list archived chats. `include_hidden` is about sessions hidden
 with `session.set_hidden`.
 
+Usage by chat, **from the Hermes source, not from a live gateway**: `insights.get` gives only the number of
+sessions and messages. The app therefore reads `projects.tree` with `session_limit` and `preview_limit` of 200.
+Its `previewSessions` carry the tokens and cost of each chat. Scheduled jobs, subagents, archived chats and
+chats from messaging apps are not in it. For a chat that Hermes compressed and continued under a new ID
+(`_lineage_ids` has more than one entry), the row has the tokens and cost of the first part only.
+
 The list of commands, **from the Hermes source, not from a live gateway**: `commands.catalog` gives the
 commands in groups, and `slash_exec: false` for each one that Hermes refuses from a phone. The app hides
 those, except the ones that it does itself. The owner's own commands have no such detail. Skills are in no

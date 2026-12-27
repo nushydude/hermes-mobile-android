@@ -10,6 +10,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { ChatUsageCards } from "../components/ChatUsageCards";
 import { actionHaptic } from "../components/haptics";
 import {
   buildSessionStopConfirmation,
@@ -131,7 +132,8 @@ export function OpsScreen({
   const endpointEpoch = useAppStore(() => appManager.getEndpointEpoch());
   const { fontScale, width } = useWindowDimensions();
   const wrapTabs = width < 400 || fontScale > 1.15;
-  const isRefreshing = ops.refreshing || projects.refreshing;
+  const isRefreshing =
+    ops.refreshing || projects.refreshing || (tab === "usage" && ops.chatUsageLoading);
   const activeError = tab === "rooms" ? projects.error : ops.error;
 
   useEffect(() => {
@@ -139,6 +141,9 @@ export function OpsScreen({
     void opsStore.refresh(endpointEpoch);
     void projectsStore.refresh(endpointEpoch);
   }, [endpointEpoch, connection]);
+  useEffect(() => {
+    if (connection === "ready" && tab === "usage") void opsStore.refreshChatUsage(endpointEpoch);
+  }, [endpointEpoch, connection, tab]);
 
   useBack(true, onBack);
 
@@ -147,6 +152,7 @@ export function OpsScreen({
     const epoch = appManager.getEndpointEpoch();
     void opsStore.refresh(epoch);
     void projectsStore.refresh(epoch);
+    if (tab === "usage") void opsStore.refreshChatUsage(epoch);
   };
 
   return (
@@ -240,7 +246,12 @@ export function OpsScreen({
             refreshing={ops.refreshing}
           />
         )}
-        {tab === "usage" && <UsageTab usage={ops.usage} refreshing={ops.refreshing} />}
+        {tab === "usage" && (
+          <>
+            <UsageTab usage={ops.usage} refreshing={ops.refreshing} />
+            <ChatUsageCards ops={ops} />
+          </>
+        )}
         {tab === "mcp" && (
           <McpTab
             servers={ops.mcpServers}
@@ -828,7 +839,7 @@ function UsageTab({ usage, refreshing }: { usage: OpsUsage | null; refreshing: b
         icon="stats-chart-outline"
         color={colors.peach}
         surface={colors.peachSurface}
-        title={refreshing ? "Loading usage..." : "Usage unavailable"}
+        title={refreshing ? "Loading plan usage..." : "Plan usage unavailable"}
         description="Plan and top-up balance meters appear here when billing telemetry is available on the connected gateway."
       />
     );

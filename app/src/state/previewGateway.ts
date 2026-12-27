@@ -45,6 +45,15 @@ export function previewGateway(act: (method: string, params: Fields) => void) {
     approval("act-2", "rm -rf dist"),
     approval("act-3", "", { task_id: undefined }), // Hermes left out what it is about
   ];
+  const usedChat = (id: string, title: string, tokens: number, more: Fields = {}) => ({
+    id,
+    title,
+    model: "gpt-6.1-sol",
+    input_tokens: tokens,
+    output_tokens: 0,
+    ...more,
+  });
+  let treeAsked = 0;
   let paused = false;
   let model: Fields = { model: "gpt-6.1-sol", provider: "openai-codex" };
   let effort: string | null = "medium";
@@ -95,6 +104,34 @@ export function previewGateway(act: (method: string, params: Fields) => void) {
     }),
     "approval.pending": () => ({ approvals: [] }),
     "projects.list": () => ({ projects: [] }),
+    "projects.tree": () => {
+      // The PC is busy the first time.
+      if (!treeAsked++) throw new Error("Hermes took too long");
+      return {
+        projects: [
+          {
+            id: "hermes",
+            label: "Hermes",
+            previewSessions: [
+              usedChat("design", "Design the new layout", 1_240_000, { estimated_cost_usd: 3.4 }),
+              usedChat("empty", "Nothing asked yet", 0),
+            ],
+          },
+          {
+            id: "none",
+            label: "Home",
+            isNoProject: true,
+            previewSessions: [
+              // Hermes compressed this one, and reports only what its first part used.
+              usedChat("travel", "Trip to Oslo", 82_000, {
+                actual_cost_usd: 0.4,
+                _lineage_ids: ["travel-1", "travel"],
+              }),
+            ],
+          },
+        ],
+      };
+    },
     "agents.list": () => ({ processes: [] }),
     "mcp.servers.status": () => ({ servers: [] }),
     "usage.bars": () => ({ available: false }),

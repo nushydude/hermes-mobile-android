@@ -43,6 +43,79 @@ beforeEach(() => {
   opsStore.reset();
 });
 
+describe("usage by chat", () => {
+  const tree = (title: string) => ({
+    projects: [{ id: "p", label: "P", previewSessions: [{ id: "a", title, input_tokens: 7 }] }],
+  });
+
+  it("asks once at a time and keeps what it read when a later try fails", async () => {
+    const answer = deferred();
+    m.request.mockReturnValueOnce(answer.promise);
+    const first = opsStore.refreshChatUsage(m.epoch);
+    await opsStore.refreshChatUsage(m.epoch);
+    expect(m.request.mock.calls).toEqual([
+      ["projects.tree", { session_limit: 200, preview_limit: 200 }],
+    ]);
+    expect(opsStore.getSnapshot().chatUsageLoading).toBe(true);
+    answer.resolve(tree("First"));
+    await first;
+    const loaded = { chatUsageLoading: false, chatUsageError: null, chatUsageUnsupported: false };
+    expect(opsStore.getSnapshot()).toMatchObject(loaded);
+    expect(opsStore.getSnapshot().chatUsage?.chats[0].title).toBe("First");
+
+    m.request.mockRejectedValueOnce(new Error("Too slow"));
+    await opsStore.refreshChatUsage(m.epoch);
+    expect(opsStore.getSnapshot()).toMatchObject({ chatUsageError: "Too slow" });
+    expect(opsStore.getSnapshot().chatUsage?.chats[0].title).toBe("First");
+
+    m.request.mockResolvedValueOnce({ unexpected: true });
+    await opsStore.refreshChatUsage(m.epoch);
+    expect(opsStore.getSnapshot().chatUsageError).toMatch(/cannot read/);
+
+    m.request.mockResolvedValueOnce(tree("Second"));
+    await opsStore.refreshChatUsage(m.epoch);
+    expect(opsStore.getSnapshot()).toMatchObject(loaded);
+    expect(opsStore.getSnapshot().chatUsage?.chats[0].title).toBe("Second");
+  });
+
+  it("notices a gateway that cannot tell", async () => {
+    m.request.mockRejectedValueOnce({ code: -32601, message: "Method not found" });
+    await opsStore.refreshChatUsage(m.epoch);
+    expect(opsStore.getSnapshot()).toMatchObject({
+      chatUsage: null,
+      chatUsageError: null,
+      chatUsageUnsupported: true,
+      chatUsageLoading: false,
+    });
+  });
+
+  it("drops the answer of a gateway that was left", async () => {
+    const [old, current] = [deferred(), deferred()];
+    m.request.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    const first = opsStore.refreshChatUsage(m.epoch);
+    m.epoch++;
+    opsStore.reset();
+    const second = opsStore.refreshChatUsage(m.epoch);
+    expect(m.request).toHaveBeenCalledTimes(2);
+    old.resolve(tree("Old"));
+    await first;
+    expect(opsStore.getSnapshot()).toMatchObject({ chatUsage: null, chatUsageLoading: true });
+    current.resolve(tree("Current"));
+    await second;
+    expect(opsStore.getSnapshot().chatUsage?.chats[0].title).toBe("Current");
+
+    // The gateway changes a moment before this store is cleared.
+    const late = deferred();
+    m.request.mockReturnValueOnce(late.promise);
+    const third = opsStore.refreshChatUsage(m.epoch);
+    m.epoch++;
+    late.resolve(tree("Late"));
+    await third;
+    expect(opsStore.getSnapshot().chatUsage?.chats[0].title).toBe("Current");
+    expect(opsStore.getSnapshot().chatUsageLoading).toBe(false);
+  });
+});
+
 describe("opsStore", () => {
   it("aggregates cron jobs, processes, usage bars, and MCP servers with exact contract params", async () => {
     const listener = vi.fn();

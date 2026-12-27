@@ -3190,6 +3190,35 @@ test("runs, pauses, stops and approves work in Ops", async ({ page }) => {
   expect(await asked()).toEqual([["groups.stop", expect.objectContaining({ room_id: "room-1" })]]);
 });
 
+test("shows in Ops which chats and projects used the most", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await openGateway(page);
+  await page.getByRole("button", { name: "Open Ops" }).click();
+  await page.getByRole("tab", { name: "Usage" }).click();
+  await expect(page.getByText("Plan usage unavailable")).toBeVisible();
+  // The first answer takes the PC too long.
+  await expect(page.getByText(/^Could not load usage by chat\./)).toBeVisible();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(
+    page.getByText("Your 3 most recent chats used at least 1.3M tokens and at least $3.80."),
+  ).toBeVisible();
+  await expect(page.getByText(/"At least" means that Hermes compressed a chat/)).toBeVisible();
+  await expect(page.getByText(/^Could not load/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Open .* tokens/ })).toHaveText([
+    /^Design the new layout.*1\.2M tokens · about \$3\.40 · gpt-6\.1-sol/s,
+    /^Trip to Oslo.*at least 82K tokens · at least \$0\.40 · gpt-6\.1-sol/s,
+  ]);
+  await expect(page.getByText("1.2M tokens · about $3.40 · 2 chats")).toBeVisible();
+  await expect(
+    page.getByText("at least 82K tokens · at least $0.40 · 1 chat", { exact: true }),
+  ).toBeVisible();
+  await expectUsableControls(page);
+
+  await page.getByRole("button", { name: /^Open Trip to Oslo/ }).click();
+  await expect(page.getByPlaceholder("Message Hermes")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Usage" })).toHaveCount(0);
+});
+
 test("steps through what it finds in a long chat, also in earlier messages", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/?scenario=long-chat&offline"); // the first try to load earlier messages fails
