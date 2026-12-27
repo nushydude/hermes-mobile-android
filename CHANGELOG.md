@@ -5,6 +5,8 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Branch without an answer (BL-114):** When Hermes did not answer, trying again could make a second copy of the chat. The app now says that the new chat may be there already, and a second try opens it.
+- **Refusals in words (BL-113):** Messages such as "unknown_execution" or "session_busy" now say what is wrong and what you can do.
 - **Two IDs of one chat (BL-088):** An old ID of a chat can turn out to be a chat that is already open. When the app then closed the old ID, the open chat stopped getting updates until the next reconnect. It now stays connected.
 - **One answer per request (BL-090):** Chat, the Inbox and an alert could each send an answer to the same request. The app now sends the first one only, and says so when a request was already answered or ran out of time.
 - **More about an approval (BL-112):** The card now also says where a command runs and what it can reach there, what a connected service will do and to whom, and why Hermes asks. An approval of several scheduled jobs lists them with a checkbox each; before, Hermes refused every such approval from the phone. Several choices to one question now arrive as separate answers.

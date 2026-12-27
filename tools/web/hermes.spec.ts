@@ -57,6 +57,7 @@ test("copies a chat into a new one from Context X-Ray", async ({ page }) => {
   const branch = page.getByRole("button", { name: "Branch into a new chat" });
   await branch.click();
   const failed = page.getByRole("dialog").filter({ hasText: "Could not branch this chat" });
+  await expect(failed).toContainText("the new chat may be there already");
   await failed.getByRole("button", { name: "OK" }).click();
   await expect(page.getByRole("heading", { name: "Context X-Ray" })).toBeVisible();
   await afterDoubleTapTime(page);

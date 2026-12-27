@@ -88,13 +88,11 @@ export function withoutTurn(chat: ChatState, rowId: unknown): ChatState {
   };
 }
 
-export const WORKING = "Hermes is still working in this chat. Try again when it has finished.";
 export const MOVED_ON = "This chat has just changed. Look at the last message, then try again.";
 /** Why Hermes did not take a turn back, in words for the owner. */
 export function undoRefusal(error: JsonRpcGatewayError): string {
   const reason = jsonRpcErrorReason(error);
   const detail = String(object(error.data).detail ?? "");
-  if (reason === "session_busy") return WORKING;
   if (detail.startsWith("compacted:"))
     return "Hermes has only a summary of this message now, so it can't be taken back.";
   if (

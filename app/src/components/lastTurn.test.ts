@@ -112,7 +112,7 @@ it.each([
   [{ reason: "invalid_params", detail: "compacted: was summarized" }, "only a summary"],
   [{ reason: "invalid_params", detail: "no longer in session history" }, "has just changed"],
   [{ reason: "stale_generation" }, "has just changed"],
-  [{ reason: "permission_denied" }, "permission_denied"],
+  [{ reason: "permission_denied" }, "does not allow"],
 ])("says why Hermes refused: %j", (data, text) => {
   expect(undoRefusal({ message: String(data.reason), data } as never)).toContain(text);
 });

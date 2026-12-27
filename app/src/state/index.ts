@@ -43,7 +43,7 @@ import { canDenyFromAlert, isSettled } from "../notificationCore";
 import { isQuestionPrompt, type AnswerOutcome } from "../components/agentRequest";
 import { MOST_SECURE_REQUESTS } from "../components/secureRequest";
 import { withCommandResult } from "../components/commandResult";
-import { describeError } from "../components/describeError";
+import { describeError, WORKING } from "../components/describeError";
 import {
   lastOwnTurn,
   MOVED_ON,
@@ -51,7 +51,6 @@ import {
   typedText,
   undoRefusal,
   withoutTurn,
-  WORKING,
   type OwnTurn,
 } from "../components/lastTurn";
 import { placeVisitsNative } from "../components/placeVisitsNative";

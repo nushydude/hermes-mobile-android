@@ -29,6 +29,7 @@ import { unknownPrompts, waitingPrompts } from "./pendingQueue";
 import { QueuedDraftBar, QueuedMessages, queuedDraftStatus } from "./QueuedMessages";
 import { commandText } from "./commandResult";
 import { modelPayload, parseSlash } from "./slash";
+import { describeBranchError } from "./describeError";
 import { lastOwnTurn, type OwnTurn } from "./lastTurn";
 import type { SpeechLease, SpeechOwner } from "./speechOwner";
 import { chatStatus } from "./status";
@@ -434,11 +435,15 @@ export function ChatComposer({
           await takeBack(turn, rawName === "retry", textToSend);
           return;
         } else if (rawName === "branch" || rawName === "compress") {
-          const result: any = await appManager.mutate(
-            targetId,
-            rawName,
-            arg ? { [rawName === "branch" ? "title" : "focus"]: arg } : {},
-          );
+          const result: any = await appManager
+            .mutate(
+              targetId,
+              rawName,
+              arg ? { [rawName === "branch" ? "title" : "focus"]: arg } : {},
+            )
+            .catch((error: unknown) => {
+              throw rawName === "branch" ? new Error(describeBranchError(error)) : error;
+            });
           assertEndpoint();
           if (result.branched_session_id && isCurrentChat())
             await appManager.openSession(result.branched_session_id);

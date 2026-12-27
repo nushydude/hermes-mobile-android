@@ -121,7 +121,11 @@ interface SessionState {
   /** Per turn+segment text, in UTF-16 units, retained across reconnects. */
   segments: Map<string, { start: number; text: string }>;
   completedTurns: Set<string>;
+  /** A branch that got no answer. Hermes answers the same request again with the same copy. */
+  unansweredBranch?: { params: CanonicalRpcMethods["session.mutate"]["params"]; until: number };
 }
+/** How long the same branch means the same copy. Later, the owner may have found it and gone on in it. */
+const BRANCH_REPEAT_MS = 5 * 60_000;
 class SessionDetachedError extends Error {
   constructor() {
     super("Session was detached");
@@ -1376,7 +1380,10 @@ export class CanonicalClient {
     id = this.aliases.get(id) ?? id;
     const session = this.sessions.get(id);
     if (!session?.snapshot) throw new Error("Resume the session before mutating");
-    const params: CanonicalRpcMethods["session.mutate"]["params"] = {
+    const branching = operation === "branch";
+    const earlier = branching ? session.unansweredBranch : undefined;
+    let until = Date.now() + BRANCH_REPEAT_MS;
+    let params: CanonicalRpcMethods["session.mutate"]["params"] = {
       session_id: id,
       request_id: this.id(),
       expected_revision: session.revision,
@@ -1384,8 +1391,25 @@ export class CanonicalClient {
       payload,
     };
     if (includeGeneration) params.expected_generation = session.generation;
+    // Only while no newer turn makes another copy worth having.
+    if (
+      earlier &&
+      earlier.until > Date.now() &&
+      earlier.params.session_id === id &&
+      earlier.params.expected_generation === session.generation &&
+      JSON.stringify(earlier.params.payload) === JSON.stringify(payload)
+    )
+      ({ params, until } = earlier);
     const send = async (): Promise<RecordValue> => {
-      const result = await this.request<RecordValue>("session.mutate", { ...params });
+      if (branching) session.unansweredBranch = { params: { ...params }, until };
+      const result = await this.request<RecordValue>("session.mutate", { ...params }).catch(
+        (error: unknown) => {
+          if (branching && error instanceof JsonRpcGatewayError)
+            session.unansweredBranch = undefined;
+          throw error;
+        },
+      );
+      if (branching) session.unansweredBranch = undefined;
       if (numeric(result.revision)) session.revision = Math.max(session.revision, result.revision);
       if (numeric(result.execution_generation)) session.generation = result.execution_generation;
       return result;

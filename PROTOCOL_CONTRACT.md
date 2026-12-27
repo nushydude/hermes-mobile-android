@@ -308,6 +308,8 @@ on another computer or in a container. A path with spaces, brackets or quotes ne
 
 Branch and export, **from the Hermes source, not from a live gateway**: the `branch` mutation is allowed while
 a turn runs. The copy ends before that turn. It is refused after an unknown execution or during a compression.
+A `session.mutate` with the same `request_id`, revision, generation and payload returns the first result again, so
+the app repeats a branch that got no answer as the same request, until another turn runs.
 `session.export` returns the file as text (`content`) and writes nothing on the PC. With `redact`, Hermes
 replaces secrets that it recognizes in all fields, whatever the owner's `security.redact_secrets` says.
 The app asks for `md`, which has the messages and the output of tools. `html` also has the system prompt,

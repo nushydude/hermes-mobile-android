@@ -1968,6 +1968,48 @@ describe("sessions and durable events", () => {
   });
 });
 
+describe("branching", () => {
+  it("repeats an unanswered branch as the same request, until a turn runs", async () => {
+    const server = new FakeServer();
+    const calls: Frame[] = [];
+    let answers = false;
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.mutate") return false;
+      calls.push(frame);
+      if (!answers) return true;
+      const result = { revision: 2, branched_session_id: "copy" };
+      queueMicrotask(() => socket.frame({ id: frame.id, result }));
+      return true;
+    };
+    const client = make(server, { requestTimeoutMs: 20 });
+    await client.connect();
+    await client.openSession("s");
+    const branch = (payload = {}) => client.mutate("s", "branch", payload);
+    await expect(branch()).rejects.toThrow("timed out");
+    // Hermes made the copy, and its other viewers have seen that.
+    server.event("session.info", { revision: 2 }, 1);
+    answers = true;
+    expect(await branch()).toMatchObject({ branched_session_id: "copy" });
+    expect(calls[1].params).toEqual(calls[0].params);
+
+    // The first answer ended it, and another name or a new turn asks for another copy.
+    answers = false;
+    await expect(branch()).rejects.toThrow("timed out");
+    await expect(branch({ title: "x" })).rejects.toThrow("timed out");
+    server.event("message.start", { execution_generation: 9 }, 2);
+    await expect(branch({ title: "x" })).rejects.toThrow("timed out");
+    const requests = () => new Set(calls.map((call) => call.params.request_id)).size;
+    expect(requests()).toBe(4);
+
+    // By then the owner may have found the copy and gone on in it.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+    await expect(branch({ title: "x" })).rejects.toThrow("timed out");
+    now.mockRestore();
+    expect(requests()).toBe(5);
+    client.close();
+  });
+});
+
 describe("taking a turn back", () => {
   it.each(["revision_conflict", "stale_generation"])(
     "does not repeat a rewind after %s, because the chat has moved on",

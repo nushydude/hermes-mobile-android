@@ -19,7 +19,7 @@ import {
 } from "./contextXRay";
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
-import { describeError } from "./describeError";
+import { describeBranchError, describeError } from "./describeError";
 import { showError } from "./showError";
 import { singleTap } from "./tapGuard";
 
@@ -89,7 +89,7 @@ function BranchCard({
       await appManager.openSession(copy);
     } catch (error) {
       if (opening) showError("Could not open the new chat", error);
-      else if (isCurrent()) showError("Could not branch this chat", error);
+      else if (isCurrent()) showError("Could not branch this chat", describeBranchError(error));
     } finally {
       setBusy(false);
     }

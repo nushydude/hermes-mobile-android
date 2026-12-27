@@ -1068,7 +1068,7 @@ export const appManager = {
   },
   mutate: async (id: string, operation: string, _payload?: unknown): Promise<any> => {
     if (operation !== "branch") return unavailable();
-    if (unreachable()) throw new Error("Hermes is not reachable");
+    if (unreachable()) throw new Error("request timed out after 120s: session.mutate");
     await new Promise((resolve) => setTimeout(resolve, 300));
     const row = state.sessions.find((session) => session.id === id)!;
     const copy = { ...row, id: `${id}-branch`, title: `${row.title} #2` };

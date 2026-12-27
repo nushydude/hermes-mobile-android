@@ -90,8 +90,6 @@ const STEER_REASON_MESSAGES: Record<string, string> = {
   admission_started: "That queued message has already started.",
   not_found: "This session or queued message is no longer available.",
   permission_denied: "You do not have permission to steer this session.",
-  runtime_draining: "Hermes is restarting. Try again in a moment.",
-  runtime_retired: "Hermes is restarting. Try again in a moment.",
 };
 
 /** Format gateway and transport steer failures into concise user-facing text. */
