@@ -53,7 +53,9 @@ Only the current development line receives fixes.
 - Place Visits uses a separate Home Dashboard credential encrypted with an Android
   Keystore key in backup-excluded storage. Location databases also stay in private,
   backup-excluded storage. Saved-place sync sends named-place events, while opt-in
-  Automatic Stops sends timestamped location readings to the paired Dashboard.
+  Automatic Stops sends timestamped location readings to the paired Dashboard. The
+  optional commute brief is made on the phone and sends nothing. Its notification
+  has counts only, no names of chats or places.
   See [the location decision](docs/adr/0013-private-place-visits.md).
 - Preview builds are signed with the debug key that comes with Expo. That key is
   public, so Android cannot tell an update by someone else from a real one. Install

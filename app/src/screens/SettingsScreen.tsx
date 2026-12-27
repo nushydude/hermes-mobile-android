@@ -1,17 +1,9 @@
-import {
-  useEffect,
-  useState,
-  useSyncExternalStore,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import {
   Alert,
-  AppState,
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   View,
   useWindowDimensions,
@@ -24,22 +16,14 @@ import { alertCoverage } from "../components/alertCoverage";
 import { appLock } from "../components/AppLockCover";
 import { monitorStatusText } from "../components/monitorStatus";
 import { useFleetStore } from "../state/fleetStore";
-import {
-  notificationPermissionState,
-  type PermissionState,
-} from "../components/notificationPermission";
 import { NtfyAlertsCard } from "../components/NtfyAlertsCard";
 import { PlaceVisitsSettings } from "../components/PlaceVisitsSettings";
+import { PreferenceSwitch } from "../components/PreferenceSwitch";
 import { connectionMessage } from "../components/status";
-import { Button, Card, ui } from "../components/UI";
+import { Button, Card } from "../components/UI";
 import { useBack } from "../components/useBack";
-import {
-  getMonitorStatus,
-  getNotificationPermission,
-  openNotificationSettings,
-  requestNotificationPermission,
-  subscribeMonitorStatus,
-} from "../notifications";
+import { useNotificationPermission } from "../components/useNotificationPermission";
+import { getMonitorStatus, subscribeMonitorStatus } from "../notifications";
 import {
   setBackgroundAudio,
   setCollectTimings,
@@ -202,35 +186,6 @@ function SettingsCard({
   );
 }
 
-function PreferenceSwitch({
-  label,
-  description,
-  value,
-  onChange,
-}: {
-  label: string;
-  description?: string;
-  value: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  return (
-    <View style={styles.switchRow}>
-      <View style={styles.switchCopy}>
-        <Text style={ui.text}>{label}</Text>
-        {description && <Text style={styles.description}>{description}</Text>}
-      </View>
-      <Switch
-        accessibilityLabel={label}
-        value={value}
-        onValueChange={onChange}
-        thumbColor={value ? colors.accent : colors.muted}
-        trackColor={{ false: colors.border, true: colors.accentSurface }}
-        style={ui.switch}
-      />
-    </View>
-  );
-}
-
 function AppLockSettings() {
   const wanted = useAppLockWanted();
   if (!appLock.available) return null;
@@ -363,35 +318,7 @@ function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
     connection === "ready"
       ? "Connected"
       : connectionMessage(connection, gatewayUsesTailscale, vpnActive);
-  const [permission, setPermission] = useState<PermissionState | null>(null);
-  const [permissionFailed, setPermissionFailed] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    const refresh = () => {
-      void getNotificationPermission()
-        .then((result) => {
-          if (live) {
-            setPermission(notificationPermissionState(result.authorizationStatus));
-            setPermissionFailed(false);
-          }
-        })
-        .catch(() => {
-          if (live) {
-            setPermission(null);
-            setPermissionFailed(true);
-          }
-        });
-    };
-    refresh();
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") refresh();
-    });
-    return () => {
-      live = false;
-      subscription.remove();
-    };
-  }, []);
+  const { permission, failed: permissionFailed, change } = useNotificationPermission();
 
   return (
     <>
@@ -474,13 +401,7 @@ function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
             secondary
             onPress={() => {
               actionHaptic();
-              void (
-                permission === "request"
-                  ? requestNotificationPermission().then((result) =>
-                      setPermission(notificationPermissionState(result.authorizationStatus)),
-                    )
-                  : openNotificationSettings()
-              ).catch(() => Alert.alert("Could not open notification settings"));
+              change().catch(() => Alert.alert("Could not open notification settings"));
             }}
           />
         )}
@@ -597,8 +518,6 @@ const styles = StyleSheet.create({
   },
   description: { color: colors.muted, fontSize: 14, lineHeight: 20 },
   connected: { color: colors.accent },
-  switchRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  switchCopy: { flex: 1, gap: 5 },
   modeOptions: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   mode: {
     backgroundColor: colors.raised,

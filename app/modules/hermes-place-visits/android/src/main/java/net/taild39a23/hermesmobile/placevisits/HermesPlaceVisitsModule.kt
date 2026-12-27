@@ -18,6 +18,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import net.taild39a23.hermesmobile.missioncontrol.CommuteBrief
 
 class HermesPlaceVisitsModule : Module() {
   private val automaticOperation = Mutex()
@@ -224,6 +225,11 @@ class HermesPlaceVisitsModule : Module() {
         }
       } else { val stopped = store.setRecording(false); PlaceVisitSync.schedule(context); PlaceVisitCapture.removeIfGeneration(context,stopped) }
       PlaceVisitSync.schedule(context)
+    }
+    AsyncFunction("setBriefs") Coroutine { id: String, arriving: Boolean, leaving: Boolean ->
+      val context = context()
+      PlaceVisitStore(context).setBriefs(id, arriving, leaving)
+      if (arriving || leaving) CommuteBrief.prepare(context)
     }
     AsyncFunction("removePlace") Coroutine { id: String ->
       val context = context(); val store = PlaceVisitStore(context); var generation = store.removePlace(id)

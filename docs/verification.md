@@ -82,7 +82,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | `/?scenario=saved-images` | A chat restored from the phone, whose images are not saved, and one loaded from Hermes. |
 | `/?scenario=transcript-history` | Sample chats with earlier transcript pages. |
 | `/?scenario=typed-audio` | Typed-reply audio controls backed by synthetic playback. |
-| `/?scenario=places` | Place Visits. Add `&recovery=sync` or set the recovery value to `connection`, `permission`, `pairing`, `capture` or `tls`. |
+| `/?scenario=places` | Place Visits. Add `&recovery=sync` or set the recovery value to `connection`, `permission`, `pairing`, `capture` or `tls`. With `&silenced`, Android shows no notifications. |
 
 The page event `hermes-fixture-back` stands for Android Back, and `hermes-fixture-share` for a share
 from another app. In a voice conversation, `hermes-fixture-microphone` sets what the microphone hears.
@@ -226,6 +226,14 @@ Keystore, Android permission changes, real arrival and exit, offline catch-up, p
 force-stop recovery, and battery use with recording off and on. Its staging Dashboard uses a temporary
 store and the versioned pairing and ingest paths.
 See the [agreed pilot and release order](plans/2026-11-27-place-visits.md).
+
+For the commute brief, turn on both directions for one saved place, leave an approval waiting and close
+Hermes. Leave the place and come back after more than half an hour. Each trip gives one notification with
+the right count and time, about five minutes after the arrival, and it opens the Inbox. Walk around the
+edge of the place, and restart the phone at the place: no second notification comes. Answer the approval
+on the PC and leave with Hermes still closed: the brief says when the count was last known. Open Hermes
+before the next trip, and none comes. Then block notifications, and separately location in the
+background, and check what Settings says.
 
 ## Installation
 

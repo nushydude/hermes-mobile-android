@@ -14,6 +14,10 @@ internal data class StoredPlace(val id: String, val name: String, val kind: Stri
 
 /** All state and outbox changes share one private, backup-excluded SQLite transaction. */
 internal class PlaceVisitStore(private val context: Context) {
+  private companion object {
+    /** The shortest stay at a place, or absence from it, that counts for a brief. */
+    const val STAY_MS = 30 * 60_000L
+  }
   private val file = File(context.noBackupFilesDir, "place-visits-v1.db")
   private lateinit var db: SQLiteDatabase
   private fun <T> transaction(block: () -> T): T = synchronized(PlaceVisitLock.lock) {
@@ -23,6 +27,8 @@ internal class PlaceVisitStore(private val context: Context) {
       db.execSQL("CREATE TABLE IF NOT EXISTS places (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, active INTEGER NOT NULL)")
       db.execSQL("CREATE TABLE IF NOT EXISTS visits (id TEXT PRIMARY KEY, place_id TEXT NOT NULL, start INTEGER NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0)")
       db.execSQL("CREATE TABLE IF NOT EXISTS fences (generation INTEGER PRIMARY KEY)")
+      // Stays on the phone. A place has a row once its owner chose something.
+      db.execSQL("CREATE TABLE IF NOT EXISTS briefs (place_id TEXT PRIMARY KEY, arriving INTEGER NOT NULL, leaving INTEGER NOT NULL, moved INTEGER NOT NULL DEFAULT 0)")
       db.execSQL("CREATE TABLE IF NOT EXISTS outbox (type TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, created INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(type,id))")
       if (!db.rawQuery("PRAGMA table_info(outbox)", null).use { c -> var found = false; while (c.moveToNext()) if (c.getString(1) == "delivered") found = true; found }) db.execSQL("ALTER TABLE outbox ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0")
       db.beginTransaction()
@@ -48,7 +54,7 @@ internal class PlaceVisitStore(private val context: Context) {
   }
   private fun resetEnrollmentData(credentialFingerprint: String): Long {
     val newGeneration = nextGeneration()
-    db.execSQL("DELETE FROM places"); db.execSQL("DELETE FROM visits"); db.execSQL("DELETE FROM outbox")
+    db.execSQL("DELETE FROM places"); db.execSQL("DELETE FROM briefs"); db.execSQL("DELETE FROM visits"); db.execSQL("DELETE FROM outbox")
     put("credential", credentialFingerprint)
     put("recording", "false"); put("registered", "false"); put("recovery", ""); put("lastSyncAt", ""); put("coverageLost", "false"); put("gapStart", ""); resetGap("capture"); resetGap("loss")
     return newGeneration
@@ -102,7 +108,10 @@ internal class PlaceVisitStore(private val context: Context) {
   fun status(): Map<String, Any?> = transaction {
     reconcileCredentialLocked()
     val places = mutableListOf<Map<String, Any>>()
-    db.rawQuery("SELECT id,name,kind FROM places WHERE active=1 ORDER BY rowid", null).use { while (it.moveToNext()) places.add(mapOf("id" to it.getString(0), "name" to it.getString(1), "kind" to it.getString(2), "radius" to 150)) }
+    db.rawQuery("SELECT id,name,kind,arriving,leaving FROM places LEFT JOIN briefs ON place_id=id WHERE active=1 ORDER BY places.rowid", null).use { while (it.moveToNext()) places.add(mapOf(
+      "id" to it.getString(0), "name" to it.getString(1), "kind" to it.getString(2), "radius" to 150,
+      "briefs" to mapOf("arriving" to (it.getInt(3) == 1), "leaving" to (it.getInt(4) == 1)),
+    )) }
     val count = db.rawQuery("SELECT count(*) FROM outbox", null).use { it.moveToFirst(); it.getInt(0) }
     mapOf("places" to places, "recording" to (get("recording") == "true"), "pendingCount" to count, "lastSyncAt" to get("lastSyncAt").toLongOrNull(), "recovery" to get("recovery").ifEmpty { if (get("coverageLost") == "true") "coverage_lost" else null })
   }
@@ -160,13 +169,14 @@ internal class PlaceVisitStore(private val context: Context) {
     reconcileCredentialLocked()
     if (generation() != expected || get("recording") != "true") return@transaction null
     val restored = get("registered") == "true" && get("gapStart").isEmpty()
-    if (!restored) return@transaction Registration(generation(), false)
     val now = System.currentTimeMillis()
+    if (!restored) { put("fencesAt", now); return@transaction Registration(generation(), false) }
     if (stillHeld && get("installation").isNotEmpty() && get("installation") == installation()) {
       put("unconfirmed", openVisits().joinToString(" "))
       return@transaction Registration(generation(), true)
     }
     replacementGap(now)
+    put("fencesAt", now)
     Registration(nextGeneration(), false)
   }
   private fun openVisits() = db.rawQuery("SELECT id FROM visits WHERE state='open'", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
@@ -219,18 +229,40 @@ internal class PlaceVisitStore(private val context: Context) {
   fun removePlace(placeId: String) = transaction {
     reconcileCredentialLocked()
     val now = System.currentTimeMillis(); val row = db.rawQuery("SELECT name,kind FROM places WHERE id=? AND active=1", arrayOf(placeId)).use { if (it.moveToFirst()) it.getString(0) to it.getString(1) else null } ?: return@transaction null
-    replacementGap(now); nextGeneration(); db.execSQL("DELETE FROM places WHERE id=?", arrayOf(placeId))
+    replacementGap(now); nextGeneration(); db.execSQL("DELETE FROM places WHERE id=?", arrayOf(placeId)); db.execSQL("DELETE FROM briefs WHERE place_id=?", arrayOf(placeId))
     enqueue(JSONObject().put("type","place").put("id",placeId).put("revision",2).put("name",row.first).put("kind",row.second).put("active",false),now)
     resetGap("removal"); gap(now,now,"removal"); resetGap("removal"); bound(now); generation()
   }
-  fun event(placeId: String, eventGeneration: Long, dwell: Boolean, now: Long) = transaction {
-    if (reconcileCredentialLocked() is CredentialReadResult.Unavailable) return@transaction
-    if (generation() != eventGeneration || get("recording") != "true") return@transaction
-    if (!db.rawQuery("SELECT 1 FROM places WHERE id=? AND active=1", arrayOf(placeId)).use { it.moveToFirst() }) return@transaction
+  fun setBriefs(placeId: String, arriving: Boolean, leaving: Boolean) = transaction {
+    reconcileCredentialLocked()
+    db.execSQL("INSERT OR IGNORE INTO briefs (place_id,arriving,leaving) SELECT id,0,0 FROM places WHERE id=? AND active=1", arrayOf(placeId))
+    // Another choice does not make the last arrival or exit older.
+    db.execSQL("UPDATE briefs SET arriving=?,leaving=? WHERE place_id=?", arrayOf<Any>(if (arriving) 1 else 0, if (leaving) 1 else 0, placeId))
+  }
+  /**
+   * Whether the owner wants a brief for this arrival or departure. An unsteady position makes Android
+   * report a short exit and return, and new fences report a phone that was already there.
+   */
+  private fun briefDue(placeId: String, arrived: Boolean, now: Long): Boolean {
+    val (wanted, moved) = db.rawQuery("SELECT arriving,leaving,moved FROM briefs WHERE place_id=?", arrayOf(placeId)).use {
+      if (!it.moveToFirst()) return false
+      (it.getInt(if (arrived) 0 else 1) == 1) to it.getLong(2)
+    }
+    db.execSQL("UPDATE briefs SET moved=? WHERE place_id=?", arrayOf<Any>(now, placeId))
+    val since = maxOf(moved, get("fencesAt").toLongOrNull() ?: 0)
+    return wanted && now - since !in 0 until STAY_MS // Below zero after the clock was set back.
+  }
+  /** Records an arrival or an exit. True when the owner wants a brief for it. */
+  fun event(placeId: String, eventGeneration: Long, dwell: Boolean, now: Long): Boolean = transaction {
+    if (reconcileCredentialLocked() is CredentialReadResult.Unavailable) return@transaction false
+    if (generation() != eventGeneration || get("recording") != "true") return@transaction false
+    if (!db.rawQuery("SELECT 1 FROM places WHERE id=? AND active=1", arrayOf(placeId)).use { it.moveToFirst() }) return@transaction false
     val open = db.rawQuery("SELECT id,start,revision FROM visits WHERE place_id=? AND state='open'", arrayOf(placeId)).use { if (it.moveToFirst()) Triple(it.getString(0),it.getLong(1),it.getInt(2)) else null }
     val t = PlaceVisitPolicy.bucket(now)
     val unconfirmed = get("unconfirmed").split(" ")
+    var brief = false
     if (dwell && open == null) {
+      brief = briefDue(placeId, true, now)
       val visit = id(); db.execSQL("INSERT INTO visits (id,place_id,start,revision,state) VALUES (?,?,?,1,'open')", arrayOf<Any>(visit,placeId,t))
       enqueue(JSONObject().put("type","visit").put("id",visit).put("revision",1).put("placeId",placeId).put("start",t).put("end",JSONObject.NULL).put("state","open"),now)
     } else if (dwell && open != null) {
@@ -238,12 +270,15 @@ internal class PlaceVisitStore(private val context: Context) {
     } else if (!dwell && open != null && open.first in unconfirmed) {
       // Android also reports an exit when the phone was already outside as the fences were restored.
       // The real exit was missed then, and nothing tells the two apart.
+      briefDue(placeId, false, now) // Keeps the time only: this may be no exit, so the next dwell no arrival.
       closeOpen(now, placeId)
     } else if (!dwell && open != null) {
+      brief = briefDue(placeId, false, now)
       val revision = open.third + 1; db.execSQL("DELETE FROM visits WHERE id=?",arrayOf(open.first))
       enqueue(JSONObject().put("type","visit").put("id",open.first).put("revision",revision).put("placeId",placeId).put("start",open.second).put("end",maxOf(t,open.second)).put("state","complete"),now)
     }
     bound(now)
+    brief
   }
   fun pendingBatch(): PendingBatch? = transaction {
     if (reconcileCredentialLocked() is CredentialReadResult.Unavailable) return@transaction null

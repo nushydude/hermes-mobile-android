@@ -2423,14 +2423,30 @@ test("shows a label for images that are not saved on the phone", async ({ page }
   await expect(page.getByLabel("Attached image")).toHaveCount(1);
 });
 
-test("omits inactive arrival and departure briefing switch in Place visits settings", async ({
+test("turns the commute brief on for one direction, and says what it still needs", async ({
   page,
 }) => {
-  await page.goto("/?scenario=places");
-  await expect(page.getByRole("heading", { name: "Saved places" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Automatic stops" })).toBeVisible();
-  await expect(page.getByText(/arrival & departure briefings/i)).toHaveCount(0);
-  await expect(page.getByRole("switch", { name: /briefing/i })).toHaveCount(0);
+  await page.goto("/?scenario=places&silenced");
+  const arriving = page.getByRole("switch", { name: "Arriving at Work" });
+  const leaving = page.getByRole("switch", { name: "Leaving Work" });
+  const silenced = page.getByText(/Notifications from Hermes are off in Android/);
+  const paused = page.getByText("Turn on saved-place recording to get the brief.");
+  await expect(arriving).not.toBeChecked();
+  await expect(leaving).not.toBeChecked();
+  await expect(silenced).toHaveCount(0);
+
+  await leaving.click();
+  await expect(leaving).toBeChecked();
+  await expect(arriving).not.toBeChecked();
+  await expect(silenced).toBeVisible();
+  await page.getByRole("button", { name: "Allow notifications" }).click();
+  await expect(silenced).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Pause saved-place recording" }).click();
+  await expect(paused).toBeVisible();
+  await leaving.click();
+  await expect(leaving).not.toBeChecked();
+  await expect(paused).toHaveCount(0);
 });
 
 test("renders Since you left briefing at 320px with partial coverage and explicit Mark reviewed", async ({

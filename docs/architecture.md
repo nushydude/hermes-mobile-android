@@ -172,6 +172,14 @@ An exit before that ends the visit as unknown, because it can also mean the real
 After a phone restart, an app update, lost permission or a registration error the visit ends as
 unknown, with a gap. A force stop does the same on Android 15 and later. Older versions do not show
 the app that it was force stopped, so there the open visit continues.
+
+The commute brief uses the same dwell and exit callbacks and collects nothing more. The visit store
+keeps the owner's choice for each place and decides whether an arrival or exit is a new one: a
+repeated callback, a stay or absence of less than half an hour, an exit from an unconfirmed visit, and
+the first half hour after the geofences were registered do not count. [CommuteBrief](../app/modules/hermes-mission-control/android/src/main/java/net/taild39a23/hermesmobile/missioncontrol/CommuteBrief.kt)
+then shows the counts of the widget's snapshot in one local notification. It makes no request, and
+says so when the counts are not current.
+
 See [ADR 0013](adr/0013-private-place-visits.md) and the [wire contract](plans/place-visits-v1-contract.md).
 
 Automatic Stops has separate opt-in, capture registration and upload status. With precise and

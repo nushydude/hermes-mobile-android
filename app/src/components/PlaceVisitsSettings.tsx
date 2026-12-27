@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   AppState,
@@ -13,13 +13,16 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { readPlaceVisitsPairing, type PlaceVisitsPairing } from "../state/placeVisitsPairing";
 import { colors } from "../theme";
 import { allowCamera, QrScanner } from "./QrScanner";
+import { PreferenceSwitch } from "./PreferenceSwitch";
 import { Button, Card, ui } from "./UI";
 import { useBack } from "./useBack";
+import { useNotificationPermission } from "./useNotificationPermission";
 import { explanation } from "./placeVisitWarnings";
 import {
   placeVisitsNative,
   type AutomaticReadingsStatus,
   type PlaceKind,
+  type PlaceVisitSetting,
   type PlaceVisitsNativeModule,
   type PlaceVisitsStatus,
 } from "./placeVisitsNative";
@@ -49,7 +52,7 @@ export function PlaceVisitsSettings() {
   );
 }
 
-type ErrorSection = "places" | "automatic" | "dashboard";
+type ErrorSection = "places" | "briefs" | "automatic" | "dashboard";
 
 function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule }) {
   const [status, setStatus] = useState<PlaceVisitsStatus | null>(null);
@@ -67,6 +70,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
   useBack(editor, () => setEditor(false));
   const [name, setName] = useState("");
   const [kind, setKind] = useState<PlaceKind>("work");
+  const notifications = useNotificationPermission();
   const active = useRef(false);
   const generation = useRef(0);
   const operation = useRef(false);
@@ -132,7 +136,9 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
     try {
       await action();
     } catch (failure) {
-      if (active.current) setError({ section, message: failureMessage(failure) });
+      const message =
+        section === "briefs" ? "Could not change this. Please try again." : failureMessage(failure);
+      if (active.current) setError({ section, message });
     } finally {
       if (active.current) await refresh();
       operation.current = false;
@@ -166,6 +172,14 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
     setEditor(true);
   }
 
+  function setBrief(place: PlaceVisitSetting, when: "arriving" | "leaving", wanted: boolean) {
+    const briefs = { ...place.briefs, [when]: wanted };
+    void perform("briefs", async () => {
+      await native.setBriefs(place.id, briefs.arriving, briefs.leaving);
+      if (wanted && notifications.permission === "request") await notifications.change();
+    });
+  }
+
   function checkStatus() {
     setError(null);
     void refresh();
@@ -177,6 +191,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
   const recovery = status?.recovery
     ? (explanation(status.recovery) ?? "Visit sync needs attention. Check Home Dashboard Settings.")
     : null;
+  const briefsWanted = !!status?.places.some(({ briefs }) => briefs.arriving || briefs.leaving);
   const automaticIssue = automatic?.reason
     ? (explanation(automatic.reason) ??
       "Automatic location recording needs attention. Check Home Dashboard and Android settings.")
@@ -672,7 +687,62 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
         )}
       </Card>
 
-      {/* AUD-624: Arrival/departure briefing toggle deferred pending full native briefing consent and dispatch wiring. */}
+      {status?.paired && status.places.length > 0 && (
+        <Card style={styles.section}>
+          <SectionHeader
+            icon="walk"
+            title="Commute brief"
+            color={colors.accent}
+            background={colors.accentSurface}
+          />
+          <Text style={ui.muted}>
+            A notification with how many items need you, when you arrive at a saved place or leave
+            it. It shows only the counts that this phone knows, and comes only when something is
+            waiting.
+          </Text>
+          {error?.section === "briefs" && (
+            <Text accessibilityLiveRegion="polite" style={styles.warning}>
+              {error.message}
+            </Text>
+          )}
+          {briefsWanted && !status.recording && (
+            <Text style={styles.warning}>Turn on saved-place recording to get the brief.</Text>
+          )}
+          {briefsWanted && notifications.permission && notifications.permission !== "enabled" && (
+            <>
+              <Text style={styles.warning}>
+                Notifications from Hermes are off in Android, so the brief cannot appear.
+              </Text>
+              <PlaceAction
+                label="Allow notifications"
+                color={colors.accent}
+                disabled={busy}
+                onPress={() => void perform("briefs", notifications.change)}
+              />
+            </>
+          )}
+          {status.places.map((place) => (
+            <Fragment key={place.id}>
+              <PreferenceSwitch
+                label={`Arriving at ${place.name}`}
+                value={place.briefs.arriving}
+                disabled={busy}
+                onChange={(wanted) => setBrief(place, "arriving", wanted)}
+              />
+              <PreferenceSwitch
+                label={`Leaving ${place.name}`}
+                value={place.briefs.leaving}
+                disabled={busy}
+                onChange={(wanted) => setBrief(place, "leaving", wanted)}
+              />
+            </Fragment>
+          ))}
+          <Text style={ui.muted}>
+            Android notices an arrival after about five minutes. A stay or an absence of less than
+            half an hour does not count.
+          </Text>
+        </Card>
+      )}
 
       {status?.paired && dashboardCard}
     </>

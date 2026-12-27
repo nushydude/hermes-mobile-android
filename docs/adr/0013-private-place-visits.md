@@ -38,6 +38,31 @@ The [Dashboard handoff](../plans/automatic-stops-dashboard-handoff.md) records t
 proposal. Its processing, retention and query proposals need their own Dashboard evidence. The
 saved-place v1 agreement above applies to the coarse Weekly Review visits.
 
+## Commute brief follow-up
+
+The owner can ask for a notification when they arrive at a saved place or leave it. Decided
+on 2026-12-27:
+
+- The owner chooses the direction for each place. Names such as "Home" have no meaning to the app. An
+  earlier switch that did nothing is gone, and what it saved is not read: the brief starts switched off.
+- It comes only when something waits for the owner. Running work alone gives no brief.
+- It shows the counts that the phone already has for its widget. Counts older than 15 minutes, or from
+  a time without a connection, are shown as last known. A status that the app wrote more than 12 hours
+  ago gives no brief. An app that runs without a connection still writes it, so its counts can be older.
+- It names no chat and no place, and it has no buttons. Decisions need the opened app and, with
+  app lock on, an unlock.
+- Nothing is read aloud. A phone that starts to talk on arrival could be heard by others.
+- One arrival gives one brief. The app rather leaves one out than repeats it. None comes:
+  - for a stay or an absence of less than half an hour;
+  - in the first half hour after a phone restart, an app update, a change to the saved places, or a
+    pause of recording or of Android's location;
+  - for a departure within about five minutes after Hermes was started anew, because Android can then
+    report an exit that is none.
+- After a longer stay, an unsteady position can still look like a departure. That brief comes too
+  early, and the real departure in the next half hour gives none.
+
+The choice stays on the phone and is not part of the sync with Home Dashboard.
+
 ## Evidence
 
 See the [execution plan](../plans/2026-11-27-place-visits.md), [wire contract](../plans/place-visits-v1-contract.md) and [design](../designs/place-visits-v1/DESIGN.md).

@@ -11,6 +11,9 @@ export const alertSecureRequest =
   (..._args: unknown[]) =>
   () => {};
 export const reconcileSnapshot = async (..._args: unknown[]) => {};
-export const getNotificationPermission = async () => ({ authorizationStatus: 1 });
-export const requestNotificationPermission = async () => ({ authorizationStatus: 1 });
-export const openNotificationSettings = async () => {};
+let allowed = !new URLSearchParams(globalThis.location?.search ?? "").has("silenced");
+export const getNotificationPermission = async () => ({ authorizationStatus: allowed ? 1 : 0 });
+export const requestNotificationPermission = getNotificationPermission;
+export const openNotificationSettings = async () => {
+  allowed = true;
+};

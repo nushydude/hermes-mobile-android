@@ -7,6 +7,8 @@ export type PlaceVisitSetting = {
   name: string;
   kind: PlaceKind;
   radius: number;
+  /** When the owner wants a notification with how much waits for them. */
+  briefs: { arriving: boolean; leaving: boolean };
 };
 
 export type PlaceVisitsStatus = {
@@ -42,6 +44,7 @@ export type PlaceVisitsNativeModule = {
   setRecording(enabled: boolean): Promise<void>;
   retrySync(): Promise<void>;
   removePlace(id: string): Promise<void>;
+  setBriefs(id: string, arriving: boolean, leaving: boolean): Promise<void>;
   openLocationSettings(): Promise<void>;
   requestForegroundPermission(): Promise<void>;
   requestBackgroundPermission(): Promise<void>;

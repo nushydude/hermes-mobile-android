@@ -108,12 +108,6 @@ export const subscribeBackgroundAudio = backgroundAudio.subscribe;
 export const setBackgroundAudio = backgroundAudio.set;
 export const useBackgroundAudio = backgroundAudio.use;
 
-const placeBriefingTriggers = flag("place_briefing_triggers");
-export const getPlaceBriefingTriggers = placeBriefingTriggers.get;
-export const subscribePlaceBriefingTriggers = placeBriefingTriggers.subscribe;
-export const setPlaceBriefingTriggers = placeBriefingTriggers.set;
-export const usePlaceBriefingTriggers = placeBriefingTriggers.use;
-
 /** Chat names in the widget, on the app icon and in Android's share sheet. */
 const widgetShowTitles = flag("widget_show_titles");
 export const getWidgetShowTitles = widgetShowTitles.get;

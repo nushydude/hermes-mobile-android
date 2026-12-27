@@ -21,6 +21,7 @@ class HermesMissionControlModule : Module() {
       if (!HermesWidgetProvider.saveSnapshot(context, snapshot)) {
         return@AsyncFunction false
       }
+      if (snapshot.attentionCount == 0) CommuteBrief.withdraw(context)
       HermesWidgetProvider.requestUpdate(context)
       HermesQuickTileService.requestListeningState(context)
       true
@@ -32,6 +33,7 @@ class HermesMissionControlModule : Module() {
       if (!HermesWidgetProvider.clearSnapshot(context, snapshotEpoch)) {
         return@AsyncFunction false
       }
+      CommuteBrief.withdraw(context)
       HermesWidgetProvider.requestUpdate(context)
       HermesQuickTileService.requestListeningState(context)
       true

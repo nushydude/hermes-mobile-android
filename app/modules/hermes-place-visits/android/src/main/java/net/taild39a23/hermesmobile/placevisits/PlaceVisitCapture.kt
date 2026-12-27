@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import net.taild39a23.hermesmobile.missioncontrol.CommuteBrief
 
 internal suspend fun <T> Task<T>.awaitVisitTask(): T = suspendCancellableCoroutine { continuation ->
   addOnSuccessListener { if (continuation.isActive) continuation.resume(it) }
@@ -141,6 +142,7 @@ class PlaceVisitReceiver : BroadcastReceiver() {
       val receivedGeneration = intent.data?.lastPathSegment?.toLongOrNull() ?: return@runContained
       val result = GeofencingEvent.fromIntent(intent) ?: return@runContained
       val store = PlaceVisitStore(context)
+      var briefWanted = false
       if (result.hasError()) {
         store.interrupted(receivedGeneration)?.let { kotlinx.coroutines.runBlocking { PlaceVisitCapture.removeIfGeneration(context,it) } }
       }
@@ -151,11 +153,13 @@ class PlaceVisitReceiver : BroadcastReceiver() {
             store.interrupted(receivedGeneration)
           } else for (fence in result.triggeringGeofences.orEmpty()) {
             val parts = fence.requestId.split(':', limit = 2)
-            if (parts.size == 2 && parts[0].toLongOrNull() == receivedGeneration) store.event(parts[1],receivedGeneration,dwell,System.currentTimeMillis())
+            if (parts.size == 2 && parts[0].toLongOrNull() == receivedGeneration &&
+              store.event(parts[1],receivedGeneration,dwell,System.currentTimeMillis())) briefWanted = true
           }
         }
       }
       PlaceVisitSync.schedule(context)
+      if (briefWanted) CommuteBrief.show(context)
     }
   }
 }
