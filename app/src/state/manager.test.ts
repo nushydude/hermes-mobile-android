@@ -999,10 +999,13 @@ describe("stored chats beyond the first page", () => {
     rows = all;
     mocks.listHook = gateway;
     const manager = await connect();
-    expect((await manager.searchSessions("t 44")).map((row) => row.id)).toEqual([
+    const found = await manager.searchSessions("t 44");
+    expect(found.rows.map((row) => row.id)).toEqual([
       "c44",
       ...Array.from({ length: 10 }, (_, n) => `c${440 + n}`),
     ]);
+    expect(found.more).toBe(false);
+    expect(await manager.searchSessions("t 4")).toMatchObject({ rows: { length: 50 }, more: true });
     manager.dispose();
   });
 

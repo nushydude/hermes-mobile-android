@@ -75,13 +75,13 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-080 | P3 | arch | release | M | open | Set up a production signing key and process | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-19). After AUD-728. Needs an owner decision. ADR 0010. `check-apk.ps1` expects the Preview certificate also for the release build in CI, so that call then needs its own expected signer |
 | BL-081 | P3 | arch | docs | S | blocked | Decide whether to support multiple gateways and record it | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-13). ADR; 2026-12-25: ADR 0015 proposes to stay with one gateway at a time; waiting for the owner to accept it |
 | BL-102 | P3 | security | app-ui | S | blocked | Keep a hardware keyboard away from the buttons under the app lock | `app/src/components/AppLockCover.tsx`. Found in BL-046: with a connected keyboard, Tab and Enter can reach controls under the cover; 2026-12-27: In the code and tested on the PC. Needs a check on a phone: with a connected keyboard, and with the keyboard on the screen open when the app locks (docs/verification.md). |
-| BL-128 | P3 | ux | app-ui | S | open | Use plain words for requests in the Inbox and rooms, and say when a search is cut | Found in the BL-105 and BL-034 reviews |
 | BL-129 | P3 | bug | app-ui | S | open | Send images with a skill, and run commands while images are attached | Found in the BL-062 review. `app/src/components/ChatComposer.tsx` |
 
 ## Completed
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-128 | P3 | ux | app-ui | S | done | Use plain words for requests in the Inbox and rooms, and say when a search is cut | Found in the BL-105 and BL-034 reviews; 2026-12-27: Plain wording in the Inbox and rooms. A search on Home says when it was cut. |
 | BL-127 | P2 | bug | app-ui | S | done | Show chat text as Hermes wrote it, without typographic replacements | Found in the BL-029 review. `app/src/components/MessageMarkdown.tsx`; 2026-12-27: The Markdown reader no longer replaces characters. A test compares the text on the screen with the text of Hermes. |
 | BL-126 | P2 | ux | app-ui | S | done | Show the change of a file in its approval | Found in the BL-095 sync. `file_diff` and `edit` of an approval; 2026-12-27: An approval draws the change of the file in the chat and in the Inbox. Checked against the gateway source, not a live gateway. |
 | BL-125 | P2 | bug | app-state | S | done | Say what became of a model change that waited for the end of a turn | Found in the BL-095 sync. `session.updated` with `confirmation_required` or `refused`; 2026-12-27: The chat says when Hermes wants a confirmation or refuses a postponed model. Checked against the gateway source, not a live gateway. |

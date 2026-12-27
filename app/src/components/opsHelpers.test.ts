@@ -52,10 +52,10 @@ describe("opsHelpers", () => {
     expect(full.message).toContain("tail -f logs/app.log (PID 102)");
     expect(full.message).not.toContain("python serve.py");
     expect(full.message.toLowerCase()).not.toContain("force kill");
-    expect(full.message).not.toContain("partial or stale");
+    expect(full.message).not.toContain("may be incomplete");
 
     const partial = buildSessionStopConfirmation(p1, [p1, p2, p3], { inventoryPartial: true });
-    expect(partial.message).toContain("partial or stale");
+    expect(partial.message).toContain("may be incomplete");
   });
 
   it("gates room approval actions on complete details and formats member/preview info", () => {

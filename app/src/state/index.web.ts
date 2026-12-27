@@ -2,6 +2,7 @@ import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { AppState, ChatState, SecureRequest } from "../types";
 import type { AnswerOutcome } from "../components/agentRequest";
 import type { CompletionEvent } from "../components/voiceCorrelation";
+import { SEARCH_LIMIT } from "../components/chatRow";
 import { withCommandResult } from "../components/commandResult";
 import { lastOwnTurn, MOVED_ON, sameTurn, withoutTurn, type OwnTurn } from "../components/lastTurn";
 import type { GatewayEvent } from "@hermes-mobile/protocol";
@@ -1549,8 +1550,10 @@ export const appManager = {
       historyTruncated: !!next,
     });
   },
-  searchSessions: async (query: string) =>
-    manyChats.filter((row) => row.title.toLowerCase().includes(query.toLowerCase())).slice(0, 50),
+  searchSessions: async (query: string) => {
+    const rows = manyChats.filter((row) => row.title.toLowerCase().includes(query.toLowerCase()));
+    return { rows: rows.slice(0, SEARCH_LIMIT), more: rows.length > SEARCH_LIMIT };
+  },
   loadEarlier: async (id: string) => {
     if (scenario !== "transcript-history" && scenario !== "long-chat") return unavailable();
     if (unreachable()) throw new Error("Hermes is not reachable");

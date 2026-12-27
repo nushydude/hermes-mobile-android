@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Plainer words (BL-128):** Requests in the Inbox and in rooms of Ops say in plain words what happened to an answer and what to do next. A search on Home says when there are more matches than the 50 chats that it reads.
 - **Text stays as Hermes wrote it (BL-127):** Chat messages no longer turn `--` into a dash, `(c)` into a sign or straight quotes into curly ones. A command in plain text could not be copied from the screen before, because it had changed.
 - **Approvals of a file show the change (BL-126):** When Hermes asks before it writes to a file, the request shows the file and the lines that change, in the chat and in the Inbox. Before, it showed a part of the change as plain text, or only the name of the file.
 - **Postponed model changes (BL-125):** A model chosen while Hermes works applies after the turn. When Hermes then wants a confirmation, or refuses the model, the chat now says so and offers the change again. Before, the old model stayed without a word.

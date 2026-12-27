@@ -1,5 +1,8 @@
 import type { SessionFlags } from "./sessionFilters";
 
+/** The most chats that one search asks Hermes for. */
+export const SEARCH_LIMIT = 50;
+
 /** How long ago a chat was used: `shown` in its row, `said` by a screen reader. */
 export function age(value: unknown, now = Date.now()): { shown: string; said: string } {
   const time = new Date(

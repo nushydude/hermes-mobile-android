@@ -43,7 +43,7 @@ export function buildSessionStopConfirmation(
   if (options.inventoryPartial || options.stale) {
     lines.push(
       "",
-      "Inventory notice: Process list is partial or stale — additional unlisted processes in this session may also be stopped.",
+      "This list may be incomplete. Processes of this session that are not in it stop too.",
     );
   }
 

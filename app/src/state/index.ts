@@ -46,6 +46,7 @@ import { canDenyFromAlert, isSettled } from "../notificationCore";
 import { isQuestionPrompt, type AnswerOutcome } from "../components/agentRequest";
 import { MOST_SECURE_REQUESTS } from "../components/secureRequest";
 import { withCommandResult } from "../components/commandResult";
+import { SEARCH_LIMIT } from "../components/chatRow";
 import { describeError, WORKING } from "../components/describeError";
 import {
   lastOwnTurn,
@@ -2616,15 +2617,16 @@ export class AppManager {
   }
   private async lookUp(params: Record<string, unknown>) {
     const revision = this.inventoryRevision;
-    const result = await this.request<{ sessions: SessionRow[] }>("session.list", params);
-    return sortSessionRows(
+    const result = await this.request<StoredPage>("session.list", params);
+    const rows = sortSessionRows(
       this.withKnownPins(mergeSessions([], result.sessions), revision !== this.inventoryRevision),
     );
+    return { rows, more: !!result.next_cursor };
   }
-  findByTitle = (title: string) => this.lookUp({ title });
+  findByTitle = async (title: string) => (await this.lookUp({ title })).rows;
   /** Searches all stored chats. Only gateways that send the list in pages know this request. */
   searchSessions = (query: string) =>
-    this.lookUp({ scope: "stored", query, limit: 50, picker: true });
+    this.lookUp({ scope: "stored", query, limit: SEARCH_LIMIT, picker: true });
   openLocalRecovery = async (sessionId: string, expectedEpoch: number) => {
     this.assertEndpointEpoch(expectedEpoch);
     if (this.state.sessions.some((row) => row.id === sessionId)) return this.openSession(sessionId);

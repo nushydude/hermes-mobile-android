@@ -2332,8 +2332,17 @@ test("scrolls to the last of 450 chats and finds one that is not loaded", async 
   await search.fill("very fir");
   await expect(page.getByText("Also found in Hermes")).toBeVisible();
   await expect(last).toBeVisible();
+  const more = page.getByText("Type more to find the others.", { exact: false });
+  await expect(more).toHaveCount(0);
+  await search.fill("chat 3");
+  await expect(more).toBeVisible();
+  // All that the search gave is loaded already.
+  await search.fill("chat");
+  await expect(page.getByText("The first matches are all in the list above.")).toBeVisible();
+  await expect(more).toBeVisible();
   await search.fill("nothing like this");
   await expect(page.getByText("No older chats match.")).toBeVisible();
+  await expect(more).toHaveCount(0);
   await search.fill("");
   await expect(last).toHaveCount(0);
   await page.getByRole("button", { name: "Open Chat 1", exact: true }).hover();
@@ -3280,19 +3289,19 @@ test("runs, pauses, stops and approves work in Ops", async ({ page }) => {
   await button("Review (3)").click();
   await expect(dialog.getByText("git push origin main")).toBeVisible();
   // Hermes left out what the third request is about, so it has no buttons.
-  await expect(dialog.getByText(/Blind approval is disabled/)).toHaveCount(1);
+  await expect(dialog.getByText(/so you cannot answer it here/)).toHaveCount(1);
   const allow = dialog.getByRole("button", { name: "Allow once" });
   const deny = dialog.getByRole("button", { name: "Deny Builder (m1)" });
   await expect(allow).toHaveCount(2);
   await expectUsableControls(page);
   await allow.first().click();
-  await expect(dialog.getByText(/Acknowledgment lost/)).toBeVisible();
+  await expect(dialog.getByText(/^Hermes did not confirm your answer/)).toBeVisible();
   await expect(allow).toHaveCount(2);
   await allow.first().click();
   await expect(dialog.getByText("Approved once.")).toBeVisible();
   await expect(dialog.getByText("git push origin main")).toHaveCount(0);
   await deny.click();
-  await expect(dialog.getByText(/Acknowledgment lost/)).toBeVisible();
+  await expect(dialog.getByText(/^Hermes did not confirm your answer/)).toBeVisible();
   await deny.click();
   await expect(dialog.getByText("Request denied.")).toBeVisible();
   await expect(allow).toHaveCount(0);

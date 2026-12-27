@@ -1190,7 +1190,7 @@ function RoomsTab({
                                 ...prev,
                                 [group.id]: ok
                                   ? "Room stopped"
-                                  : "Action unavailable on this gateway.",
+                                  : "This version of Hermes does not support that.",
                               }));
                             })
                             .catch((err) => {
@@ -1238,7 +1238,7 @@ function RoomsTab({
               </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Refresh room state"
+                accessibilityLabel="Refresh the room"
                 disabled={refreshingRoom || anySheetSubmitInFlight}
                 onPress={() => {
                   actionHaptic();
@@ -1284,8 +1284,8 @@ function RoomsTab({
                 <View style={styles.warningBanner}>
                   <Ionicons name="warning-outline" size={18} color={colors.warning} />
                   <Text style={styles.warningBannerText}>
-                    Action details are missing from this gateway&apos;s room status. Refresh room
-                    state or open the room on Desktop for authoritative review before approving.
+                    Hermes did not send what these requests are about. Refresh, or look at the room
+                    on the PC before you allow anything.
                   </Text>
                 </View>
               ) : (
@@ -1365,8 +1365,8 @@ function RoomsTab({
                       <View style={styles.warningBanner}>
                         <Ionicons name="warning-outline" size={18} color={colors.warning} />
                         <Text style={styles.warningBannerText}>
-                          Action details are missing. Blind approval is disabled — refresh room
-                          state or review this request on Desktop.
+                          Hermes did not send what this request is about, so you cannot answer it
+                          here. Refresh, or look at it on the PC.
                         </Text>
                       </View>
                     ) : (

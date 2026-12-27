@@ -160,14 +160,14 @@ function AttentionItemCard({
             <Ionicons name="warning-outline" size={15} color={colors.warning} />
             <Text style={styles.verificationText}>
               {isStale
-                ? "Stale — last refresh failed. Revalidate or open chat before responding."
-                : "Unverified fleet item — open chat or revalidate against the active session before responding."}
+                ? "The last check failed, so this may be out of date. Check it again, or open the chat, before you answer."
+                : "The app does not follow this chat now. Check the request, or open the chat, before you answer."}
             </Text>
           </View>
           <View style={styles.verificationActions}>
             {onRevalidateItem ? (
               <Button
-                label={checking ? "Revalidating…" : "Revalidate"}
+                label={checking ? "Checking…" : "Check again"}
                 secondary
                 disabled={checking}
                 onPress={() => void handleRevalidate()}

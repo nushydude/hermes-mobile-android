@@ -63,7 +63,7 @@ import {
 } from "../preferences";
 import { subscribeDeepLinkAction } from "../notifications";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { age, chatRowLabel, counted } from "../components/chatRow";
+import { age, chatRowLabel, counted, SEARCH_LIMIT } from "../components/chatRow";
 import { connectionMessage, showHomeError } from "../components/status";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { UndoBar, type UndoOffer } from "../components/UndoBar";
@@ -195,7 +195,10 @@ function OlderChats({
   status: "idle" | "loading" | "failed";
   onLoad: () => void;
 }) {
-  const [found, setFound] = useState<{ query: string; rows: SessionRow[] | null } | null>(null);
+  const [found, setFound] = useState<{
+    query: string;
+    result: { rows: SessionRow[]; more: boolean } | null;
+  } | null>(null);
   useEffect(() => {
     if (query.length < 2) return;
     let current = true;
@@ -203,8 +206,8 @@ function OlderChats({
       void appManager
         .searchSessions(query)
         .catch(() => null)
-        .then((rows) => {
-          if (current) setFound({ query, rows });
+        .then((result) => {
+          if (current) setFound({ query, result });
         });
     }, 400);
     return () => {
@@ -226,7 +229,8 @@ function OlderChats({
       />
     );
   const known = new Set(shown.map((row) => row.id));
-  const rows = found?.query === query ? found.rows?.filter((row) => !known.has(row.id)) : undefined;
+  const result = found?.query === query ? found.result : undefined;
+  const rows = result?.rows.filter((row) => !known.has(row.id));
   return (
     <View style={{ gap: 4 }}>
       <Text accessibilityLiveRegion="polite" style={ui.muted}>
@@ -236,7 +240,9 @@ function OlderChats({
             ? "Could not search older chats."
             : rows.length
               ? "Also found in Hermes"
-              : "No older chats match."}
+              : result?.more
+                ? "The first matches are all in the list above."
+                : "No older chats match."}
       </Text>
       {rows?.map((row) => (
         <Pressable
@@ -252,6 +258,11 @@ function OlderChats({
           </Text>
         </Pressable>
       ))}
+      {result?.more && (
+        <Text style={ui.muted}>
+          The search stops after {SEARCH_LIMIT} chats. Type more to find the others.
+        </Text>
+      )}
     </View>
   );
 }

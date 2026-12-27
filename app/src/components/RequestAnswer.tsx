@@ -409,7 +409,8 @@ function QuestionSet({
       const outcome = await onLock!(key, value);
       if (!outcome) return null;
       if (outcome.expired) fail("This question prompt has expired and could not be locked.");
-      else if (!outcome.locked) fail("Could not lock answer. Revalidate or open chat.");
+      else if (!outcome.locked)
+        fail("Hermes did not lock this answer. Try again, or open the chat.");
       else {
         setLockedHere((old) => (old.includes(key) ? old : [...old, key]));
         const left = outcome.remaining;
