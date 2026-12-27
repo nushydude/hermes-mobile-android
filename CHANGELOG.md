@@ -5,6 +5,8 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **One answer per request (BL-090):** Chat, the Inbox and an alert could each send an answer to the same request. The app now sends the first one only, and says so when a request was already answered or ran out of time.
+- **More about an approval (BL-112):** The card now also says where a command runs and what it can reach there, what a connected service will do and to whom, and why Hermes asks. An approval of several scheduled jobs lists them with a checkbox each; before, Hermes refused every such approval from the phone. Several choices to one question now arrive as separate answers.
 - **Look at the chat before you give a password (BL-087):** A request for a password, secret or code covered the whole app until you answered it. **Show the chat** or Back now leaves it open and puts a bar with **Answer** above the screen. **Decline all** answers every waiting request. The app declines more than five at a time, so an agent that keeps asking cannot hold the app.
 - **Smaller voice code (BL-099):** The step that showed a transcript for review had no button any more, but its code was still there. Voice now has two ways only: the hands-free conversation, and reading one reply. A reply that came while a message was still being saved could be spoken after a later message. It is now dropped.
 - **Setup QR asks first (BL-066):** After you scan a setup code, the app shows the address in it and connects only when you agree. All three QR scanners of the app now share one part, and setup says so when the camera cannot open. A browser test covers scanning and what is entered by hand (BL-108).

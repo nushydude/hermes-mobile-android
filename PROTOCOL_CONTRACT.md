@@ -321,6 +321,18 @@ How far `always` reaches and where it is undone are not recorded in the contract
 that it is permanent, is not limited to the chat and cannot be undone from the phone. An empty
 `clarify.respond` answer means skipped.
 
+From the Hermes Agent source of 24 December 2026 (`062877be89`), **not from a live gateway**:
+
+- `approval.respond` and `clarify.respond` return `status`, `resolved` or `already_resolved`. The second
+  means that the request had an answer or ran out of time, and that this answer did nothing.
+- An approval can carry `jobs`, the scheduled jobs that it creates. An allow must then name the jobs to keep
+  in `include`, by their `index` from 1. Without it Hermes refuses the allow with `invalid_params`.
+- An approval can carry `why`, `runs_on` with `boundary` (what a command can reach there), and `effect`
+  (what a connected service will do, to whom, and whether it can be undone). `file_diff` repeats
+  what `command` already shows, so the app does not draw it.
+- A question with `multi_select` takes several answers as a JSON list in the text of `answer`. Other text is
+  one answer.
+
 The time limit of a request comes from the Hermes Agent source of 24 December 2026 (`062877be89`),
 **not from a live gateway**. The contract types have only `timeout_s`. A snapshot adds `remaining_s`,
 and an event can carry `created_at` and `deadline_at` on the clock of the PC. The app counts from

@@ -1,8 +1,11 @@
+import { approvalFacts, approvalJobs, type ApprovalFact, type ApprovalJob } from "./approvalFacts";
+
 /** Approval and question requests from an agent, in the shape that Chat and the Inbox both show. */
 export interface AgentQuestion {
   id?: string;
   question: string;
   choices?: unknown[];
+  multiSelect?: boolean;
   locked?: boolean;
 }
 
@@ -10,6 +13,9 @@ export interface AgentRequest {
   kind: "approval" | "clarify";
   command?: string;
   description?: string;
+  facts?: ApprovalFact[];
+  /** The scheduled jobs that an allow creates. The answer names those that the owner keeps. */
+  jobs?: ApprovalJob[];
   question?: string;
   choices?: unknown[];
   multiSelect?: boolean;
@@ -45,13 +51,18 @@ export function readAgentRequest(prompt: unknown): AgentRequest {
         question: q.question as string,
         ...(id ? { id: id as string } : {}),
         ...(Array.isArray(q.choices) ? { choices: q.choices } : {}),
+        ...(q.multi_select === true ? { multiSelect: true } : {}),
         ...(typeof q.locked === "boolean" ? { locked: q.locked } : {}),
       };
     });
+  const facts = approvalFacts(p);
+  const jobs = approvalJobs(p.jobs);
   return {
     kind: isQuestionPrompt(p) ? "clarify" : "approval",
     ...text("command"),
     ...text("description"),
+    ...(facts.length ? { facts } : {}),
+    ...(jobs.length ? { jobs } : {}),
     ...text("question"),
     ...(Array.isArray(p.choices) ? { choices: p.choices } : {}),
     ...(typeof p.multi_select === "boolean" ? { multiSelect: p.multi_select } : {}),
@@ -59,6 +70,13 @@ export function readAgentRequest(prompt: unknown): AgentRequest {
     ...(typeof p.expiresAt === "number" ? { expiresAt: p.expiresAt } : {}),
   };
 }
+
+/** Hermes reads several answers to one question from a JSON list, and any other text as one answer. */
+export const answerText = (chosen: string[], typed: string) =>
+  chosen.length ? JSON.stringify([...chosen, typed.trim()].filter(Boolean)) : typed.trim();
+
+/** "already": Hermes had an answer, from here or another device, or stopped waiting for one. */
+export type AnswerOutcome = "sent" | "already";
 
 export interface RequestChoice {
   value: string;

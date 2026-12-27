@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
+import type { AnswerOutcome } from "./agentRequest";
 import { attentionItemKey, keepOrder, type AttentionItem } from "./attentionItems";
 import { useCommandRisk } from "./CommandRisk";
 import { RequestAnswer, type LockClarifyOutcome } from "./RequestAnswer";
@@ -31,8 +32,12 @@ export interface AttentionInboxSheetProps {
   connected?: boolean;
   onClose: () => void;
   onJumpToSession: (sessionId: string) => void;
-  onRespondApproval: (item: AttentionItem, choice: string) => Promise<void>;
-  onRespondClarify: (item: AttentionItem, answer: string) => Promise<void>;
+  onRespondApproval: (
+    item: AttentionItem,
+    choice: string,
+    include?: number[],
+  ) => Promise<AnswerOutcome>;
+  onRespondClarify: (item: AttentionItem, answer: string) => Promise<AnswerOutcome>;
   onLockClarify?: (
     item: AttentionItem,
     questionId: string,
@@ -65,8 +70,12 @@ function AttentionItemCard({
   item: AttentionItem;
   headingRef: Ref<ViewRef>;
   onJumpToSession: (sessionId: string) => void;
-  onRespondApproval: (item: AttentionItem, choice: string) => Promise<void>;
-  onRespondClarify: (item: AttentionItem, answer: string) => Promise<void>;
+  onRespondApproval: (
+    item: AttentionItem,
+    choice: string,
+    include?: number[],
+  ) => Promise<AnswerOutcome>;
+  onRespondClarify: (item: AttentionItem, answer: string) => Promise<AnswerOutcome>;
   onLockClarify?: (
     item: AttentionItem,
     questionId: string,
@@ -180,7 +189,7 @@ function AttentionItemCard({
         request={item}
         risk={risk}
         disabled={checking || !isAuthoritative}
-        onApprove={(choice) => onRespondApproval(item, choice)}
+        onApprove={(choice, include) => onRespondApproval(item, choice, include)}
         onAnswer={(answer) => onRespondClarify(item, answer)}
         onLock={onLockClarify && ((questionId, answer) => onLockClarify(item, questionId, answer))}
       />
@@ -382,8 +391,8 @@ export function AttentionInboxSheet({
                   item={item}
                   headingRef={heading(key)}
                   onJumpToSession={onJumpToSession}
-                  onRespondApproval={(item, choice) =>
-                    answer(item, () => onRespondApproval(item, choice))
+                  onRespondApproval={(item, choice, include) =>
+                    answer(item, () => onRespondApproval(item, choice, include))
                   }
                   onRespondClarify={(item, text) =>
                     answer(item, () => onRespondClarify(item, text))

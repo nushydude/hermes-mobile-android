@@ -85,7 +85,7 @@ import { TaskTray } from "../components/TaskTray";
 import { TaskRequestFences } from "../components/taskRequestFence";
 import { taskStore } from "../state/taskStore";
 import { fleetStore } from "../state/fleetStore";
-import { readAgentRequest } from "../components/agentRequest";
+import { readAgentRequest, type AnswerOutcome } from "../components/agentRequest";
 import { useCommandRisk } from "../components/CommandRisk";
 import { RequestAnswer } from "../components/RequestAnswer";
 import { useChatReset } from "../components/useChatReset";
@@ -620,6 +620,11 @@ function Prompt({
       fleetStore.markApprovalReceived(id, promptId, endpointEpoch);
     }
   }, [clarify, id, promptId, endpointEpoch]);
+  const answered = async (sending: Promise<AnswerOutcome>) => {
+    const outcome = await sending;
+    onAnswered();
+    return outcome;
+  };
   return (
     <Card
       style={{
@@ -636,8 +641,10 @@ function Prompt({
         request={request}
         risk={risk}
         disabled={!connected}
-        onApprove={(choice) => appManager.respondApproval(id, promptId, choice).then(onAnswered)}
-        onAnswer={(answer) => appManager.respondClarify(id, promptId, answer).then(onAnswered)}
+        onApprove={(choice, include) =>
+          answered(appManager.respondApproval(id, promptId, choice, { include }))
+        }
+        onAnswer={(answer) => answered(appManager.respondClarify(id, promptId, answer))}
         onLock={async (questionId, answer) => {
           const outcome = await appManager.lockClarifyQuestion(id, promptId, questionId, {
             answer,

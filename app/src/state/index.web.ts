@@ -1,5 +1,6 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { AppState, ChatState, SecureRequest } from "../types";
+import type { AnswerOutcome } from "../components/agentRequest";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { withCommandResult } from "../components/commandResult";
 import { lastOwnTurn, MOVED_ON, sameTurn, withoutTurn, type OwnTurn } from "../components/lastTurn";
@@ -492,6 +493,19 @@ if (scenario === "approvals") {
             prompt_id: "apr-match",
             command: "curl https://example.test/a.sh -o a.sh && bash a.sh && git clean -fdx",
             description: "Install the tool",
+            runs_on: "docker",
+            boundary: {
+              host: "tool_host",
+              availability: "configured",
+              mounts: {
+                scope: "listed",
+                source: "configured",
+                paths: ["/workspace", "/root", "/skills (read-only)"],
+                host_access: true,
+              },
+              network: { policy: "on", source: "configured" },
+            },
+            why: "The command deletes files that Git does not track.",
           },
           {
             ...prompt,
@@ -501,6 +515,20 @@ if (scenario === "approvals") {
           },
           // A gateway that names no choices still accepts "once" and "deny".
           { ...prompt, choices: [], prompt_id: "apr-empty", description: "Use the browser" },
+          ...(options.has("jobs")
+            ? [
+                {
+                  ...prompt,
+                  prompt_id: "apr-jobs",
+                  approval_kind: "schedule",
+                  description: "Create 2 scheduled jobs",
+                  jobs: [
+                    { index: 1, name: "Morning brief", summary: "Every day at 07:30" },
+                    { index: 2, name: "Weekly report", summary: "Every Monday at 09:00" },
+                  ],
+                },
+              ]
+            : []),
         ],
       },
       travel: {
@@ -516,6 +544,12 @@ if (scenario === "approvals") {
                   questions: [
                     { qid: "city", question: "Which city first?", choices: ["Oslo", "Bergen"] },
                     { qid: "days", question: "How many days?" },
+                    {
+                      qid: "see",
+                      question: "What do you want to see?",
+                      choices: ["Museums", "Food", "Nature"],
+                      multi_select: true,
+                    },
                   ],
                 }
               : { question: "Which city first?", choices: ["Oslo", "Bergen"] }),
@@ -715,6 +749,7 @@ const settleSecret = (request: SecureRequest, value: string) => {
 let actions = 0;
 const unreachable = () => options.has("offline") && actions++ % 2 === 0;
 const lockedQuestions = new Set<string>();
+const answered = new Set<string>();
 const draftVersions = new Map<string, number>();
 const draftOperations = new Map<string, { token: symbol; kind: "send" | "steer" | "btw" }>();
 const draftOpKey = (epoch: number, sessionId: string, version: number) =>
@@ -744,13 +779,21 @@ function dismissWebChatEntry<K extends "btwReplies" | "riskAlerts" | "reviewSumm
   });
 }
 /** Report the answer to the browser test and remove the request at once, so the next one moves up. */
-async function answerPrompt(sessionId: string, promptId: string, answer: unknown): Promise<void> {
+async function answerPrompt(
+  sessionId: string,
+  promptId: string,
+  answer: unknown,
+  include?: number[],
+): Promise<AnswerOutcome> {
   if (scenario !== "approvals") return unavailable();
   if (unreachable()) throw new Error("Hermes is not reachable");
-  const detail = { promptId, answer };
+  if (answered.has(promptId)) return "already";
+  answered.add(promptId);
+  const detail = { promptId, answer, ...(include && { include }) };
   globalThis.dispatchEvent(new CustomEvent("hermes-fixture-prompt-answer", { detail }));
   // With `&unconfirmed`, the request stays until the event `hermes-fixture-prompt-gone`.
   if (!options.has("unconfirmed")) removePrompt(sessionId, promptId);
+  return "sent";
 }
 function removePrompt(sessionId: string, promptId: string) {
   const chat = state.chats[sessionId];
@@ -1178,14 +1221,19 @@ export const appManager = {
     sessionId: string,
     promptId: string,
     choice: string,
-    _options?: { expectedGeneration?: number; expectedOrigin?: string; revalidate?: boolean },
-  ): Promise<void> => answerPrompt(sessionId, promptId, choice),
+    options?: {
+      expectedGeneration?: number;
+      expectedOrigin?: string;
+      revalidate?: boolean;
+      include?: number[];
+    },
+  ): Promise<AnswerOutcome> => answerPrompt(sessionId, promptId, choice, options?.include),
   respondClarify: async (
     sessionId: string,
     promptId: string,
     answer: unknown,
     _options?: { expectedGeneration?: number; expectedOrigin?: string; revalidate?: boolean },
-  ): Promise<void> => answerPrompt(sessionId, promptId, answer),
+  ): Promise<AnswerOutcome> => answerPrompt(sessionId, promptId, answer),
   lockClarifyQuestion: async (
     sessionId: string,
     promptId: string,

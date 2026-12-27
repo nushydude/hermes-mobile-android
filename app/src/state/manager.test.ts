@@ -5902,6 +5902,58 @@ describe("AUD-601 authoritative cross-session approval and clarify", () => {
   });
 });
 
+it("answers a request once, wherever it is answered, and again only after a failed try", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  client.getSession = () => undefined;
+  client.refreshSession = async (session_id: string) => ({
+    session_id,
+    execution_generation: 1,
+    prompts: [
+      { prompt_id: "p", choices: ["once", "deny"], jobs: [{ index: 1 }, { index: 2 }] },
+      { prompt_id: "q", kind: "clarify", question: "Which?" },
+    ],
+  });
+  const sent: any[] = [];
+  let reply: (params: any) => Promise<unknown>;
+  client.request = async (method: string, params: any) => {
+    if (!method.endsWith(".respond")) return {};
+    sent.push([method, params.prompt_id, params.choice ?? params.answer, params.include]);
+    return reply(params);
+  };
+
+  // The first try fails, so the next one is sent.
+  reply = async () => Promise.reject(new Error("offline"));
+  await expect(manager.respondApproval("s", "p", "once", { include: [2] })).rejects.toThrow(
+    "offline",
+  );
+  let release!: (value: unknown) => void;
+  reply = () => new Promise((resolve) => (release = resolve));
+  const allowed = manager.respondApproval("s", "p", "once", { include: [2] });
+  await flush();
+  // An alert denies the same request while the answer is on its way.
+  const data = { origin: "https://example.test", session: "s", prompt: "p", generation: "1" };
+  const denied = manager.denyNotificationApproval(data);
+  await flush();
+  release({ status: "resolved", prompt_id: "p" });
+  expect(await allowed).toBe("sent");
+  expect(await denied).toBe("settled");
+  expect(await manager.respondApproval("s", "p", "deny")).toBe("already");
+  const once = ["approval.respond", "p", "once", [2]];
+  expect(sent).toEqual([once, once]);
+
+  // Another device was first.
+  sent.length = 0;
+  reply = async () => ({ status: "already_resolved", prompt_id: "q" });
+  expect(await manager.respondClarify("s", "q", "Oslo")).toBe("already");
+  expect(sent).toEqual([["clarify.respond", "q", "Oslo", undefined]]);
+  manager.dispose();
+});
+
 describe("AUD-604 draft version ownership and operation locking", () => {
   it("prevents concurrent send/steer/btw on the same draft version, clears owned draft across navigation, and keeps newer edits", async () => {
     mocks.secure.set("hermes.baseUrl", "https://example.test");

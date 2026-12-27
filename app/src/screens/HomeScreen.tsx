@@ -1469,10 +1469,11 @@ function HomeContent({
           setAttentionOpen(false);
           void appManager.openSession(sid).catch(() => {});
         }}
-        onRespondApproval={async (item, choice) => {
+        onRespondApproval={async (item, choice, include) => {
           const epoch = endpointEpoch;
           appManager.assertEndpointEpoch(epoch);
-          await appManager.respondApproval(item.sessionId, item.promptId, choice, {
+          const outcome = await appManager.respondApproval(item.sessionId, item.promptId, choice, {
+            include,
             expectedGeneration: item.executionGeneration,
             expectedOrigin: item.origin ?? appManager.getConfiguredOrigin(),
             revalidate: true,
@@ -1480,11 +1481,12 @@ function HomeContent({
           if (appManager.getEndpointEpoch() === epoch) {
             await fleetStore.refresh(epoch);
           }
+          return outcome;
         }}
         onRespondClarify={async (item, answer) => {
           const epoch = endpointEpoch;
           appManager.assertEndpointEpoch(epoch);
-          await appManager.respondClarify(item.sessionId, item.promptId, answer, {
+          const outcome = await appManager.respondClarify(item.sessionId, item.promptId, answer, {
             expectedGeneration: item.executionGeneration,
             expectedOrigin: item.origin ?? appManager.getConfiguredOrigin(),
             revalidate: true,
@@ -1492,6 +1494,7 @@ function HomeContent({
           if (appManager.getEndpointEpoch() === epoch) {
             await fleetStore.refresh(epoch);
           }
+          return outcome;
         }}
         onLockClarify={async (item, qid, answer) => {
           const epoch = endpointEpoch;

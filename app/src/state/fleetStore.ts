@@ -1,7 +1,7 @@
 import { describeError } from "../components/describeError";
 import { useSyncExternalStore } from "react";
 import { appManager } from "./index";
-import { readAgentRequest } from "../components/agentRequest";
+import { readAgentRequest, type AgentRequest } from "../components/agentRequest";
 import { MAX_APPROVAL_SESSIONS } from "../components/alertCoverage";
 
 export interface FleetRosterCounts {
@@ -25,7 +25,9 @@ export interface FleetApprovalItem {
   question?: string;
   choices?: unknown[];
   multi_select?: boolean;
-  questions?: Array<{ id?: string; question: string; choices?: unknown[]; locked?: boolean }>;
+  questions?: AgentRequest["questions"];
+  facts?: AgentRequest["facts"];
+  jobs?: AgentRequest["jobs"];
   execution_generation?: number;
   origin?: string;
   source?: "canonical" | "legacy";
@@ -157,7 +159,7 @@ function parseApprovals(
     const promptId = typeof promptIdRaw === "string" ? promptIdRaw.trim() : "";
     if (!sessionId || !promptId) continue;
 
-    const { kind, questions } = readAgentRequest(row);
+    const { kind, questions, facts, jobs } = readAgentRequest(row);
     const item: FleetApprovalItem = {
       session_id: sessionId,
       prompt_id: promptId,
@@ -183,6 +185,8 @@ function parseApprovals(
     if (typeof row.multi_select === "boolean") item.multi_select = row.multi_select;
 
     if (questions) item.questions = questions;
+    if (facts) item.facts = facts;
+    if (jobs) item.jobs = jobs;
 
     if (
       typeof row.execution_generation === "number" &&

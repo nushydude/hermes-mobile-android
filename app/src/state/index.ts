@@ -40,7 +40,7 @@ import { limitedText, ResponseTooLargeError } from "./voiceHttp";
 import { maxImageDataLength } from "../components/images";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
 import { canDenyFromAlert, isSettled } from "../notificationCore";
-import { isQuestionPrompt } from "../components/agentRequest";
+import { isQuestionPrompt, type AnswerOutcome } from "../components/agentRequest";
 import { MOST_SECURE_REQUESTS } from "../components/secureRequest";
 import { withCommandResult } from "../components/commandResult";
 import { describeError } from "../components/describeError";
@@ -3577,8 +3577,8 @@ export class AppManager {
     if (isSettled(data, snapshot)) return "settled";
     if (!canDenyFromAlert(data, origin, snapshot))
       throw new Error("This request cannot be denied from its alert");
-    await timeout(
-      client.request("approval.respond", {
+    const outcome = await timeout(
+      this.answerOnce(client, "approval.respond", {
         session_id: data.session,
         execution_generation: snapshot.execution_generation,
         prompt_id: data.prompt,
@@ -3586,8 +3586,28 @@ export class AppManager {
       }),
     );
     this.assertEndpointEpoch(epoch);
-    return "denied";
+    return outcome === "sent" ? "denied" : "settled";
   };
+  /** By request. Chat, the Inbox and an alert can each still show one that has its answer. */
+  private readonly answers = new Map<string, Promise<AnswerOutcome>>();
+  private answerOnce(
+    client: CanonicalClient,
+    method: "approval.respond" | "clarify.respond",
+    params: { session_id: string; prompt_id: string; [name: string]: unknown },
+  ): Promise<AnswerOutcome> {
+    const key = JSON.stringify([this.endpointEpoch, params.session_id, params.prompt_id]);
+    const earlier = this.answers.get(key);
+    if (earlier) return earlier.then(() => "already");
+    const sending = client
+      .request(method, params)
+      .then((result): AnswerOutcome =>
+        asObject(result).status === "already_resolved" ? "already" : "sent",
+      );
+    this.answers.set(key, sending);
+    // Hermes answers a second try with "already" when the first one did arrive.
+    sending.catch(() => this.answers.delete(key));
+    return sending;
+  }
   private async resolveAuthoritativePrompt(
     sessionId: string,
     promptId: string,
@@ -3703,8 +3723,10 @@ export class AppManager {
       expectedGeneration?: number;
       expectedOrigin?: string;
       revalidate?: boolean;
+      /** The scheduled jobs to keep, by number. Hermes refuses an allow without them if it listed jobs. */
+      include?: number[];
     },
-  ): Promise<void> => {
+  ): Promise<AnswerOutcome> => {
     const { client, epoch, canonicalSessionId, executionGeneration, prompt } =
       await this.resolveAuthoritativePrompt(sessionId, promptId, "approval", options);
     if (typeof executionGeneration !== "number" || !Number.isInteger(executionGeneration)) {
@@ -3718,13 +3740,15 @@ export class AppManager {
       typeof prompt.prompt_id === "string" && prompt.prompt_id.trim()
         ? prompt.prompt_id.trim()
         : promptId;
-    await client.request("approval.respond", {
+    const outcome = await this.answerOnce(client, "approval.respond", {
       session_id: canonicalSessionId,
       execution_generation: executionGeneration,
       prompt_id: authoritativePromptId,
       choice,
+      ...(options?.include ? { include: options.include } : {}),
     });
     this.assertEndpointEpoch(epoch);
+    return outcome;
   };
   respondClarify = async (
     sessionId: string,
@@ -3735,7 +3759,7 @@ export class AppManager {
       expectedOrigin?: string;
       revalidate?: boolean;
     },
-  ): Promise<void> => {
+  ): Promise<AnswerOutcome> => {
     const { client, epoch, canonicalSessionId, executionGeneration, prompt } =
       await this.resolveAuthoritativePrompt(sessionId, promptId, "clarify", options);
     if (typeof executionGeneration !== "number" || !Number.isInteger(executionGeneration)) {
@@ -3745,13 +3769,14 @@ export class AppManager {
       typeof prompt.prompt_id === "string" && prompt.prompt_id.trim()
         ? prompt.prompt_id.trim()
         : promptId;
-    await client.request("clarify.respond", {
+    const outcome = await this.answerOnce(client, "clarify.respond", {
       session_id: canonicalSessionId,
       execution_generation: executionGeneration,
       prompt_id: authoritativePromptId,
       answer,
     });
     this.assertEndpointEpoch(epoch);
+    return outcome;
   };
   lockClarifyQuestion = async (
     sessionId: string,

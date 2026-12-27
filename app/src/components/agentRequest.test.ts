@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalChoices, readAgentRequest, requestChoices } from "./agentRequest";
+import { answerText, approvalChoices, readAgentRequest, requestChoices } from "./agentRequest";
 import { visibleText } from "./agentText";
 
 describe("approvalChoices", () => {
@@ -59,6 +59,16 @@ describe("readAgentRequest", () => {
     expect(readAgentRequest({ questions: [{ question: "Which?" }] }).kind).toBe("clarify");
   });
 
+  it("reads what Hermes says beside the command, and the jobs", () => {
+    expect(
+      readAgentRequest({ why: "It deletes files.", jobs: [{ index: 1, name: "Brief" }] }),
+    ).toEqual({
+      kind: "approval",
+      facts: [{ label: "Why Hermes asks", value: "It deletes files." }],
+      jobs: [{ index: 1, name: "Brief", summary: "" }],
+    });
+  });
+
   it("reads a question and a set of questions", () => {
     expect(readAgentRequest({ question: "Which?", multi_select: true })).toEqual({
       kind: "clarify",
@@ -69,16 +79,23 @@ describe("readAgentRequest", () => {
       readAgentRequest({
         type: "clarify.request",
         questions: [
-          { qid: "a", question: "One?", choices: ["x"], locked: true },
+          { qid: "a", question: "One?", choices: ["x"], locked: true, multi_select: true },
           { id: "b" },
           null,
         ],
       }),
     ).toEqual({
       kind: "clarify",
-      questions: [{ id: "a", question: "One?", choices: ["x"], locked: true }],
+      questions: [{ id: "a", question: "One?", choices: ["x"], multiSelect: true, locked: true }],
     });
   });
+});
+
+it("sends several chosen answers as the list that Hermes reads", () => {
+  expect(answerText([], " Oslo, by train ")).toBe("Oslo, by train");
+  expect(answerText(["Food, drink"], "")).toBe('["Food, drink"]');
+  expect(answerText(["Museums", "Food"], " Boats ")).toBe('["Museums","Food","Boats"]');
+  expect(answerText([], "  ")).toBe("");
 });
 
 it("shows characters that would reorder a command", () => {

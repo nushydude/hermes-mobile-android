@@ -2502,13 +2502,58 @@ test("an answer that Hermes does not confirm can be sent again after five second
   await expect(sent).toHaveCount(0);
   await expect(once.first()).toBeEnabled();
   await once.first().click();
-  await expect(sent).toHaveCount(1);
+  // Hermes had the first answer.
+  await expect(page.getByText(/^Hermes no longer needs an answer/)).toHaveCount(1);
   await page.evaluate(() => {
     const detail = { sessionId: "design", promptId: "apr-match" };
     dispatchEvent(new CustomEvent("hermes-fixture-prompt-gone", { detail }));
   });
   await expect(once).toHaveCount(2);
-  await expect(sent).toHaveCount(0);
+  await expect(page.getByText(/^Hermes no longer needs an answer/)).toHaveCount(0);
+});
+
+test("an approval says where it runs and why, and creates only the chosen jobs", async ({
+  page,
+}) => {
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-prompt-answer", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const place of ["Chat", "Inbox"]) {
+    answers.length = 0;
+    await page.goto("/?scenario=approvals&jobs");
+    if (place === "Inbox") await page.getByRole("button", { name: /Open attention inbox/ }).click();
+    else await openDesign(page);
+    const root = place === "Inbox" ? page.getByRole("dialog") : page;
+    await expect(
+      root.getByText("Runs on: A Docker container that can reach files of the PC. With network"),
+    ).toBeVisible();
+    await expect(
+      root.getByText(/it:\s+• \/workspace\s+• \/root\s+• 1 that it can only read$/),
+    ).toBeVisible();
+    await expect(
+      root.getByText("Why Hermes asks: The command deletes files that Git does not track."),
+    ).toBeVisible();
+
+    const brief = root.getByRole("checkbox", { name: "Morning brief. Every day at 07:30" });
+    const report = root.getByRole("checkbox", { name: /^Weekly report/ });
+    const allow = root.getByRole("button", { name: "Allow once" }).last();
+    await expect(brief).toBeChecked();
+    await brief.click();
+    await report.click();
+    await expect(allow).toBeDisabled();
+    await expect(root.getByRole("button", { name: "Deny" }).last()).toBeEnabled();
+    await report.click();
+    await expect(brief).not.toBeChecked();
+    await afterDoubleTapTime(page);
+    await allow.click();
+    await expect(report).toHaveCount(0);
+    expect(answers).toEqual([{ promptId: "apr-jobs", answer: "once", include: [2] }]);
+  }
 });
 
 test("a set of questions is locked one by one, or answered at once", async ({ page }) => {
@@ -2527,7 +2572,7 @@ test("a set of questions is locked one by one, or answered at once", async ({ pa
     else await page.getByRole("button", { name: /Open Travel planning/ }).click();
     const root = place === "Inbox" ? page.getByRole("dialog") : page;
     const lock = root.getByRole("button", { name: "Lock" });
-    await expect(lock).toHaveCount(2);
+    await expect(lock).toHaveCount(3);
     await expect(lock.first()).toBeDisabled();
     await root.getByRole("button", { name: "Oslo" }).click();
     await lock.first().click();
@@ -2535,10 +2580,18 @@ test("a set of questions is locked one by one, or answered at once", async ({ pa
     await expect(root.getByText("Locked", { exact: true })).toHaveCount(0);
     await afterDoubleTapTime(page);
     await lock.first().click();
-    await expect(root.getByText("Answer locked · 1 question remaining")).toBeVisible();
+    await expect(root.getByText("Answer locked · 2 questions remaining")).toBeVisible();
     await expect(root.getByText("Locked", { exact: true })).toBeVisible();
-    await expect(lock).toHaveCount(1);
+    await expect(lock).toHaveCount(2);
     await root.getByRole("textbox", { name: "Answer for question 2" }).fill("Three");
+    await afterDoubleTapTime(page);
+    await lock.first().click();
+    await expect(root.getByRole("alert").getByText("Hermes is not reachable")).toBeVisible();
+    await afterDoubleTapTime(page);
+    await lock.first().click();
+    await expect(lock).toHaveCount(1);
+    for (const name of ["Museums", "Food", "Nature", "✓ Food"])
+      await root.getByRole("button", { name, exact: true }).click();
     await afterDoubleTapTime(page);
     await lock.click();
     await expect(root.getByRole("alert").getByText("Hermes is not reachable")).toBeVisible();
@@ -2549,6 +2602,7 @@ test("a set of questions is locked one by one, or answered at once", async ({ pa
     expect(answers).toEqual([
       { promptId: "ask-1", questionId: "city", answer: "Oslo" },
       { promptId: "ask-1", questionId: "days", answer: "Three" },
+      { promptId: "ask-1", questionId: "see", answer: '["Museums","Nature"]' },
     ]);
     if (place === "Chat")
       await expect(
@@ -2563,9 +2617,10 @@ test("a set of questions is locked one by one, or answered at once", async ({ pa
   await expect(submit).toBeDisabled();
   await page.getByRole("button", { name: "Bergen" }).click();
   await page.getByRole("textbox", { name: "Answer for question 2" }).fill(" Three ");
+  await page.getByRole("button", { name: "Food", exact: true }).click();
   await submit.click();
   await expect(submit).toHaveCount(0);
-  const answer = "Which city first?: Bergen\nHow many days?: Three";
+  const answer = "Which city first?: Bergen\nHow many days?: Three\nWhat do you want to see?: Food";
   expect(answers).toEqual([{ promptId: "ask-1", answer }]);
 });
 

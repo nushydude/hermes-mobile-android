@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { Platform, StyleSheet, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
 import {
+  answerText,
   approvalChoices,
   requestChoices,
   type AgentRequest,
+  type AnswerOutcome,
   type ApprovalChoice,
 } from "./agentRequest";
 import { visibleText } from "./agentText";
@@ -43,14 +45,15 @@ export function RequestAnswer({
   risk: CommandRiskNotice;
   /** The request cannot be answered now. */
   disabled: boolean;
-  onApprove: (choice: string) => Promise<void>;
+  /** With the jobs to keep, when the request lists jobs. */
+  onApprove: (choice: string, include?: number[]) => Promise<AnswerOutcome>;
   /** An empty answer skips the question. */
-  onAnswer: (answer: string) => Promise<void>;
+  onAnswer: (answer: string) => Promise<AnswerOutcome>;
   onLock?: (questionId: string, answer: string) => Promise<LockClarifyOutcome | void>;
 }) {
   // The button that is being sent, or "sent" once Hermes accepted the answer.
   const [sending, setSending] = useState<string | null>(null);
-  const [sent, setSent] = useState(false);
+  const [sent, setSent] = useState<AnswerOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
   // A second tap can arrive before the disabled state is drawn.
   const busyRef = useRef(false);
@@ -62,12 +65,12 @@ export function RequestAnswer({
     [],
   );
 
-  const run = async (button: string, send: () => Promise<boolean>) => {
+  const run: Controls["run"] = async (button, send) => {
     if (busyRef.current || disabled || isSecondTap()) return;
     busyRef.current = true;
     setSending(button);
     setError(null);
-    let answered = false;
+    let answered: AnswerOutcome | null = null;
     try {
       answered = await send();
     } catch (reason) {
@@ -79,12 +82,12 @@ export function RequestAnswer({
     else
       timer.current = setTimeout(() => {
         busyRef.current = false;
-        setSent(false);
+        setSent(null);
       }, SENT_MS);
   };
   const controls: Controls = {
     sending,
-    disabled: disabled || sent || sending !== null,
+    disabled: disabled || !!sent || sending !== null,
     run,
     fail: setError,
   };
@@ -101,7 +104,9 @@ export function RequestAnswer({
       )}
       {sent && (
         <Text accessibilityLiveRegion="polite" style={ui.muted}>
-          Sent. Waiting for Hermes to confirm.
+          {sent === "sent"
+            ? "Sent. Waiting for Hermes to confirm."
+            : "Hermes no longer needs an answer to this. It already had one, or stopped waiting."}
         </Text>
       )}
       {!!error && (
@@ -116,8 +121,8 @@ export function RequestAnswer({
 interface Controls {
   sending: string | null;
   disabled: boolean;
-  /** Runs once at a time. The function says whether the whole request is answered. */
-  run: (button: string, send: () => Promise<boolean>) => Promise<void>;
+  /** Runs once at a time. The function gives null when the request still needs an answer. */
+  run: (button: string, send: () => Promise<AnswerOutcome | null>) => Promise<void>;
   fail: (message: string) => void;
 }
 
@@ -130,23 +135,23 @@ function Approval({
   request: AgentRequest;
   risk: CommandRiskNotice;
   controls: Controls;
-  onApprove: (choice: string) => Promise<void>;
+  onApprove: (choice: string, include?: number[]) => Promise<AnswerOutcome>;
 }) {
   const [confirming, setConfirming] = useState<ApprovalChoice | null>(null);
   useBack(!!confirming, () => setConfirming(null));
   const choices = approvalChoices(request.choices);
+  const jobs = request.jobs ?? [];
+  const [dropped, setDropped] = useState<number[]>([]);
+  const kept = jobs.map(({ index }) => index).filter((index) => !dropped.includes(index));
   const send = ({ value }: ApprovalChoice) =>
-    void run(value, async () => {
-      await onApprove(value);
-      return true;
-    });
+    void run(value, () => onApprove(value, jobs.length && value !== "deny" ? kept : undefined));
   const button = (choice: ApprovalChoice, onPress: () => void) => (
     <Button
       key={choice.value}
       label={sending === choice.value ? "Sending…" : visibleText(choice.label)}
       // A high-risk command gets no answer that stands out.
       secondary={!choice.once || risk.level === "high"}
-      disabled={disabled}
+      disabled={disabled || (jobs.length > 0 && !kept.length && choice.value !== "deny")}
       onPress={onPress}
     />
   );
@@ -170,6 +175,39 @@ function Approval({
           <CommandRisk risk={risk} />
         </>
       )}
+      {jobs.map(({ index, name, summary }) => {
+        const keep = !dropped.includes(index);
+        return (
+          <Pressable
+            key={index}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: keep, disabled }}
+            aria-checked={keep}
+            accessibilityLabel={visibleText(`${name}. ${summary}`)}
+            disabled={disabled}
+            onPress={() =>
+              setDropped((old) => (keep ? [...old, index] : old.filter((other) => other !== index)))
+            }
+            style={styles.job}
+          >
+            <Ionicons
+              name={keep ? "checkbox" : "square-outline"}
+              size={22}
+              color={keep ? colors.accent : colors.muted}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={ui.text}>{visibleText(name)}</Text>
+              {!!summary && <Text style={ui.muted}>{visibleText(summary)}</Text>}
+            </View>
+          </Pressable>
+        );
+      })}
+      {request.facts?.map(({ label, value }) => (
+        <Text key={label} selectable style={ui.muted}>
+          <Text style={styles.factLabel}>{label}: </Text>
+          {visibleText(value)}
+        </Text>
+      ))}
       {confirming ? (
         <View accessibilityLiveRegion="polite" style={styles.confirm}>
           <Text style={styles.confirmTitle}>
@@ -223,20 +261,15 @@ function Question({
 }: {
   request: AgentRequest;
   controls: Controls;
-  onAnswer: (answer: string) => Promise<void>;
+  onAnswer: (answer: string) => Promise<AnswerOutcome>;
 }) {
   const [answer, setAnswer] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const only = request.questions?.[0];
   const choices = requestChoices(request.choices?.length ? request.choices : only?.choices);
-  const reply = [...(request.multiSelect ? selected : []), answer.trim()]
-    .filter(Boolean)
-    .join(", ");
-  const send = (button: string, value: string) =>
-    void run(button, async () => {
-      await onAnswer(value);
-      return true;
-    });
+  const multiSelect = request.multiSelect ?? only?.multiSelect;
+  const reply = answerText(multiSelect ? selected : [], answer);
+  const send = (button: string, value: string) => void run(button, () => onAnswer(value));
   return (
     <>
       <Text selectable style={ui.text}>
@@ -259,7 +292,7 @@ function Question({
                 secondary={!chosen}
                 disabled={disabled}
                 onPress={() => {
-                  if (!request.multiSelect) return send(`choice:${value}`, value);
+                  if (!multiSelect) return send(`choice:${value}`, value);
                   setSelected((old) =>
                     chosen ? old.filter((other) => other !== value) : [...old, value],
                   );
@@ -303,10 +336,12 @@ function QuestionSet({
 }: {
   request: AgentRequest;
   controls: Controls;
-  onAnswer: (answer: string) => Promise<void>;
+  onAnswer: (answer: string) => Promise<AnswerOutcome>;
   onLock?: (questionId: string, answer: string) => Promise<LockClarifyOutcome | void>;
 }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  // Only of questions that take several choices.
+  const [picks, setPicks] = useState<Record<string, string[]>>({});
   const [lockedHere, setLockedHere] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
   const questions = (request.questions ?? []).map((question, index) => ({
@@ -315,7 +350,7 @@ function QuestionSet({
   }));
   const combined = questions
     .map(({ key, question }) => {
-      const value = (answers[key] ?? "").trim();
+      const value = [...(picks[key] ?? []), (answers[key] ?? "").trim()].filter(Boolean).join(", ");
       return value ? `${question}: ${value}` : "";
     })
     .filter(Boolean)
@@ -324,7 +359,7 @@ function QuestionSet({
     void run(`lock:${key}`, async () => {
       setFeedback(null);
       const outcome = await onLock!(key, value);
-      if (!outcome) return false;
+      if (!outcome) return null;
       if (outcome.expired) fail("This question prompt has expired and could not be locked.");
       else if (!outcome.locked) fail("Could not lock answer. Revalidate or open chat.");
       else {
@@ -338,12 +373,14 @@ function QuestionSet({
               : "All questions locked.",
         );
       }
-      return false;
+      return null;
     });
   return (
     <View style={styles.set}>
-      {questions.map(({ key, id, question, choices, locked }, index) => {
+      {questions.map(({ key, id, question, choices, multiSelect, locked }, index) => {
         const value = answers[key] ?? "";
+        const picked = picks[key] ?? [];
+        const reply = answerText(picked, value);
         const isLocked = locked || lockedHere.includes(key);
         const setValue = (text: string) => setAnswers((old) => ({ ...old, [key]: text }));
         const options = requestChoices(choices);
@@ -363,15 +400,26 @@ function QuestionSet({
             </View>
             {options.length > 0 && !isLocked && (
               <View style={styles.choices}>
-                {options.map((choice) => (
-                  <Button
-                    key={choice.value}
-                    label={visibleText(choice.label)}
-                    secondary={value !== choice.value}
-                    disabled={disabled}
-                    onPress={() => setValue(choice.value)}
-                  />
-                ))}
+                {options.map((choice) => {
+                  const chosen = multiSelect
+                    ? picked.includes(choice.value)
+                    : value === choice.value;
+                  return (
+                    <Button
+                      key={choice.value}
+                      label={`${multiSelect && chosen ? "✓ " : ""}${visibleText(choice.label)}`}
+                      secondary={!chosen}
+                      disabled={disabled}
+                      onPress={() => {
+                        if (!multiSelect) return setValue(choice.value);
+                        const next = chosen
+                          ? picked.filter((other) => other !== choice.value)
+                          : [...picked, choice.value];
+                        setPicks((old) => ({ ...old, [key]: next }));
+                      }}
+                    />
+                  );
+                })}
               </View>
             )}
             {!isLocked && (
@@ -389,8 +437,8 @@ function QuestionSet({
                   <Button
                     label={sending === `lock:${key}` ? "Locking…" : "Lock"}
                     secondary
-                    disabled={disabled || !value.trim()}
-                    onPress={() => lock(key, value.trim())}
+                    disabled={disabled || !reply}
+                    onPress={() => lock(key, reply)}
                   />
                 )}
               </View>
@@ -401,12 +449,7 @@ function QuestionSet({
       <Button
         label={sending === "answers" ? "Sending…" : "Submit answers"}
         disabled={disabled || !combined}
-        onPress={() =>
-          void run("answers", async () => {
-            await onAnswer(combined);
-            return true;
-          })
-        }
+        onPress={() => void run("answers", () => onAnswer(combined))}
       />
       {!!feedback && <Text style={styles.feedback}>{feedback}</Text>}
     </View>
@@ -424,6 +467,8 @@ const styles = StyleSheet.create({
   command: { ...box, padding: 11 },
   commandText: { color: colors.text, fontFamily: MONO_FONT, fontSize: 13, lineHeight: 19 },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  job: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 48 },
+  factLabel: { fontWeight: "700" },
   hint: { color: colors.muted, fontSize: 12 },
   confirm: { ...box, borderColor: colors.warning, padding: 11 },
   confirmTitle: { color: colors.warning, fontSize: 15, fontWeight: "700" },
