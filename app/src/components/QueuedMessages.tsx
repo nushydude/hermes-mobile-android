@@ -230,6 +230,13 @@ export function QueuedMessages({
                     onPress={() =>
                       void appManager
                         .cancelQueued(sessionId, admission)
+                        .then((started) => {
+                          if (started)
+                            Alert.alert(
+                              "Hermes had already started",
+                              "This message had just left the queue, so Hermes stopped working on it. What it had done by then stays done.",
+                            );
+                        })
                         .catch(report("Could not cancel"))
                     }
                   />

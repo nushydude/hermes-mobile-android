@@ -86,6 +86,14 @@ export function historyRowKey(value: unknown): string | undefined {
   return `${row.row_kind === "compaction" ? "compaction" : "row"}:${row.row_id}`;
 }
 
+/** The messages that the chat shows. `archived` marks those of which Hermes has only a summary. */
+export function historyRows({ display_messages: shown, messages }: Record<string, any>): unknown[] {
+  const all: unknown[] = Array.isArray(messages) ? messages : [];
+  if (!Array.isArray(shown)) return all;
+  const archived = new Set(all.filter((row) => obj(row).archived).map((row) => obj(row).row_id));
+  if (!archived.size) return shown;
+  return shown.map((row) => (archived.has(obj(row).row_id) ? { ...row, archived: true } : row));
+}
 export function snapshotChat(
   snapshot: Snapshot,
   previous = emptyChat(),
@@ -97,11 +105,7 @@ export function snapshotChat(
     !s.running ||
     (previous.snapshot !== null &&
       previous.snapshot.execution_generation !== snapshot.execution_generation);
-  const rows = Array.isArray(s.display_messages)
-    ? s.display_messages
-    : Array.isArray(s.messages)
-      ? s.messages
-      : [];
+  const rows = historyRows(s);
   // Transcript rows live in `chat.messages`; avoid duplicating them inside `chat.snapshot`
   // so SQLite persistence and memory stay ~2x smaller.
   const { display_messages: _dm, messages: _m, ...leanSnapshot } = s;

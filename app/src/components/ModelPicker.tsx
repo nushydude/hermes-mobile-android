@@ -61,6 +61,7 @@ export function ModelPicker({
       {allowDefault && (
         <Pressable
           accessibilityRole="radio"
+          accessibilityLabel={defaultLabel}
           accessibilityState={{ checked: selected === null }}
           onPress={() => onSelect(null)}
           style={{ minHeight: 48, justifyContent: "center" }}
@@ -96,10 +97,14 @@ export function ModelPicker({
             const key = modelFavouriteKey(option);
             const isFavourite = favouriteSet.has(key);
             const isSelected = sameModel(selected, option);
+            const about = [option.providerName, option.provider, option.reason]
+              .filter(Boolean)
+              .join(" · ");
             return (
               <View style={{ flexDirection: "row", alignItems: "center" }}>
                 <Pressable
                   accessibilityRole="radio"
+                  accessibilityLabel={`${option.model}. ${about}`}
                   accessibilityState={{
                     checked: isSelected,
                     disabled: option.disabled,
@@ -118,11 +123,7 @@ export function ModelPicker({
                     {isSelected ? "✓ " : ""}
                     {option.model}
                   </Text>
-                  <Text style={ui.muted}>
-                    {option.providerName}
-                    {option.provider ? ` · ${option.provider}` : ""}
-                    {option.reason ? ` · ${option.reason}` : ""}
-                  </Text>
+                  <Text style={ui.muted}>{about}</Text>
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"

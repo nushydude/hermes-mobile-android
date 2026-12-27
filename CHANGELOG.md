@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Clearer small texts (BL-115):** Home says "3 need you". When Hermes had just started a message that you cancel, the app says that it stopped the work. Changes shows what a renamed file was called before. A screen reader no longer reads a tick before the name of a choice. Undo no longer shows for a message that Hermes keeps only in a summary.
 - **Folders with @ (BL-123):** A folder that you tap is in the message at once, in the form that Hermes reads. Before, you had to tap **This folder** as well, or Hermes got only its name. **This folder** now also shows for an empty folder.
 - **Web addresses are links (BL-116):** An address such as `https://example.com` in a message is now a link without extra marks. Links to an IPv6 address open too.
 - **Steadier speed test (BL-122):** The test that long commands get their risk line quickly now measures the work of the app and not the time that passes, so a busy PC no longer makes it fail.

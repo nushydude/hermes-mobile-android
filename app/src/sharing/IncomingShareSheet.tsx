@@ -313,6 +313,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
           >
             <Pressable
               accessibilityRole="radio"
+              accessibilityLabel="New chat · gateway defaults"
               accessibilityState={{
                 checked: target === "new",
                 disabled: busy || state.connection !== "ready",
@@ -337,6 +338,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
                 <Pressable
                   key={row.id}
                   accessibilityRole="radio"
+                  accessibilityLabel={row.title || "Untitled chat"}
                   accessibilityState={{ checked: target === row.id, disabled: busy }}
                   disabled={busy}
                   onPress={() => setTarget(row.id)}

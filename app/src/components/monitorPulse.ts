@@ -67,6 +67,8 @@ function latestRunningTool(chat: ChatState | undefined): string {
   return "";
 }
 
+export const needYou = (count: number) => `${count} ${count === 1 ? "needs" : "need"} you`;
+
 function formatAnonymousCounts(urgentCount: number, runningCount: number): string {
   const parts: string[] = [];
   if (urgentCount > 0) parts.push(`${urgentCount} waiting`);
@@ -145,7 +147,7 @@ export function formatMonitorPulse(
       };
     }
     const counts: string[] = [];
-    if (urgentCount > 0) counts.push(`${urgentCount} needs you`);
+    if (urgentCount > 0) counts.push(needYou(urgentCount));
     if (runningCount > 0) counts.push(`${runningCount} running`);
     return {
       title,
@@ -158,8 +160,8 @@ export function formatMonitorPulse(
   if (urgentCount > 0) {
     const title =
       runningCount > 0
-        ? `Hermes · ${urgentCount} needs you · ${runningCount} running`
-        : `Hermes · ${urgentCount} needs you`;
+        ? `Hermes · ${needYou(urgentCount)} · ${runningCount} running`
+        : `Hermes · ${needYou(urgentCount)}`;
     if (!showTitles) {
       return {
         title,

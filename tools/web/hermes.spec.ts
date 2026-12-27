@@ -1832,6 +1832,15 @@ test("cancels, steers and discards queued messages", async ({ page }) => {
   await dialog.getByRole("button", { name: "Discard" }).click();
   await expect(discard).toHaveCount(0);
   expect(resolved).toEqual([{ session_id: "design", admission_id: "q9", execution_generation: 2 }]);
+
+  // Hermes took this one just before the second try.
+  await action("Cancel. Draft the agenda").click();
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await action("Cancel. Draft the agenda").click();
+  await expect(
+    dialog.getByText("This message had just left the queue", { exact: false }),
+  ).toBeVisible();
+  await dialog.getByRole("button", { name: "OK" }).click();
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(
     "Keep this draft",
   );
@@ -2602,7 +2611,7 @@ test("a set of questions is locked one by one, or answered at once", async ({ pa
     await afterDoubleTapTime(page);
     await lock.first().click();
     await expect(lock).toHaveCount(1);
-    for (const name of ["Museums", "Food", "Nature", "✓ Food"])
+    for (const name of ["Museums", "Food", "Nature", "Food"])
       await root.getByRole("button", { name, exact: true }).click();
     await afterDoubleTapTime(page);
     await lock.click();

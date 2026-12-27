@@ -40,10 +40,12 @@ export function typedText(content: unknown): { text: string; sendable: boolean }
 export function lastOwnTurn(rows: readonly unknown[]): OwnTurn | null {
   let newest: number | undefined;
   for (let index = rows.length - 1; index >= 0; index--) {
-    const { role, row_id, row_kind, display_kind, text: shown, content } = object(rows[index]);
+    const row = object(rows[index]);
+    const { role, row_id, row_kind, display_kind, text: shown, content } = row;
     // Hermes has only a summary of what came before this.
     if (row_kind === "compaction") return null;
     if (role !== "user" || !Number.isSafeInteger(row_id)) continue;
+    if (row.archived) return null;
     newest ??= row_id as number;
     if (display_kind && display_kind !== "steer" && display_kind !== "skill_invocation") continue;
     const { text, sendable } = typedText(shown ?? content);

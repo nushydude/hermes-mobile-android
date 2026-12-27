@@ -6767,6 +6767,31 @@ describe("taking back the last turn", () => {
     mocks.wire = [];
   });
 
+  it("knows which messages Hermes has only in its summary, also after reading them again", async () => {
+    const full = rows.map((row) => ({ ...row, timestamp: 1, tokens: 2 }));
+    const { manager, client } = await opened(full, {
+      display_messages: rows,
+      messages: rows.map((row) => ({ ...row, archived: row.row_id === 3 })),
+    });
+    const shown = manager.getState().chats.s.messages;
+    expect(shown[2]).toMatchObject({ row_id: 3, tokens: 2, archived: true });
+    expect(shown[0]).not.toHaveProperty("archived");
+    await expect(manager.undoLastTurn("s", turn)).rejects.toThrow("has just changed");
+    expect(client.mutate).not.toHaveBeenCalled();
+  });
+  it("says whether a cancelled message had started", async () => {
+    const { manager } = await opened();
+    const cancel = (receipt: object) => {
+      manager.request = vi.fn(async () => receipt) as any;
+      return manager.cancelQueued("s", "a");
+    };
+    expect(await cancel({ status: "terminal", outcome: "cancelled" })).toBe(false);
+    expect(await cancel({ status: "started", execution_generation: 7 })).toBe(true);
+    const ended = { status: "terminal", execution_generation: 7 };
+    expect(await cancel({ ...ended, outcome: "interrupted" })).toBe(true);
+    // It was done before the tap, so nothing was stopped.
+    expect(await cancel({ ...ended, outcome: "completed" })).toBe(false);
+  });
   it("removes the turn and puts its whole text in front of the draft", async () => {
     const { manager, client, said, draft } = await opened();
     manager.setDraft("s", "A thought");

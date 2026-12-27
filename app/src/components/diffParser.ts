@@ -125,11 +125,14 @@ export function parseUnifiedDiff(raw: string): DiffFile[] {
         line.startsWith("deleted file mode ") ||
         line.startsWith("similarity index ") ||
         line.startsWith("dissimilarity index ") ||
-        line.startsWith("copy from ") ||
         line.startsWith("copy to ") ||
-        line.startsWith("rename from ") ||
         line.startsWith("rename to ")
       ) {
+        continue;
+      }
+      const [, how, from] = /^(copy|rename) from "?(.+?)"?$/.exec(line) ?? [];
+      if (from) {
+        pushLine({ kind: "meta", text: `${how === "copy" ? "Copied" : "Renamed"} from ${from}` });
         continue;
       }
       if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) {
@@ -189,5 +192,8 @@ export function parseUnifiedDiff(raw: string): DiffFile[] {
     newLeft -= 1;
   }
 
+  // Such as an empty new file, or one that only became executable.
+  for (const file of files)
+    if (!file.lines.length) file.lines.push({ kind: "meta", text: "No lines changed" });
   return files;
 }

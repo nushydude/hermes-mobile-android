@@ -189,7 +189,7 @@ describe("formatMonitorPulse", () => {
       },
     });
     expect(pulse).toEqual({
-      title: "Hermes · 2 needs you · 1 running",
+      title: "Hermes · 2 need you · 1 running",
       body: "DB migration · Waiting for your approval or answer.",
       urgentCount: 2,
       runningCount: 1,
@@ -275,7 +275,7 @@ describe("formatMonitorPulse", () => {
       secureRequest: { id: 1, method: "sudo", params: { command: "rm -r /srv" } },
       secureWaiting: 1,
     });
-    expect(pulse.title).toBe("Hermes · 3 needs you");
+    expect(pulse.title).toBe("Hermes · 3 need you");
     expect(pulse.body).not.toContain("rm -r");
   });
 });

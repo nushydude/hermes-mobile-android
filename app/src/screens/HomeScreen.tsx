@@ -51,7 +51,7 @@ import {
 } from "../components/sessionFilters";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import { clearWidget, showInWidget, stopWidgetUpdates } from "../components/widgetSnapshot";
-import { formatMonitorPulse } from "../components/monitorPulse";
+import { formatMonitorPulse, needYou } from "../components/monitorPulse";
 import { buildSinceYouLeft } from "../components/sinceYouLeft";
 import {
   clearSinceYouLeftHistory,
@@ -835,7 +835,7 @@ function HomeContent({
               <Text style={{ color: colors.muted, fontSize: 12 }}>
                 {workingCount > 0 ? `${workingCount} working` : ""}
                 {workingCount > 0 && attentionCount > 0 ? "  ·  " : ""}
-                {attentionCount > 0 ? `${attentionCount} needs you` : ""}
+                {attentionCount > 0 ? needYou(attentionCount) : ""}
               </Text>
             )}
           </View>
@@ -1969,6 +1969,7 @@ function ChoiceOption({
   return (
     <Pressable
       accessibilityRole="radio"
+      accessibilityLabel={label}
       accessibilityState={{ checked }}
       onPress={onPress}
       style={{

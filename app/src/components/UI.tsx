@@ -8,6 +8,7 @@ export function Button({
   onPress,
   secondary = false,
   disabled = false,
+  chosen,
 }: {
   label: string;
   /** What the button belongs to, for a screen reader, when several buttons have the same label. */
@@ -15,12 +16,14 @@ export function Button({
   onPress: () => void;
   secondary?: boolean;
   disabled?: boolean;
+  /** For a button that is one of several answers which can be on or off. */
+  chosen?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={about ? `${label}. ${about}` : label}
-      accessibilityState={{ disabled }}
+      accessibilityState={{ disabled, selected: chosen }}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
@@ -30,7 +33,10 @@ export function Button({
         pressed && { opacity: 0.7 },
       ]}
     >
-      <Text style={[styles.buttonText, secondary && { color: colors.text }]}>{label}</Text>
+      <Text style={[styles.buttonText, secondary && { color: colors.text }]}>
+        {chosen ? "✓ " : ""}
+        {label}
+      </Text>
     </Pressable>
   );
 }

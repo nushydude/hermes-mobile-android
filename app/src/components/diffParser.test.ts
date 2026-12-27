@@ -189,6 +189,34 @@ describe("parseUnifiedDiff", () => {
     expect(files[0].lines[2]).toEqual({ kind: "del", text: "-- old comment", oldLine: 2 });
   });
 
+  it("says what happened to a file without changed lines", () => {
+    const raw = [
+      "diff --git a/old name.ts b/new.ts",
+      "similarity index 100%",
+      'rename from "old name.ts"',
+      "rename to new.ts",
+      "diff --git a/run.sh b/run.sh",
+      "old mode 100644",
+      "new mode 100755",
+      "diff --git a/a/x.ts b/a/y.ts",
+      "similarity index 90%",
+      "rename from a/x.ts",
+      "rename to a/y.ts",
+      "--- a/a/x.ts",
+      "+++ b/a/y.ts",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    ].join("\n");
+    const files = parseUnifiedDiff(raw);
+    expect(files.map(({ path, lines }) => [path, lines[0].text, lines.length])).toEqual([
+      ["new.ts", "Renamed from old name.ts", 1],
+      ["run.sh", "No lines changed", 1],
+      ["a/y.ts", "Renamed from a/x.ts", 4],
+    ]);
+    expect(files[2]).toMatchObject({ additions: 1, deletions: 1 });
+  });
+
   it("keeps a lone carriage return inside its line", () => {
     const [file] = parseUnifiedDiff("@@ -1,2 +1,2 @@\n-50%\r100%\n+done\n next");
     expect(file.lines.map(({ text }) => text).slice(1)).toEqual(["50%\r100%", "done", "next"]);

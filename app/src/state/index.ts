@@ -24,6 +24,7 @@ import {
   compactActivity,
   emptyChat,
   historyRowKey,
+  historyRows,
   mergeSessions,
   reduceEvent,
   snapshotChat,
@@ -2242,6 +2243,8 @@ export class AppManager {
             const existing = displayed.get(historyRowKey(row));
             if (!existing) return row;
             if (asObject(row).truncated) return existing;
+            // Only a snapshot says this.
+            if (asObject(existing).archived) row = { ...asObject(row), archived: true };
             if (
               initial &&
               !reset &&
@@ -3492,7 +3495,7 @@ export class AppManager {
       this.assertEndpointEpoch(epoch);
       if (snapshot.running) throw new Error(WORKING);
       const stored: unknown[] = snapshot.messages ?? [];
-      const turn = lastOwnTurn(snapshot.display_messages ?? stored);
+      const turn = lastOwnTurn(historyRows(snapshot));
       if (!turn || !sameTurn(turn, seen)) throw new Error(MOVED_ON);
       const { rowId } = turn;
       const row = asObject(stored.find((item) => asObject(item).row_id === rowId));
@@ -3983,8 +3986,15 @@ export class AppManager {
       release?.();
     }
   };
-  cancelQueued = (sessionId: string, admissionId: string) =>
-    this.request("prompt.cancel", { session_id: sessionId, admission_id: admissionId });
+  /** Whether Hermes had already started the message, and so interrupted it. */
+  cancelQueued = async (sessionId: string, admissionId: string): Promise<boolean> => {
+    const receipt = await this.request("prompt.cancel", {
+      session_id: sessionId,
+      admission_id: admissionId,
+    });
+    const { status, outcome } = asObject(receipt);
+    return status === "started" || outcome === "interrupted";
+  };
   steerQueued = (sessionId: string, admissionId: string) =>
     this.request("prompt.steer_queued", { session_id: sessionId, admission_id: admissionId });
   replaceQueued = (sessionId: string, admissionId: string, text: string) =>

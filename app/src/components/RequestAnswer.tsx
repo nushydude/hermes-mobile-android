@@ -284,11 +284,8 @@ function Question({
             return (
               <Button
                 key={value}
-                label={
-                  sending === `choice:${value}`
-                    ? "Sending…"
-                    : `${chosen ? "✓ " : ""}${visibleText(label)}`
-                }
+                label={sending === `choice:${value}` ? "Sending…" : visibleText(label)}
+                chosen={multiSelect ? chosen : undefined}
                 secondary={!chosen}
                 disabled={disabled}
                 onPress={() => {
@@ -407,7 +404,8 @@ function QuestionSet({
                   return (
                     <Button
                       key={choice.value}
-                      label={`${multiSelect && chosen ? "✓ " : ""}${visibleText(choice.label)}`}
+                      label={visibleText(choice.label)}
+                      chosen={multiSelect ? chosen : undefined}
                       secondary={!chosen}
                       disabled={disabled}
                       onPress={() => {

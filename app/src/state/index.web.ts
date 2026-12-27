@@ -1271,10 +1271,11 @@ export const appManager = {
     _path: string,
     _kind: "pdf" | "file",
   ): Promise<unknown> => unavailable(),
-  cancelQueued: async (_sessionId: string, admission_id: string) => {
+  cancelQueued: async (_sessionId: string, admission_id: string): Promise<boolean> => {
     if (scenario !== "queued-edit") return unavailable();
     if (unreachable()) throw new Error("Hermes is not reachable");
     setQueue((pending) => pending.filter((row) => row.admission_id !== admission_id));
+    return admission_id === "q1"; // as if Hermes had just taken the first one
   },
   discardOutbox: async (id: string) => {
     const { outbox } = state;

@@ -40,6 +40,10 @@ describe("lastOwnTurn", () => {
     const summary = { row_kind: "compaction", role: "system", row_id: 5, text: "Summary" };
     expect(lastOwnTurn([user(1, "Old"), summary, hermes(6)])).toBeNull();
     expect(lastOwnTurn([summary, user(6, "New")])?.rowId).toBe(6);
+    // Hermes can also keep the newest messages only in its summary.
+    expect(lastOwnTurn([user(1, "Old"), user(6, "New", { archived: true }), hermes(7)])).toBeNull();
+    expect(lastOwnTurn([user(1, "Old", { archived: true }), user(6, "New")])?.rowId).toBe(6);
+    expect(lastOwnTurn([user(6, "New"), { ...hermes(7), archived: true }])?.rowId).toBe(6);
   });
 });
 
