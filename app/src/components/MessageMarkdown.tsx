@@ -327,7 +327,8 @@ function buildMarkdownRules(
   };
 }
 
-const markdownIt = MarkdownIt({ typographer: true, linkify: true });
+// Without `typographer`, which draws `--` as a dash and other quotes, also in a command or an address.
+const markdownIt = MarkdownIt({ linkify: true });
 // Only what starts with http, https or mailto. A file such as README.md also looks like a web address.
 markdownIt.linkify.set({ fuzzyLink: false, fuzzyEmail: false }).add("//", null).add("ftp:", null);
 // Decoded, the letters of an address could look like those of another host.

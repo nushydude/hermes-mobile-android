@@ -29,7 +29,7 @@ function parseMarkdownImagesAndLinks(markdown: string): {
   links: ExtractedAstLink[];
   hasBlockquote: boolean;
 } {
-  const md = new MarkdownIt({ typographer: true });
+  const md = new MarkdownIt({ linkify: true });
   const tokens = md.parse(markdown, {});
   const images: ExtractedAstImage[] = [];
   const links: ExtractedAstLink[] = [];

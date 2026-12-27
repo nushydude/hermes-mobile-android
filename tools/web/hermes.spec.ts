@@ -1417,6 +1417,11 @@ test("renders dark-theme markdown blockquotes, inline code, links, and tables wi
 
   const quotedText = page.getByText("Use the ");
   await expect(quotedText).toBeVisible();
+  // A command can stand in plain text, and it is copied as it is drawn.
+  await expect(
+    page.getByText('Run git checkout -- it\'s.md, then say "done" (c)...'),
+  ).toBeVisible();
+  await expect(page.getByText("https://pc.invalid/it's--here", { exact: true })).toBeVisible();
 
   const assistantColors = await quotedText.evaluate((el) => {
     const textColor = getComputedStyle(el).color;
