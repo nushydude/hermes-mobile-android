@@ -75,6 +75,7 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-136 | P3 | perf | sharing | S | done | Upload each image of a share only once | `app/src/sharing/IncomingShareSheet.tsx`; 2026-12-27: Checked with unit tests and the browser preview, not on a phone. |
 | BL-135 | P2 | security | app-state | S | done | Erase the pictures that Android kept together with the gateway | `app/src/temporaryFiles.ts`; 2026-12-27: Checked with unit tests, not on a phone. |
 | BL-134 | P2 | security | sharing | S | done | Refuse a share that names a private file of this app | `SharePolicy.kt` in `app/modules/hermes-sharing`; 2026-12-27: Checked with Android unit tests, not on a phone. |
 | BL-133 | P2 | bug | notifications | S | done | Send no PC alert for the turns of child agents | `tools/notifications/plugin/phone-notify/__init__.py`; 2026-12-27: Checked with the tests of the hook and against the Hermes source. The installed hook is a copy, so copy the phone-notify folder again. |

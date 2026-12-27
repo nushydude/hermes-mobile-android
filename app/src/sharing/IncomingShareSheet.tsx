@@ -22,8 +22,9 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
     [error, setError] = useState("");
   const flight = useRef<object | null>(null),
     abort = useRef<AbortController | null>(null);
-  /** The references of files that the PC has already, so that another try does not copy them again. */
+  /** What the PC has already, so that another try does not copy it again. */
   const attached = useRef(new Map<string, string>());
+  const uploaded = useRef(new Map<string, { path: string; mime: string }>());
   useEffect(
     () => () => {
       abort.current?.abort();
@@ -175,15 +176,20 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
           );
           copies.push(copy);
           if (copy.size > 25 * 1024 * 1024) throw Error("An image exceeds 25 MB.");
-          const base64 = await copy.base64();
-          check();
-          const uploaded = await appManager.uploadImage(
-            `data:${mime};base64,${base64}`,
-            source.name,
-            request.signal,
-          );
-          check();
-          images.push({ uri: copy.uri, path: uploaded.path, mime: uploaded.mime });
+          const key = JSON.stringify([epoch, source.uri]);
+          let sent = uploaded.current.get(key);
+          if (!sent) {
+            const base64 = await copy.base64();
+            check();
+            sent = await appManager.uploadImage(
+              `data:${mime};base64,${base64}`,
+              source.name,
+              request.signal,
+            );
+            uploaded.current.set(key, sent);
+            check();
+          }
+          images.push({ uri: copy.uri, path: sent.path, mime: sent.mime });
         }
         for (const { uri, name, size } of item.files) {
           const key = JSON.stringify([epoch, destination, uri]);

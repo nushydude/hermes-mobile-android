@@ -3896,7 +3896,7 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
         id: `00000000-0000-4000-8000-00000000000${number}`,
         text,
         images: images.map((name) => ({
-          uri: `data:image/png;base64,${png}`,
+          uri: `data:image/png;name=${name};base64,${png}`,
           name,
           mime: "image/png",
           size: 64,
@@ -3907,7 +3907,7 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
       },
     );
   await share(1, "A walk along the river");
-  await share(2, "", ["map.png"]);
+  await share(2, "", ["map.png", "harbour.png"]);
   const sheet = page.getByRole("dialog").filter({ hasText: "Shared with Hermes" });
   await expect(sheet.getByRole("heading", { name: "Shared with Hermes (2)" })).toBeVisible();
   await expectUsableControls(page);
@@ -3928,7 +3928,7 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
   const message = page.getByRole("textbox", { name: "Message", exact: true });
   await expect(message).toHaveValue("A walk along the Saône");
 
-  // The second share starts a new chat. Its image uploads there, and only once.
+  // The second share starts a new chat. Each of its images uploads there, and only once.
   await expect(sheet.getByRole("heading", { name: "Shared with Hermes" })).toBeVisible();
   await expect(sheet.getByRole("img", { name: "map.png" })).toBeVisible();
   await expect(add).toBeDisabled();
@@ -3943,16 +3943,19 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
   await add.click();
   await sheet.getByRole("button", { name: "Cancel preparation" }).click();
   await expect(add).toBeEnabled();
+  expect(await asked()).toEqual([["create", {}]]);
+  await add.click();
+  await goOn("upload");
+  await expect.poll(asked).toEqual([["upload", { filename: "map.png", mime: "image/png" }]]);
+  await goOn("upload");
+  await expect(sheet.getByText("Hermes is not reachable")).toBeVisible();
   await add.click();
   await goOn("upload");
   await expect(sheet).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Remove image 1" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Remove image 2" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Remove image 2" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove image 3" })).toHaveCount(0);
   await expect(message).toHaveValue("");
-  expect(await asked()).toEqual([
-    ["create", {}],
-    ["upload", { filename: "map.png", mime: "image/png" }],
-  ]);
+  expect(await asked()).toEqual([["upload", { filename: "harbour.png", mime: "image/png" }]]);
 
   // A share that came incomplete says so, and goes only after a question.
   await share(3, "Half a page", [], { error: "One image could not be read." });
