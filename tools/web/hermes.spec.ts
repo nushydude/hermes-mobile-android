@@ -1513,6 +1513,20 @@ test("opens a link only when its text says where it leads, or after asking", asy
   expect(await opened()).toHaveLength(2);
 });
 
+/** The browser has no text size setting that the app follows. Later text needs another call. */
+const doubleText = (page: Page) =>
+  page.evaluate(() => {
+    const sizes = [...document.querySelectorAll<HTMLElement>("*:not([data-doubled])")].map((el) => {
+      const { fontSize, lineHeight } = getComputedStyle(el);
+      return [el, parseFloat(fontSize) * 2, parseFloat(lineHeight) * 2] as const;
+    });
+    for (const [el, size, line] of sizes) {
+      el.dataset.doubled = "";
+      el.style.fontSize = `${size}px`;
+      if (line) el.style.lineHeight = `${line}px`;
+    }
+  });
+
 test("keeps a third of the space for messages with a long queue, large text and a keyboard", async ({
   page,
 }) => {
@@ -1527,21 +1541,6 @@ test("keeps a third of the space for messages with a long queue, large text and 
   await expect(page.getByText(/^Queued: /)).toHaveCount(5);
   const banner = page.getByText("Browser preview · synthetic data"); // not on a phone
   await banner.evaluate((el) => (el.style.display = "none"));
-  // The browser has no text size setting that the app follows. Later text needs another call.
-  const doubleText = () =>
-    page.evaluate(() => {
-      const sizes = [...document.querySelectorAll<HTMLElement>("*:not([data-doubled])")].map(
-        (el) => {
-          const { fontSize, lineHeight } = getComputedStyle(el);
-          return [el, parseFloat(fontSize) * 2, parseFloat(lineHeight) * 2] as const;
-        },
-      );
-      for (const [el, size, line] of sizes) {
-        el.dataset.doubled = "";
-        el.style.fontSize = `${size}px`;
-        if (line) el.style.lineHeight = `${line}px`;
-      }
-    });
   const box = async (locator: Locator) => (await locator.boundingBox())!;
   const list = page.getByTestId("chat-messages");
   const expectSpace = async (input: Locator) => {
@@ -1549,19 +1548,40 @@ test("keeps a third of the space for messages with a long queue, large text and 
     const { y, height: inputHeight } = await box(input);
     expect(y + inputHeight).toBeLessThanOrEqual(height);
   };
-  await doubleText();
+  await doubleText(page);
   await expectSpace(page.getByRole("textbox", { name: "Message" }));
   // The queue scrolls in what is left. Its last message shows, not only the button that opened it.
   await expect(page.getByText("Queued: Print the plan")).toBeInViewport();
 
   await page.getByRole("button", { name: /^Edit/ }).last().click();
   const edit = page.getByRole("textbox", { name: "Queued message" });
-  await doubleText();
+  await doubleText(page);
   await expectSpace(edit);
   await edit.fill(Array.from({ length: 8 }, (_, n) => `Line ${n + 1}`).join("\n"));
-  await doubleText();
+  await doubleText(page);
   await expectSpace(edit);
   await expect(page.getByRole("button", { name: "Cancel edit" })).toBeInViewport();
+});
+
+test("keeps a third of the space for messages below a tall notice with large text", async ({
+  page,
+}) => {
+  const height = 592;
+  await page.setViewportSize({ width: 412, height });
+  await page.goto("/?scenario=not-started");
+  await page.getByRole("button", { name: /^Open New chat, not started/ }).click();
+  await page
+    .getByText("Browser preview · synthetic data")
+    .evaluate((el) => (el.style.display = "none"));
+  await doubleText(page);
+  const list = page.getByTestId("chat-messages");
+  await expect.poll(async () => (await list.boundingBox())!.height).toBeGreaterThan(height / 3);
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeInViewport({ ratio: 1 });
+  // The rest of the notice is a scroll away.
+  const discard = page.getByRole("button", { name: "Discard chat" });
+  await expect(discard).not.toBeInViewport({ ratio: 1 });
+  await discard.scrollIntoViewIfNeeded();
+  await expect(discard).toBeInViewport({ ratio: 1 });
 });
 
 test("Back closes one step at a time in Chat, Home, Settings and Ops", async ({ page }) => {

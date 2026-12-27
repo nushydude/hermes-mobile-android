@@ -1,24 +1,8 @@
-import { useEffect, useState, type ComponentRef, type RefObject } from "react";
-import { Keyboard, TextInput, useWindowDimensions } from "react-native";
+import { useState, type ComponentRef, type RefObject } from "react";
+import { TextInput, useWindowDimensions } from "react-native";
 import { colors } from "../theme";
 import { useRenderCounter } from "../state/conversationDiagnostics";
-
-/** The keyboard covers a part of the window, which keeps its size. */
-function useKeyboardHeight() {
-  // The browser preview has no such measure.
-  const [height, setHeight] = useState(() => Keyboard.metrics?.()?.height ?? 0);
-  useEffect(() => {
-    const shown = Keyboard.addListener("keyboardDidShow", (event) =>
-      setHeight(event.endCoordinates.height),
-    );
-    const hidden = Keyboard.addListener("keyboardDidHide", () => setHeight(0));
-    return () => {
-      shown.remove();
-      hidden.remove();
-    };
-  }, []);
-  return height;
-}
+import { useKeyboardHeight } from "./useKeyboardHeight";
 
 /** A compact draft that grows with its contents, then scrolls for longer edits. */
 export function MessageInput({

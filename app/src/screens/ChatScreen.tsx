@@ -18,6 +18,7 @@ import {
   nextMatchKey,
 } from "../components/chatActions";
 import { actionHaptic } from "../components/haptics";
+import { ChatTools } from "../components/ChatTools";
 import { FollowLatest, isNearBottom } from "../components/followLatest";
 import { longPress } from "../components/longPress";
 import {
@@ -28,6 +29,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import {
   Alert,
@@ -41,6 +43,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
@@ -118,17 +121,21 @@ const timelineKey = (item: TimelineItem) => item.key;
 const timelineStyle = { padding: 18, paddingBottom: 24, flexGrow: 1 };
 const timelineHeaderStyle = { paddingBottom: 14 };
 const timelineFooterStyle = { paddingTop: 10 };
-const headerChip = {
-  flexDirection: "row",
-  alignItems: "center",
-  gap: 6,
-  minHeight: 36,
-  paddingHorizontal: 12,
-  borderRadius: 18,
-  backgroundColor: colors.surface,
-  borderWidth: 1,
-  borderColor: colors.border,
-} as const;
+/** What stands above the messages. It scrolls, so that it cannot take their space. */
+function Notices({ children }: { children: ReactNode }) {
+  const [height, setHeight] = useState(0);
+  const { fontScale } = useWindowDimensions();
+  return (
+    <ScrollView
+      keyboardShouldPersistTaps="handled"
+      persistentScrollbar
+      onContentSizeChange={(_width, next) => setHeight(next)}
+      style={{ flexGrow: 0, flexShrink: 1000, minHeight: Math.min(height, 60 * fontScale) }}
+    >
+      {children}
+    </ScrollView>
+  );
+}
 function TimelineSeparator() {
   // Keep spacing inside each cell so virtual spacers don't add gaps on prepend.
   return <View style={{ height: 14 }} />;
@@ -1819,41 +1826,11 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           </Pressable>
         </View>
         {!isProvisionalSessionId(id) && (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Changes"
-              onPress={() => {
-                actionHaptic();
-                setChangesOpen(true);
-              }}
-              style={{ minHeight: 48, justifyContent: "center" }}
-            >
-              <View style={headerChip}>
-                <Ionicons name="git-compare-outline" size={15} color={colors.accent} />
-                <Text style={{ color: colors.text, fontSize: 13, fontWeight: "600" }}>Changes</Text>
-              </View>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Context X-Ray${usageSummary ? `, ${usageSummary}` : ""}`}
-              onPress={() => {
-                actionHaptic();
-                setContextOpen(true);
-              }}
-              style={{ minHeight: 48, justifyContent: "center", flexShrink: 1 }}
-            >
-              <View style={headerChip}>
-                <Ionicons name="pie-chart-outline" size={15} color={colors.lavender} />
-                <Text
-                  numberOfLines={1}
-                  style={{ color: colors.text, fontSize: 13, fontWeight: "600", flexShrink: 1 }}
-                >
-                  {usageSummary ? `Context · ${usageSummary}` : "Context"}
-                </Text>
-              </View>
-            </Pressable>
-          </View>
+          <ChatTools
+            usage={usageSummary}
+            onChanges={() => setChangesOpen(true)}
+            onContext={() => setContextOpen(true)}
+          />
         )}
       </View>
       {findOpen && (
@@ -1923,113 +1900,115 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           </Text>
         </View>
       )}
-      {!!chat?.prompts.length && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Needs your response. View request"
-          onPress={() => {
-            follow.jump();
-            setBottom(true);
-          }}
-          style={{
-            backgroundColor: colors.warningSurface,
-            minHeight: 48,
-            justifyContent: "center",
-            paddingHorizontal: 12,
-          }}
-        >
-          <Text style={{ color: colors.warning, textAlign: "center" }}>
-            Needs your response · View request ↓
-          </Text>
-        </Pressable>
-      )}
-      {answeredIn === id && !chat?.prompts.length && <NextRequest sessionId={id} />}
-      {state.error && (
-        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
-          <Text style={{ color: colors.warning }}>{state.error}</Text>
-        </Card>
-      )}
-      {!!chat?.createError && (
-        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
-          <Text accessibilityRole="alert" style={{ color: colors.warning }}>
-            Could not start this chat: {chat.createError}
-          </Text>
-          <Button
-            label="Retry starting chat"
-            secondary
-            disabled={state.connection !== "ready"}
-            onPress={() => void appManager.retryCreateSession(id).catch(() => {})}
-          />
-          {state.unsentText && <Button label="Copy draft" secondary onPress={copyDraft} />}
-          <Button
-            label="Discard chat"
-            secondary
+      <Notices>
+        {!!chat?.prompts.length && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Needs your response. View request"
             onPress={() => {
-              const discard = () =>
-                void appManager.discardUnstartedChat(id).catch(() => {
-                  // The manager shows the storage error.
-                });
-              if (!state.unsentText && !attachments.length) return discard();
-              Alert.alert("Discard this chat?", "Its unsent text and images are deleted.", [
-                { text: "Keep", style: "cancel" },
-                { text: "Discard", style: "destructive", onPress: discard },
-              ]);
+              follow.jump();
+              setBottom(true);
             }}
-          />
-        </Card>
-      )}
-      {state.historyOpenError && !(chat?.sessionUnavailable || chat?.localRecovery) && (
-        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
-          <Text accessibilityRole="alert" style={{ color: colors.warning }}>
-            Could not load this chat’s history.
-          </Text>
-          <Button
-            label="Retry loading history"
-            secondary
-            disabled={state.connection !== "ready"}
-            onPress={() => void appManager.openSession(id).catch(() => {})}
-          />
-        </Card>
-      )}
-      {(chat?.sessionUnavailable || chat?.localRecovery) && (
-        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
-          <Text style={{ color: colors.warning }}>
-            {chat?.localRecovery
-              ? "This work is saved on this phone; its session is not in the loaded gateway list."
-              : "This session is no longer available on the gateway. Your saved text is kept on this phone."}
-          </Text>
-          <Button label="Copy draft" secondary onPress={copyDraft} />
-        </Card>
-      )}
-      {!(chat?.sessionUnavailable || chat?.localRecovery || isProvisionalSessionId(id)) &&
-        !chat?.snapshot &&
-        !chat?.messages.length &&
-        state.connection !== "ready" &&
-        !connectionGrace && (
-          <Card>
-            <Text style={ui.muted}>
-              This session's history isn't cached on this phone. Reconnect to Hermes to load it.
+            style={{
+              backgroundColor: colors.warningSurface,
+              minHeight: 48,
+              justifyContent: "center",
+              paddingHorizontal: 12,
+            }}
+          >
+            <Text style={{ color: colors.warning, textAlign: "center" }}>
+              Needs your response · View request ↓
             </Text>
+          </Pressable>
+        )}
+        {answeredIn === id && !chat?.prompts.length && <NextRequest sessionId={id} />}
+        {state.error && (
+          <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+            <Text style={{ color: colors.warning }}>{state.error}</Text>
           </Card>
         )}
-      {(!!chat?.todos?.length || !!chat?.moaStatus || !!chat?.riskAlerts?.length) && (
-        <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 8 }}>
-          <TodoProgressPill todos={chat?.todos} />
-          <MoaProgressPill moaStatus={chat?.moaStatus} />
-          <RiskAlertBanner
-            riskAlerts={chat?.riskAlerts}
-            onDismiss={(alertId) => appManager.dismissRiskAlert(id, alertId)}
+        {!!chat?.createError && (
+          <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+            <Text accessibilityRole="alert" style={{ color: colors.warning }}>
+              Could not start this chat: {chat.createError}
+            </Text>
+            <Button
+              label="Retry starting chat"
+              secondary
+              disabled={state.connection !== "ready"}
+              onPress={() => void appManager.retryCreateSession(id).catch(() => {})}
+            />
+            {state.unsentText && <Button label="Copy draft" secondary onPress={copyDraft} />}
+            <Button
+              label="Discard chat"
+              secondary
+              onPress={() => {
+                const discard = () =>
+                  void appManager.discardUnstartedChat(id).catch(() => {
+                    // The manager shows the storage error.
+                  });
+                if (!state.unsentText && !attachments.length) return discard();
+                Alert.alert("Discard this chat?", "Its unsent text and images are deleted.", [
+                  { text: "Keep", style: "cancel" },
+                  { text: "Discard", style: "destructive", onPress: discard },
+                ]);
+              }}
+            />
+          </Card>
+        )}
+        {state.historyOpenError && !(chat?.sessionUnavailable || chat?.localRecovery) && (
+          <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+            <Text accessibilityRole="alert" style={{ color: colors.warning }}>
+              Could not load this chat’s history.
+            </Text>
+            <Button
+              label="Retry loading history"
+              secondary
+              disabled={state.connection !== "ready"}
+              onPress={() => void appManager.openSession(id).catch(() => {})}
+            />
+          </Card>
+        )}
+        {(chat?.sessionUnavailable || chat?.localRecovery) && (
+          <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+            <Text style={{ color: colors.warning }}>
+              {chat?.localRecovery
+                ? "This work is saved on this phone; its session is not in the loaded gateway list."
+                : "This session is no longer available on the gateway. Your saved text is kept on this phone."}
+            </Text>
+            <Button label="Copy draft" secondary onPress={copyDraft} />
+          </Card>
+        )}
+        {!(chat?.sessionUnavailable || chat?.localRecovery || isProvisionalSessionId(id)) &&
+          !chat?.snapshot &&
+          !chat?.messages.length &&
+          state.connection !== "ready" &&
+          !connectionGrace && (
+            <Card>
+              <Text style={ui.muted}>
+                This session's history isn't cached on this phone. Reconnect to Hermes to load it.
+              </Text>
+            </Card>
+          )}
+        {(!!chat?.todos?.length || !!chat?.moaStatus || !!chat?.riskAlerts?.length) && (
+          <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 8 }}>
+            <TodoProgressPill todos={chat?.todos} />
+            <MoaProgressPill moaStatus={chat?.moaStatus} />
+            <RiskAlertBanner
+              riskAlerts={chat?.riskAlerts}
+              onDismiss={(alertId) => appManager.dismissRiskAlert(id, alertId)}
+            />
+          </View>
+        )}
+        <View style={{ paddingHorizontal: 12 }}>
+          <DisplayPeekCard
+            sessionId={id}
+            endpointEpoch={endpointEpoch}
+            active={state.connection === "ready" && !isProvisionalSessionId(id)}
           />
         </View>
-      )}
-      <View style={{ paddingHorizontal: 12 }}>
-        <DisplayPeekCard
-          sessionId={id}
-          endpointEpoch={endpointEpoch}
-          active={state.connection === "ready" && !isProvisionalSessionId(id)}
-        />
-      </View>
-      {/* A third of the space at least. The notices above the input shrink, and the input is capped. */}
+      </Notices>
+      {/* A third of the space at least. The notices on both sides shrink, and the input is capped. */}
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: "34%" }} testID="chat-messages">
         <MessageLinks chatId={id}>{timeline}</MessageLinks>
         {!items.length &&
