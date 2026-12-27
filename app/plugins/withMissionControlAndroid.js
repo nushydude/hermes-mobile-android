@@ -51,7 +51,9 @@ function buildShortcutsXml(androidPackage = DEFAULT_ANDROID_PACKAGE) {
       android:data="hermesmobile://ops" />
   </shortcut>
   <share-target android:targetClass="${targetClass}">
-    <data android:mimeType="text/plain" />
+    <data android:mimeType="text/*" />
+    <data android:mimeType="application/pdf" />
+    <data android:mimeType="application/json" />
     <data android:mimeType="image/*" />
     <category android:name="${CHAT_CATEGORY}" />
   </share-target>

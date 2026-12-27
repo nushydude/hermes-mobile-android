@@ -116,6 +116,8 @@ import {
 } from "../components/ChatSupervisionBanners";
 import { showError } from "../components/showError";
 import { startImageUpload, useIsUploading } from "../components/imageUpload";
+import { sizeText, withFiles } from "../components/fileAttachments";
+import { pickFile } from "../sharing/phoneFiles";
 import { activityRows, objectKey, type ActivityRow } from "../components/activityRows";
 const EMPTY_ALIAS_DRAFTS: Record<string, string> = {};
 type Obj = Record<string, any>;
@@ -1233,6 +1235,47 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       endUpload();
     }
   }
+  /** A file goes to the PC at once, and the message only names it. */
+  async function attachFile() {
+    const file = await pickFile();
+    if (!file) return;
+    try {
+      const inScope = () => {
+        try {
+          assertAttachmentScope();
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      if (!inScope()) return;
+      const agreed = await new Promise<boolean>((resolve) =>
+        Alert.alert(
+          "Copy this file to the PC?",
+          `${file.name} (${sizeText(file.size)})\n\nHermes keeps the copy. It reads the file when you send your message.`,
+          [
+            { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
+            { text: "Copy", onPress: () => resolve(true) },
+          ],
+        ),
+      );
+      if (!agreed || !inScope()) return;
+      const endUpload = startImageUpload(visit);
+      try {
+        const reference = await appManager.attachFile(id, file);
+        // It belongs to this chat, also if another one is open by now.
+        const owner = appManager.currentSessionId(id);
+        appManager.setDraft(owner, withFiles(appManager.captureDraft(owner).text, [reference]));
+      } catch (e) {
+        if (appManager.getEndpointEpoch() === endpointEpoch && isShown())
+          showError("Could not attach the file", e);
+      } finally {
+        endUpload();
+      }
+    } finally {
+      file.remove();
+    }
+  }
   const historyItems = useMemo(
     () =>
       (chat?.messages ?? [])
@@ -2077,6 +2120,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         setAttachments={setAttachments}
         uploading={uploading}
         attach={attach}
+        attachFile={attachFile}
         isCurrentChat={isCurrentChat}
         openSettings={openSettings}
         changeModel={changeModel}

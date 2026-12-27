@@ -61,6 +61,7 @@ export function ChatComposer({
   setAttachments,
   uploading,
   attach,
+  attachFile,
   isCurrentChat,
   openSettings,
   changeModel,
@@ -80,6 +81,7 @@ export function ChatComposer({
   setAttachments: (value: (current: Attachment[]) => Attachment[]) => void;
   uploading: boolean;
   attach: (camera: boolean) => Promise<unknown>;
+  attachFile: () => Promise<void>;
   isCurrentChat: () => boolean;
   openSettings: () => void;
   changeModel: (payload: { model: string; provider?: string }) => Promise<void>;
@@ -957,6 +959,9 @@ export function ChatComposer({
         onPage={setMenu}
         onPhoto={(camera) =>
           void attach(camera).catch((e) => showError("Could not attach image", e))
+        }
+        onPhoneFile={() =>
+          void attachFile().catch((e) => showError("Could not attach the file", e))
         }
         onCommand={(name) => fillDraft((draft) => withCommand(draft, name))}
         onPrompt={(prompt) => fillDraft((draft) => withPrompt(draft, prompt))}

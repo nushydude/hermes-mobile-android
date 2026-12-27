@@ -104,7 +104,6 @@ test("docs/STATUS.md defines Current capability matrix with verified paths and h
   }
 
   for (const requiredHelper of [
-    /attachDocument.*validateFileAttachment|validateFileAttachment.*attachDocument/,
     /streamingTts\.ts/,
     /placeTriggers\.ts/,
   ]) {

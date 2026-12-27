@@ -250,6 +250,8 @@ an update failure. The owner requested to perform device behaviour testing perso
 - Text/image drafts across navigation/restart; filters/counts including image-only drafts.
 - Growing composer, keyboard, large text, touch targets and TalkBack labels.
 - Camera/gallery and cold/warm Android shares, multiple images, HEIC, offline/cancel recovery and correct recipient.
+- A PDF, a text file and a link shared from other apps, also after a restart without a connection, and **File from
+  this phone** with a file on the phone and one in the cloud. Hermes can read the file that the draft names.
 - Explicit model/provider/reasoning choices, effective effort, deferred change and favourites after restart.
 - Hands-free calibration, speech/pause feedback, automatic exactly-once send, quiet/noisy rooms and fallback.
 - Long wait for a voice reply, matching reply playback, controls, headset routing and background/navigation cleanup.

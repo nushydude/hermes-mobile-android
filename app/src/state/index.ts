@@ -58,6 +58,13 @@ import { canDenyFromAlert, isSettled } from "../notificationCore";
 import { isQuestionPrompt, type AnswerOutcome } from "../components/agentRequest";
 import { MOST_SECURE_REQUESTS } from "../components/secureRequest";
 import { withCommandResult } from "../components/commandResult";
+import {
+  fileForm,
+  isFileReference,
+  MAX_FILE_BYTES,
+  uploadName,
+  type PhoneFile,
+} from "../components/fileAttachments";
 import { SEARCH_LIMIT } from "../components/chatRow";
 import { describeError, WORKING } from "../components/describeError";
 import {
@@ -220,6 +227,9 @@ const id = randomUUID;
 export const IMAGE_TOO_LARGE = "Image too large";
 const PARTLY_REFUSED =
   "Hermes refused it now, but it may have arrived before. Retry does not send it twice.";
+/** The 100,000 characters that the share sheet takes, and the names of ten files on the PC. */
+const MAX_SHARED_TEXT = 200_000;
+const FILE_TOO_LARGE = "The file is too large. Hermes takes up to 16 MB in one file.";
 /** The waits before another try of a chat that the gateway refused, or did not answer for. */
 const LATER_TRIES_MS = [5_000, 30_000, 120_000, 300_000];
 /** How long to wait for Hermes to say what the last turn is, and to take it back. */
@@ -3196,7 +3206,7 @@ export class AppManager {
   ) =>
     this.queueForEndpoint(async () => {
       if (valid && !valid()) throw new Error("Share preparation was cancelled.");
-      if (!/^[a-f0-9-]{36}$/i.test(shareId) || text.length > 100000)
+      if (!/^[a-f0-9-]{36}$/i.test(shareId) || text.length > MAX_SHARED_TEXT)
         throw new Error("This share is invalid or too large.");
       const prior = Object.entries(this.state.chats).find(([, chat]) =>
         chat.importedShareIds?.includes(shareId),
@@ -4768,26 +4778,46 @@ export class AppManager {
       release?.();
     }
   };
-  attachDocument = async (
+  /**
+   * Copies a file of the phone to the PC for one chat. Returns what names it in a message. Hermes
+   * keeps the copy, also if no message uses it.
+   */
+  attachFile = async (
     sessionId: string,
-    path: string,
-    kind: "pdf" | "file",
-  ): Promise<unknown> => {
-    const trimmedPath = path.trim();
-    if (!trimmedPath) throw new Error("Attachment path is required");
+    file: PhoneFile,
+    signal?: AbortSignal,
+  ): Promise<string> => {
     const epoch = this.endpointEpoch;
+    const name = uploadName(file.name);
+    const content = await file.bytes();
+    if (!content.length) throw new Error("The file is empty.");
+    if (content.length > MAX_FILE_BYTES) throw new Error(FILE_TOO_LARGE);
     const resolved = isProvisionalSessionId(sessionId)
       ? await this.resolvePendingCreate(sessionId)
       : sessionId;
     this.assertEndpointEpoch(epoch);
-    const canonical = this.client?.getSession(resolved)?.session_id ?? resolved;
-    const method = kind === "pdf" ? "pdf.attach" : "file.attach";
-    const result = await this.request<unknown>(method, {
-      session_id: canonical,
-      path: trimmedPath,
+    const boundary = `hermes-mobile-${randomUUID()}`;
+    const { status, result } = await this.post(
+      "/api/chat/file-upload",
+      `multipart/form-data; boundary=${boundary}`,
+      fileForm(name, content, boundary),
+      180_000,
+      signal,
+    );
+    if (status === 404 || status === 405)
+      throw new Error("This version of Hermes takes no files from the phone.");
+    if (status === 413) throw new Error(FILE_TOO_LARGE);
+    if (typeof result?.path !== "string") throw new Error("Hermes could not save the file.");
+    const { install_id, path, profile_home } = Object(result.staged_upload);
+    const answer = await this.request<{ ref_text?: unknown }>("file.attach", {
+      session_id: this.client?.getSession(resolved)?.session_id ?? resolved,
+      name,
+      ...(install_id
+        ? { staged_upload: { install_id, path, profile_home } }
+        : { path: result.path }),
     });
-    this.assertEndpointEpoch(epoch);
-    return result;
+    if (!isFileReference(answer?.ref_text)) throw new Error("Hermes could not attach the file.");
+    return answer.ref_text;
   };
   private dismissChatEntry<K extends "btwReplies" | "riskAlerts" | "reviewSummaries">(
     sessionId: string,
@@ -5014,7 +5044,14 @@ export class AppManager {
       throw new Error("Invalid audio");
     return { mime, base64: match[2] };
   };
-  uploadImage = async (dataUrl: string, filename: string, signal?: AbortSignal) => {
+  /** Sends something large, outside the connection. The result is only there if Hermes took it. */
+  private post = async (
+    path: string,
+    type: string,
+    body: string | Uint8Array,
+    timeout: number,
+    signal?: AbortSignal,
+  ): Promise<{ status: number; result?: any }> => {
     const credentials = this.credentials;
     if (!credentials) throw new Error("Configure the gateway first");
     const epoch = this.endpointEpoch,
@@ -5024,37 +5061,55 @@ export class AppManager {
       if (this.endpointEpoch !== epoch) abort();
     });
     signal?.addEventListener("abort", abort, { once: true });
-    const timer = setTimeout(abort, 60000);
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      abort();
+    }, timeout);
+    const check = () => {
+      this.assertEndpointEpoch(epoch);
+      if (controller.signal.aborted) throw new Error("Upload cancelled");
+    };
     try {
-      if (signal?.aborted) throw new Error("Image upload cancelled");
-      const response = await fetch(`${credentials.origin}/api/chat/image-upload`, {
+      if (signal?.aborted) abort();
+      check();
+      const response = await fetch(`${credentials.origin}${path}`, {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${credentials.token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ data_url: dataUrl, filename }),
+        headers: { Authorization: `Bearer ${credentials.token}`, "Content-Type": type },
+        body: body as BodyInit,
         signal: controller.signal,
         redirect: "error",
       });
-      this.assertEndpointEpoch(epoch);
-      if (!response.ok || controller.signal.aborted) throw new Error("Image upload failed");
+      check();
+      if (!response.ok) return { status: response.status };
       const result = JSON.parse(await limitedText(response, 256 * 1024));
-      this.assertEndpointEpoch(epoch);
-      if (
-        controller.signal.aborted ||
-        typeof result.path !== "string" ||
-        !result.path ||
-        result.path.length > 8192 ||
-        !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(result.mime_type)
-      )
-        throw new Error("Invalid image upload response");
-      return { path: result.path as string, mime: result.mime_type as string };
+      check();
+      return { status: response.status, result };
+    } catch (error) {
+      throw late ? new Error("The upload took too long.") : error;
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
       unsubscribe();
     }
+  };
+  uploadImage = async (dataUrl: string, filename: string, signal?: AbortSignal) => {
+    const { result } = await this.post(
+      "/api/chat/image-upload",
+      "application/json",
+      JSON.stringify({ data_url: dataUrl, filename }),
+      60_000,
+      signal,
+    );
+    if (!result) throw new Error("Image upload failed");
+    if (
+      typeof result.path !== "string" ||
+      !result.path ||
+      result.path.length > 8192 ||
+      !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(result.mime_type)
+    )
+      throw new Error("Invalid image upload response");
+    return { path: result.path as string, mime: result.mime_type as string };
   };
   dispose = () => {
     this.forgetLaterTries();

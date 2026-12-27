@@ -20,6 +20,8 @@ import type * as NativeSharing from "./sharing/nativeSharing";
 import type * as WebSharing from "./sharing/nativeSharing.web";
 import type * as NativeImageCopy from "./sharing/sharedImageCopy";
 import type * as WebImageCopy from "./sharing/sharedImageCopy.web";
+import type * as NativePhoneFiles from "./sharing/phoneFiles";
+import type * as WebPhoneFiles from "./sharing/phoneFiles.web";
 import type * as NativeMissionControl from "./components/missionControlNative";
 import type * as WebMissionControl from "./components/missionControlNative.web";
 import type * as NativeTemporaryFiles from "./temporaryFiles";
@@ -85,6 +87,7 @@ export type _OutboundShareParity = AssertAssignable<
 >;
 export type _SharingParity = AssertAssignable<typeof NativeSharing, typeof WebSharing>;
 export type _ImageCopyParity = AssertAssignable<typeof NativeImageCopy, typeof WebImageCopy>;
+export type _PhoneFilesParity = AssertAssignable<typeof NativePhoneFiles, typeof WebPhoneFiles>;
 export type _MissionControlNativeParity = AssertAssignable<
   typeof NativeMissionControl,
   typeof WebMissionControl

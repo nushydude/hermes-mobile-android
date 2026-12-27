@@ -125,10 +125,10 @@ of voice releases it.
 
 ## Android sharing
 
-Intents create reviewable inbox items; they do not execute commands or submit prompts. Image source
-types/signatures and byte limits are checked. Provider work has a 15-second whole-share deadline
+Intents create reviewable inbox items; they do not execute commands or submit prompts. The type, the
+contents and the size of images, PDFs and text files are checked. Provider work has a 15-second whole-share deadline
 and two bounded daemon workers. Timed-out workers cannot commit and clean late staging files.
-Two non-returning providers can occupy both workers. Further image shares can report busy until
+Two non-returning providers can occupy both workers. Further shares with files can report busy until
 a worker returns or the app process restarts. Other inbox and text work can continue.
 Each waiting intent is saved on its own, so one that fails does not hide the others. The owner is told
 about it once.
@@ -138,8 +138,9 @@ also leave 64 MiB of device storage free. A limit rejection keeps previously sav
 to open or discard.
 
 The chooser retains the selected canonical destination, checks navigation/endpoint identity and
-lets the owner edit text. It creates independent preview copies, uploads supported images, and
-checkpoints the combined draft before discarding the native source. Retry uses the import identity
+lets the owner edit text. It creates independent preview copies, uploads supported images, attaches
+documents ([`attachFile`](../app/src/state/index.ts): an upload to the PC, then `file.attach` for the chat,
+which returns the `@file:` reference for the draft), and checkpoints the combined draft before discarding the native source. Retry uses the import identity
 to avoid appending twice. No automatic send. A freshly redelivered OS intent can still produce
 another reviewable item; identical intentional shares are not collapsed by content.
 

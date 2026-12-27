@@ -3688,6 +3688,104 @@ test("sends the images of the draft with a skill, and keeps them for another com
   ]);
 });
 
+test("copies a file of the phone to the PC after a yes, and names it in the draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  // Every other change fails, and the slow ones wait for `goOn`.
+  const asked = await openGateway(page, "&offline&steps");
+  const goOn = () =>
+    page.evaluate(() => {
+      dispatchEvent(new CustomEvent("hermes-fixture-step", { detail: "upload" }));
+    });
+  await openDesign(page);
+  const button = (name: string) => page.getByRole("button", { name });
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await message.fill("Summarise this:");
+  const pick = async (answer: string) => {
+    await afterDoubleTapTime(page);
+    await button("Add to message").click();
+    await expectUsableControls(page);
+    await afterDoubleTapTime(page);
+    await button("File from this phone").click();
+    const question = page.getByRole("dialog").filter({ hasText: "Copy this file to the PC?" });
+    await expect(question).toContainText("Trip to Zürich.pdf (2.3 MB)");
+    await question.getByRole("button", { name: answer, exact: true }).click();
+  };
+  await pick("Cancel");
+  await expect(button("Send message")).toBeEnabled();
+  expect(await asked()).toEqual([]);
+
+  await pick("Copy");
+  await expect(page.getByText("Uploading", { exact: true })).toBeVisible();
+  await expect(button("Send message")).toBeDisabled();
+  await goOn();
+  const failure = page.getByRole("dialog").filter({ hasText: "Could not attach the file" });
+  await expect(failure).toContainText("Hermes is not reachable");
+  await failure.getByRole("button", { name: "OK" }).click();
+  await expect(message).toHaveValue("Summarise this:");
+
+  await pick("Copy");
+  // What is typed meanwhile stays.
+  await message.fill("Summarise this in a table:");
+  await goOn();
+  await expect(message).toHaveValue(
+    "Summarise this in a table:\n@file:attachments/Trip-to-Zurich.pdf ",
+  );
+  await expect(button("Send message")).toBeEnabled();
+  expect(await asked()).toEqual([["attach", { session_id: "design", name: "Trip-to-Zurich.pdf" }]]);
+});
+
+test("copies the documents that another app shares, each one once", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const asked = await openGateway(page, "&offline");
+  await page.evaluate(() => {
+    const file = (name: string, mime: string, size: number, excerpt: string) => ({
+      uri: `data:,${name}`,
+      name,
+      mime,
+      size,
+      excerpt,
+    });
+    const detail = {
+      id: "00000000-0000-4000-8000-000000000001",
+      text: "For the trip",
+      images: [],
+      files: [
+        file("Tickets.pdf", "application/pdf", 2_411_724, ""),
+        file("notes.md", "text/plain", 900, "# Packing list\nTent"),
+      ],
+      createdAt: 1,
+      chat: "travel",
+    };
+    dispatchEvent(new CustomEvent("hermes-fixture-share", { detail }));
+  });
+  const sheet = page.getByRole("dialog").filter({ hasText: "Shared with Hermes" });
+  await expect(sheet.getByText("PDF · 2.3 MB")).toBeVisible();
+  await expect(sheet.getByText("Text · 900 bytes")).toBeVisible();
+  await expect(sheet.getByText("# Packing list")).toBeVisible();
+  await expect(sheet.getByText("copies the files to the PC")).toBeVisible();
+  await expectUsableControls(page);
+  expect(await asked()).toEqual([]);
+
+  const add = sheet.getByRole("button", { name: "Copy to PC and add to draft" });
+  const names = async () => (await asked()).map(([what, { name }]: any) => [what, name]);
+  await add.click();
+  await expect(sheet.getByText("Hermes is not reachable")).toBeVisible();
+  expect(await names()).toEqual([]);
+  await add.click();
+  await expect.poll(names).toEqual([["attach", "Tickets.pdf"]]);
+  await expect(sheet.getByText("Hermes is not reachable")).toBeVisible();
+  // The first file is on the PC now, so only the second one is still to do.
+  await expect(add).toBeEnabled();
+  await add.click();
+  await expect(sheet).toHaveCount(0);
+  expect(await names()).toEqual([["attach", "notes.md"]]);
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(
+    "For the trip\n@file:attachments/Tickets.pdf\n@file:attachments/notes.md ",
+  );
+});
+
 test("adds what another app shares to the draft of a chat", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   // Every other change fails, and the slow ones wait for `goOn`.
@@ -3716,6 +3814,7 @@ test("adds what another app shares to the draft of a chat", async ({ page }) => 
           mime: "image/png",
           size: 64,
         })),
+        files: [],
         createdAt: number,
         ...more,
       },

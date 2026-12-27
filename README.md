@@ -61,9 +61,9 @@ Design renders of the hands-free states: listening, speaking, paused, attaching 
 
 ## Features
 
-- **Sessions and chat** with Desktop handoff, pinned chats, streaming Markdown and code, images, approvals, clarifications, and controls to queue, steer or stop a turn. Chat can load earlier transcript pages when the gateway supplies them. Choose models and reasoning levels, save favourites, and inspect observed background tasks.
+- **Sessions and chat** with Desktop handoff, pinned chats, streaming Markdown and code, images, files from the phone, approvals, clarifications, and controls to queue, steer or stop a turn. Chat can load earlier transcript pages when the gateway supplies them. Choose models and reasoning levels, save favourites, and inspect observed background tasks.
 - **Search and recovery** with loaded-session search, exact-title lookup when the list reaches its limit, Find in loaded chat messages, and filters for drafts and work that needs attention. Text and image drafts and the outbox persist locally. Home surfaces saved work whose session falls outside the loaded list.
-- **Android sharing** with a private, bounded share inbox. Choose a destination and review shared text or images before they become part of a draft.
+- **Android sharing** with a private, bounded share inbox. Choose a destination and review shared text, images, PDFs or text files before they become part of a draft.
 - **Foreground voice** that starts hands-free when you open it. The gateway transcribes what you said, the app sends it as an ordinary message without a review step, and the reply is read aloud. Pause at any time. Enable **Settings → Chats → Read typed replies aloud** for playback controls above the composer.
 - **Notifications and Settings** with local alerts, background monitoring options, and optional PC-to-ntfy delivery. Full-screen Settings brings chat preferences, connection, Place visits, and diagnostics together. Android background notification delivery is best-effort.
 - **Private Place Visits** with saved-place geofences and separately enabled Automatic Stops for a paired Home Dashboard. Settings shows capture and upload recovery independently. [Current status and handset acceptance](docs/STATUS.md)

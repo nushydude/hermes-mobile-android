@@ -219,6 +219,7 @@ import { AppManager, MAX_AUTO_CONFIRM_PAGES } from "./index";
 import { conversationDiagnostics } from "./conversationDiagnostics";
 import { VoiceEntryTransaction } from "../components/voiceEntryTransaction";
 import { consumeVoiceEntry } from "../components/newSessionIntent";
+import { withFiles } from "../components/fileAttachments";
 
 describe("conversation mode mutation", () => {
   it("keeps a send behind the atomic mode mutation while preserving the draft", async () => {
@@ -4158,6 +4159,20 @@ describe("shared drafts and draft image recovery", () => {
     manager.dispose();
   });
 
+  it("takes the longest text of a share together with the names of ten files", async () => {
+    mocks.rows = new Map();
+    const manager = new AppManager();
+    await manager.initialize();
+    const names = Array.from({ length: 10 }, (_, i) => `@file:${i}${"n".repeat(8_185)}`);
+    const text = withFiles("x".repeat(100_000), names);
+    await manager.importSharedDraft("s", shareId, text, []);
+    expect(manager.getState().drafts.s).toBe(text);
+    await expect(
+      manager.importSharedDraft("s", crypto.randomUUID(), "x".repeat(200_001), []),
+    ).rejects.toThrow("too large");
+    manager.dispose();
+  });
+
   it("keeps the import identity after restart and refuses using it for another chat", async () => {
     mocks.rows = new Map();
     const manager = new AppManager();
@@ -6113,6 +6128,113 @@ it("asks for the last check in the folder of the chat, and not in the one of Her
   expect(await manager.lastCheck("unknown")).toBeNull();
   expect(asked).toEqual([{ session_id: "s", cwd: "C:\\Work\\garden" }]);
   manager.dispose();
+});
+
+describe("a file from the phone", () => {
+  const receipt = { install_id: "pc", path: "/uploads/web-1-Report.pdf", profile_home: "/hermes" };
+  const file = (content: Uint8Array | string = "%PDF-1.7", name = "Report für Zoë.pdf") => {
+    const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
+    return { name, size: bytes.length, bytes: async () => bytes };
+  };
+  const ready = async () => {
+    mocks.rows = new Map();
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    const attach = vi.fn(async (_params: unknown): Promise<unknown> => ({
+      ref_text: "@file:attachments/Report-fur-Zoe.pdf",
+    }));
+    const client = mocks.clients[0];
+    const request = client.request.bind(client);
+    client.request = async (method: string, params: any) =>
+      method === "file.attach" ? attach(params) : request(method, params);
+    return { manager, attach };
+  };
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("goes to the PC, and then to its chat", async () => {
+    const { manager, attach } = await ready();
+    const upload = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ ok: true, path: receipt.path, size: 8, staged_upload: receipt }),
+    );
+    vi.stubGlobal("fetch", upload);
+    expect(await manager.attachFile("s1", file())).toBe("@file:attachments/Report-fur-Zoe.pdf");
+    const [url, init] = upload.mock.calls[0];
+    expect(url).toBe("https://example.test/api/chat/file-upload");
+    expect(init).toMatchObject({ method: "POST", redirect: "error" });
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer secret");
+    const form = await new Response(init.body, { headers: init.headers }).formData();
+    const [[field, sent]] = [...(form as unknown as Iterable<[string, File]>)];
+    expect([field, sent.name, await sent.text()]).toEqual([
+      "file",
+      "Report-fur-Zoe.pdf",
+      "%PDF-1.7",
+    ]);
+    const name = "Report-fur-Zoe.pdf";
+    expect(attach.mock.lastCall).toEqual([{ session_id: "s1", name, staged_upload: receipt }]);
+
+    // An older Hermes gives no receipt.
+    upload.mockImplementation(async () => Response.json({ ok: true, path: receipt.path, size: 8 }));
+    await manager.attachFile("s1", file());
+    expect(attach.mock.lastCall).toEqual([{ session_id: "s1", name, path: receipt.path }]);
+    manager.dispose();
+  });
+
+  it("says why it is not taken, and asks nothing more of Hermes", async () => {
+    const { manager, attach } = await ready();
+    const upload = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", upload);
+    await expect(manager.attachFile("s1", file(""))).rejects.toThrow("The file is empty.");
+    // The size that the other app gave does not count.
+    const large = { ...file(new Uint8Array(16 * 1024 * 1024 + 1)), size: 5 };
+    await expect(manager.attachFile("s1", large)).rejects.toThrow("too large");
+    expect(upload).not.toHaveBeenCalled();
+    await expect(manager.attachFile("s1", file())).rejects.toThrow("takes no files");
+    upload.mockImplementation(async () => new Response(null, { status: 413 }));
+    await expect(manager.attachFile("s1", file())).rejects.toThrow("too large");
+    upload.mockImplementation(async () => new Response(null, { status: 500 }));
+    await expect(manager.attachFile("s1", file())).rejects.toThrow("could not save");
+    expect(attach).not.toHaveBeenCalled();
+    upload.mockImplementation(async () => Response.json({ ok: true, path: receipt.path }));
+    attach.mockResolvedValue({ ref_text: "/clear" });
+    await expect(manager.attachFile("s1", file())).rejects.toThrow("could not attach");
+    manager.dispose();
+  });
+
+  it("stops when it is cancelled, takes too long, or the gateway changes", async () => {
+    const { manager, attach } = await ready();
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, { signal }: RequestInit) =>
+        new Promise((_resolve, reject) =>
+          signal!.addEventListener("abort", () => reject(new Error("aborted"))),
+        ),
+    );
+    const cancel = new AbortController();
+    const cancelled = manager.attachFile("s1", file(), cancel.signal);
+    await flush();
+    cancel.abort();
+    await expect(cancelled).rejects.toThrow("aborted");
+
+    vi.useFakeTimers();
+    const slow = expect(manager.attachFile("s1", file())).rejects.toThrow("took too long");
+    await vi.advanceTimersByTimeAsync(180_000);
+    await slow;
+    vi.useRealTimers();
+
+    const left = expect(manager.attachFile("s1", file())).rejects.toThrow();
+    await flush();
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    await manager.configure({ baseUrl: "https://b.test", token: "fixture-b" });
+    await left;
+    expect(attach).not.toHaveBeenCalled();
+    manager.dispose();
+  });
 });
 
 describe("AUD-604 draft version ownership and operation locking", () => {

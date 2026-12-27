@@ -45,8 +45,11 @@
     "android.intent.action.BOOT_COMPLETED": "Resumes Place Visits; only Android can send it",
     "android.intent.action.MAIN": "The app icon",
     "android.intent.action.MY_PACKAGE_REPLACED": "Resumes Place Visits after an update; only Android can send it",
+    "android.intent.action.SEND mimeType=application/json": "Shares a JSON file to a chat",
+    "android.intent.action.SEND mimeType=application/pdf": "Shares a PDF to a chat",
     "android.intent.action.SEND mimeType=image/*": "Shares a picture to a chat",
-    "android.intent.action.SEND mimeType=text/plain": "Shares text or a link to a chat",
+    "android.intent.action.SEND mimeType=text/*": "Shares text, a link or a text file to a chat",
+    "android.intent.action.SEND_MULTIPLE mimeType=application/pdf": "Shares several PDFs to a chat",
     "android.intent.action.SEND_MULTIPLE mimeType=image/*": "Shares several pictures to a chat",
     "android.intent.action.VIEW scheme=exp+hermes-mobile": "Added by expo-dev-client for development builds",
     "android.intent.action.VIEW scheme=hermesmobile": "Links from the widget, the tile, shortcuts and notifications"

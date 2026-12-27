@@ -1,103 +1,51 @@
 import { describe, expect, it } from "vitest";
-import {
-  MAX_FILE_ATTACHMENT_BYTES,
-  classifyFileAttachment,
-  validateFileAttachment,
-} from "./fileAttachments";
+import { fileForm, isFileReference, sizeText, uploadName, withFiles } from "./fileAttachments";
 
-describe("fileAttachments", () => {
-  it("exposes a 25 MiB attachment limit", () => {
-    expect(MAX_FILE_ATTACHMENT_BYTES).toBe(25 * 1024 * 1024);
+describe("uploadName", () => {
+  it.each([
+    ["Report 2026.pdf", "Report-2026.pdf"],
+    ["Übersicht déjà vu.md", "Ubersicht-deja-vu.md"],
+    ["報告.pdf", "attachment.pdf"],
+    ["../../etc/passwd", "etc-passwd"],
+    ["C:\\notes\\a.txt", "C-notes-a.txt"],
+    ["backup.tar.gz", "backup.tar.gz"],
+    [".env", "attachment.env"],
+    ["notes", "notes"],
+    ["notes.", "notes"],
+    ['a"\r\nX: y.txt', "a-X-y.txt"],
+    ["", "attachment"],
+    [`${"x".repeat(300)}.pdf`, `${"x".repeat(100)}.pdf`],
+  ])("turns %j into %j", (name, expected) => {
+    expect(uploadName(name)).toBe(expected);
   });
+});
 
-  describe("classifyFileAttachment", () => {
-    it("classifies PDFs by extension or MIME type", () => {
-      expect(classifyFileAttachment("Report.PDF")).toEqual({
-        kind: "pdf",
-        mime: "application/pdf",
-        safeName: "Report.PDF",
-      });
-      expect(classifyFileAttachment("document", "application/pdf; charset=binary")).toEqual({
-        kind: "pdf",
-        mime: "application/pdf",
-        safeName: "document",
-      });
-      expect(classifyFileAttachment("scan.bin", "application/x-pdf")).toEqual({
-        kind: "pdf",
-        mime: "application/pdf",
-        safeName: "scan.bin",
-      });
-    });
+it("sends a file that a server can read as a form", async () => {
+  const content = Uint8Array.from({ length: 300 }, (_, i) => i % 256);
+  const headers = { "Content-Type": "multipart/form-data; boundary=b0undary" };
+  const body = fileForm("Report-2026.pdf", content, "b0undary");
+  const form = await new Response(body as BodyInit, { headers }).formData();
+  const parts = [...(form as unknown as Iterable<[string, File]>)];
+  expect(parts.map(([name]) => name)).toEqual(["file"]);
+  const file = parts[0][1];
+  expect(file.name).toBe("Report-2026.pdf");
+  expect(new Uint8Array(await file.arrayBuffer())).toEqual(content);
+});
 
-    it("classifies non-PDF files and falls back to extension or octet-stream", () => {
-      expect(classifyFileAttachment("notes.txt", "Text/Plain; charset=utf-8")).toEqual({
-        kind: "file",
-        mime: "text/plain",
-        safeName: "notes.txt",
-      });
-      expect(classifyFileAttachment("data.json")).toEqual({
-        kind: "file",
-        mime: "application/json",
-        safeName: "data.json",
-      });
-      expect(classifyFileAttachment("archive.custom", null)).toEqual({
-        kind: "file",
-        mime: "application/octet-stream",
-        safeName: "archive.custom",
-      });
-    });
+it("takes only a reference to a file into a message", () => {
+  expect(isFileReference("@file:`C:\\Users\\a b\\attachments\\Report.pdf`")).toBe(true);
+  for (const value of [undefined, "", "@file:", "/clear", "@url:x", "@file:a\n/clear"])
+    expect(isFileReference(value)).toBe(false);
+});
 
-    it("strips control characters and normalizes path separators out of filenames", () => {
-      expect(classifyFileAttachment("dir/sub\\report\u0000\n\r\t.pdf")).toEqual({
-        kind: "pdf",
-        mime: "application/pdf",
-        safeName: "dir_sub_report.pdf",
-      });
-      expect(classifyFileAttachment("  ../secret/notes\u007f.txt  ")).toEqual({
-        kind: "file",
-        mime: "text/plain",
-        safeName: ".._secret_notes.txt",
-      });
-    });
-  });
+it("adds references after what is typed", () => {
+  expect(withFiles("", ["@file:a.pdf"])).toBe("@file:a.pdf ");
+  expect(withFiles("Compare these: ", ["@file:a.pdf", "@file:b.pdf"])).toBe(
+    "Compare these:\n@file:a.pdf\n@file:b.pdf ",
+  );
+  expect(withFiles("As it is ", [])).toBe("As it is ");
+});
 
-  describe("validateFileAttachment", () => {
-    it("accepts valid PDF and generic files up to 25 MiB", () => {
-      expect(validateFileAttachment("brief.pdf", MAX_FILE_ATTACHMENT_BYTES)).toEqual({
-        ok: true,
-        kind: "pdf",
-        mime: "application/pdf",
-        safeName: "brief.pdf",
-      });
-      expect(validateFileAttachment("empty.txt", 0, "text/plain")).toEqual({
-        ok: true,
-        kind: "file",
-        mime: "text/plain",
-        safeName: "empty.txt",
-      });
-    });
-
-    it("rejects empty, whitespace, control-only, separator-only, and dot filenames", () => {
-      for (const badName of ["", "   ", "\u0000\n\t", "///", "\\\\", ".", ".."]) {
-        const result = validateFileAttachment(badName, 128);
-        expect(result.ok).toBe(false);
-        if (!result.ok) {
-          expect(result.error).toMatch(/name/i);
-        }
-      }
-    });
-
-    it("rejects oversize and invalid file sizes", () => {
-      const oversize = validateFileAttachment("big.pdf", MAX_FILE_ATTACHMENT_BYTES + 1);
-      expect(oversize.ok).toBe(false);
-      if (!oversize.ok) {
-        expect(oversize.error).toMatch(/25 MiB/i);
-      }
-
-      for (const badSize of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
-        const result = validateFileAttachment("ok.txt", badSize);
-        expect(result.ok).toBe(false);
-      }
-    });
-  });
+it("says how large a file is", () => {
+  expect([900, 2048, 2_411_724].map(sizeText)).toEqual(["900 bytes", "2 KB", "2.3 MB"]);
 });

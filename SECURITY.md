@@ -38,6 +38,8 @@ Only the current development line receives fixes.
 - **Share this chat** in the chat settings gives a file with the messages and command output to an app
   that you choose. Hermes replaces the passwords and keys that it recognizes, unless you turn that off. It
   cannot recognize every secret or private detail. The app deletes its own copy the next time you leave it after an hour.
+- A file that you attach or share to a chat is copied to the PC at once, before you send the message. Hermes
+  keeps the copy there, also when you delete the draft or the chat on the phone.
 - Local notification previews can contain chat titles, response text and
   clarification questions. Android controls lock-screen and watch visibility.
   Approval alerts can deny a request but not approve it. The risk line on an approval is a hint from

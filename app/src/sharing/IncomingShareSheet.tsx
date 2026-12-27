@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, AppState, Image, Pressable, ScrollView, Text, TextInput } from "react-native";
+import { Alert, AppState, Image, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import * as ImageManipulator from "expo-image-manipulator";
 import { appManager, useAppStore } from "../state";
 import { Sheet } from "../components/Sheet";
@@ -8,6 +8,8 @@ import { colors } from "../theme";
 import { discardShare, subscribeIncomingShares, type IncomingShare } from "./nativeSharing";
 import { readPendingShares } from "./pendingShares";
 import { copySharedImage } from "./sharedImageCopy";
+import { savedFile } from "./phoneFiles";
+import { sizeText, withFiles } from "../components/fileAttachments";
 
 export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
   const state = useAppStore((s) => ({ sessions: s.sessions, connection: s.connection }));
@@ -20,6 +22,8 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
     [error, setError] = useState("");
   const flight = useRef<object | null>(null),
     abort = useRef<AbortController | null>(null);
+  /** The references of files that the PC has already, so that another try does not copy them again. */
+  const attached = useRef(new Map<string, string>());
   useEffect(
     () => () => {
       abort.current?.abort();
@@ -128,6 +132,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
       // If the rest fails, the next try must not start one more chat.
       setTarget(destination);
       const images: Array<{ uri: string; path: string; mime: string }> = [];
+      const references: string[] = [];
       const prior = Object.entries(appManager.getState().chats).find(([, chat]) =>
         chat.importedShareIds?.includes(item.id),
       );
@@ -169,7 +174,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
             `hermes-share-${item.id}-${copyKey}-${images.length}.${extension}`,
           );
           copies.push(copy);
-          if (copy.size > 25 * 1024 * 1024) throw Error("An image exceeds 25 MiB.");
+          if (copy.size > 25 * 1024 * 1024) throw Error("An image exceeds 25 MB.");
           const base64 = await copy.base64();
           check();
           const uploaded = await appManager.uploadImage(
@@ -180,6 +185,17 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
           check();
           images.push({ uri: copy.uri, path: uploaded.path, mime: uploaded.mime });
         }
+        for (const { uri, name, size } of item.files) {
+          const key = JSON.stringify([epoch, destination, uri]);
+          let reference = attached.current.get(key);
+          if (!reference) {
+            const file = savedFile(uri, name, size);
+            reference = await appManager.attachFile(destination, file, request.signal);
+            attached.current.set(key, reference);
+            check();
+          }
+          references.push(reference);
+        }
       }
       check();
       if (appManager.getState().activeSessionId !== destination)
@@ -187,7 +203,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
       await appManager.importSharedDraft(
         destination,
         item.id,
-        text,
+        withFiles(text, references),
         images,
         () =>
           flight.current === work &&
@@ -271,7 +287,11 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
           style={{ maxHeight: 520 }}
         >
           <Text style={ui.muted}>
-            Choose a chat to add this to its draft. You can edit it before sending.
+            Choose a chat to add this to its draft.
+            {item?.files.length
+              ? " This also copies the files to the PC, where Hermes keeps them."
+              : ""}{" "}
+            You can edit it before sending.
           </Text>
           {!!item?.error && <Text style={{ color: colors.warning }}>{item.error}</Text>}
           <TextInput
@@ -297,6 +317,22 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
               ))}
             </ScrollView>
           )}
+          {item?.files.map((file) => (
+            <View
+              key={file.uri}
+              style={{ backgroundColor: colors.raised, borderRadius: 12, padding: 12, gap: 2 }}
+            >
+              <Text style={ui.text}>{file.name}</Text>
+              <Text style={ui.muted}>
+                {file.mime === "application/pdf" ? "PDF" : "Text"} · {sizeText(file.size)}
+              </Text>
+              {!!file.excerpt && (
+                <Text style={ui.muted} numberOfLines={3}>
+                  {file.excerpt}
+                </Text>
+              )}
+            </View>
+          ))}
           <TextInput
             accessibilityLabel="Find a destination chat"
             value={query}
@@ -358,8 +394,18 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
           </ScrollView>
           {!!error && <Text style={{ color: colors.warning }}>{error}</Text>}
           <Button
-            label={busy ? "Adding to draft…" : "Add to draft"}
-            disabled={busy || target === null || (!text.trim() && !item?.images.length)}
+            label={
+              busy
+                ? "Adding to draft…"
+                : item?.files.length
+                  ? "Copy to PC and add to draft"
+                  : "Add to draft"
+            }
+            disabled={
+              busy ||
+              target === null ||
+              (!text.trim() && !item?.images.length && !item?.files.length)
+            }
             onPress={() => void add()}
           />
           {busy && <Button label="Cancel preparation" secondary onPress={cancel} />}

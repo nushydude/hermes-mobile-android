@@ -19,7 +19,7 @@ class HermesSharingModule : Module() {
 
     OnNewIntent { intent ->
       if (isShare(intent)) {
-        // Copy while the activity's URI grants are alive; never read image bytes on the UI thread.
+        // Copy while the activity's URI grants are alive; never read their bytes on the UI thread.
         appContext.backgroundCoroutineScope.launch(Dispatchers.IO) {
           notifyChanged(try { inbox().receive(intent) } catch (_: Exception) { SHARE_NOT_SAVED })
         }
@@ -34,6 +34,10 @@ class HermesSharingModule : Module() {
     AsyncFunction("discardShare") Coroutine { id: String ->
       withContext(Dispatchers.IO) { inbox().discard(id) }
       sendEvent(EVENT)
+    }
+
+    AsyncFunction("copyPickedFile") Coroutine { uri: Uri ->
+      withContext(Dispatchers.IO) { copyPickedFile(context(), uri) }
     }
 
     AsyncFunction("setRecentChats") { offered: List<RecentChat>, others: List<RecentChat> ->

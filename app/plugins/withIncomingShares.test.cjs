@@ -23,8 +23,11 @@ test("adds only scoped share targets and preserves existing activity settings", 
   assert.deepEqual(
     shares.map((f) => [f.action[0].$["android:name"], f.data[0].$["android:mimeType"]]),
     [
-      ["android.intent.action.SEND", "text/plain"],
+      ["android.intent.action.SEND", "text/*"],
+      ["android.intent.action.SEND", "application/pdf"],
+      ["android.intent.action.SEND", "application/json"],
       ["android.intent.action.SEND", "image/*"],
+      ["android.intent.action.SEND_MULTIPLE", "application/pdf"],
       ["android.intent.action.SEND_MULTIPLE", "image/*"],
     ],
   );
@@ -32,17 +35,17 @@ test("adds only scoped share targets and preserves existing activity settings", 
     shares.every((f) => f.category[0].$["android:name"] === "android.intent.category.DEFAULT"),
   );
   addIncomingShareFilters(activity);
-  assert.equal(activity["intent-filter"].length, 5);
+  assert.equal(activity["intent-filter"].length, 8);
 });
 
 test("keeps an existing compatible filter and adds missing types only", () => {
   const existing = {
     action: [{ $: { "android:name": "android.intent.action.SEND" } }],
     category: [{ $: { "android:name": "android.intent.category.DEFAULT" } }],
-    data: [{ $: { "android:mimeType": "text/plain" } }],
+    data: [{ $: { "android:mimeType": "text/*" } }],
   };
   const activity = { "intent-filter": [existing] };
   addIncomingShareFilters(activity);
   assert.strictEqual(activity["intent-filter"][0], existing);
-  assert.equal(activity["intent-filter"].length, 3);
+  assert.equal(activity["intent-filter"].length, 6);
 });

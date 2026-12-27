@@ -46,6 +46,7 @@ export function ComposerMenu({
   page,
   onPage,
   onPhoto,
+  onPhoneFile,
   onCommand,
   onFile,
   onPrompt,
@@ -55,6 +56,7 @@ export function ComposerMenu({
   /** Null closes the menu. */
   onPage: (page: ComposerPage | null) => void;
   onPhoto: (camera: boolean) => void;
+  onPhoneFile: () => void;
   onCommand: (name: string) => void;
   /** Missing while Hermes does not know the chat yet, and so not its folder. */
   onFile?: () => void;
@@ -112,6 +114,15 @@ export function ComposerMenu({
         <View style={{ paddingHorizontal: 22, paddingBottom: 14 }}>
           <Choice icon="camera-outline" label="Take a photo" onPress={photo(true)} />
           <Choice icon="image-outline" label="Choose photos" onPress={photo(false)} />
+          <Choice
+            icon="document-attach-outline"
+            label="File from this phone"
+            about="A PDF, a text or any other file up to 16 MB"
+            onPress={() => {
+              close();
+              onPhoneFile();
+            }}
+          />
           <Choice
             icon="terminal-outline"
             label="Command or skill"

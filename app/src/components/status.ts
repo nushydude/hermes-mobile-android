@@ -165,7 +165,7 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
   if (input.submitting) return { label: "Sending", tone: "active", spinning: true };
   if (input.uploading)
     return {
-      label: "Uploading image",
+      label: "Uploading",
       detail: "Preparing your attachment",
       tone: "active",
       spinning: true,

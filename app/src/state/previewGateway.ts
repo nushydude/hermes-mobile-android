@@ -205,7 +205,9 @@ export function previewGateway(act: (method: string, params: Fields) => void) {
         effort = payload.effort;
         return { status: payload.effort === "max" ? "deferred" : "applied" };
       }
-      return ["edit_policy", "create", "upload", "send"].includes(operation) ? {} : undefined;
+      return ["edit_policy", "create", "upload", "attach", "send"].includes(operation)
+        ? {}
+        : undefined;
     },
   };
 }

@@ -3,7 +3,6 @@ package net.taild39a23.hermesmobile.sharing
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.OpenableColumns
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -13,9 +12,11 @@ import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val MAX_SHARES = 20
-private const val MAX_IMAGES = 10
+private const val MAX_FILES = 10
 private const val MAX_TEXT = 100_000
 private const val MAX_IMAGE_BYTES = 25L * 1024 * 1024
+/** Hermes takes no more in one file. */
+internal const val MAX_DOCUMENT_BYTES = 16L * 1024 * 1024
 private const val MAX_TOTAL_BYTES = 100L * 1024 * 1024
 // Leave 16 MiB for bounded text manifests and temporary metadata within a 256 MiB inbox budget.
 private const val MAX_INBOX_COPY_BYTES = 240L * 1024 * 1024
@@ -28,14 +29,14 @@ private const val MARKER = "net.taild39a23.hermesmobile.PRIVATE_SHARE_MARKER"
 private val ORPHAN_PATTERN = Regex("^([0-9a-f-]{36})(?:-[0-9]\\.(?:bin|part)|\\.json\\.tmp)$")
 private val SAFE_SHARE_ERRORS = setOf(
   "Shared text is too long (limit 100,000 characters).",
-  "A share can include up to 10 images.",
-  "This share has no supported text or images.",
-  "Only images shared through Android are supported.",
-  "This image type is unsupported or does not match the share.",
-  "Shared images exceed the total 100 MiB limit.",
-  "A shared image exceeds the 25 MiB per-image or 100 MiB total limit.",
-  "A shared image is empty.",
-  "The shared image contents do not match its type."
+  "A share can include up to 10 files.",
+  "This share has no supported text, image or document.",
+  "Only files shared through Android are supported.",
+  "This file type is unsupported or does not match the share.",
+  "Shared files exceed the total 100 MB limit.",
+  "A shared file is too large. The limit is 25 MB for an image, 16 MB for a document and 100 MB for all.",
+  "A shared file is empty.",
+  "The contents of a shared file do not match its type."
 )
 
 /** The single process-wide lock serializes copies, manifests and discards across module instances. */
@@ -50,7 +51,7 @@ internal object ShareLock {
   var deferred: Intent? = null
 }
 private class ShareInboxFull : Exception()
-private data class PreparedImage(val name:String, val mime:String, val size:Long)
+private data class PreparedFile(val name: String, val mime: String, val size: Long, val excerpt: String)
 
 /** What Android shared with the app, kept in private storage until the owner uses or discards it. */
 internal class ShareInbox(private val context: Context) {
@@ -79,7 +80,7 @@ internal class ShareInbox(private val context: Context) {
     val directory = inboxDirectory()
     val manifest = owned(directory, "$id.json")
     if (manifest.exists() && !manifest.delete()) throw IllegalStateException("Could not remove the shared item")
-    // Without its manifest the share is gone. Each read of the inbox removes images that are left.
+    // Without its manifest the share is gone. Each read of the inbox removes files that are left.
     cleanupOrphans(directory)
   }
 
@@ -138,37 +139,37 @@ internal class ShareInbox(private val context: Context) {
       require(rawText.length <= MAX_TEXT) { "Shared text is too long (limit 100,000 characters)." }
       savedText = rawText
       ChatShortcuts.chosenChat(intent)?.let { manifest.put("chat", it) }
-      val images = readUris(intent)
-      require(images.size <= MAX_IMAGES) { "A share can include up to 10 images." }
-      require(rawText.isNotBlank() || images.isNotEmpty()) { "This share has no supported text or images." }
-      for (index in images.indices) staging.add(owned(directory, "$id-$index.part"))
-      val prepared = if (images.isEmpty()) emptyList() else {
+      val uris = readUris(intent)
+      require(rawText.isNotBlank() || uris.isNotEmpty()) { "This share has no supported text, image or document." }
+      for (index in uris.indices) staging.add(owned(directory, "$id-$index.part"))
+      val prepared = if (uris.isEmpty()) emptyList() else {
         ShareLock.providerWork.run(
             PROVIDER_DEADLINE_MS,
             task = { active ->
               quota.pin(staging)
-              try { prepareImages(images, intent.type, staging, active, quota) }
+              try { prepareFiles(uris, intent.type, staging, active, quota) }
               finally { quota.finish(staging) }
             },
             cleanup = { quota.cleanup(staging) }
           )
       }
       val payload = JSONArray()
-      for ((index, image) in prepared.withIndex()) {
+      for ((index, file) in prepared.withIndex()) {
         val target = owned(directory, "$id-$index.bin")
-        if (!staging[index].renameTo(target)) throw IllegalStateException("Could not save shared image")
+        if (!staging[index].renameTo(target)) throw IllegalStateException("Could not save shared file")
         copied.add(target)
-        payload.put(JSONObject().put("uri", Uri.fromFile(target).toString()).put("name", image.name)
-          .put("mime", image.mime).put("size", image.size))
+        payload.put(JSONObject().put("uri", Uri.fromFile(target).toString()).put("name", file.name)
+          .put("mime", file.mime).put("size", file.size).put("excerpt", file.excerpt))
       }
-      manifest.put("text", rawText).put("images", payload)
+      manifest.put("text", rawText).put("images", JSONArray())
+        .put(if (sharesImages(intent.type)) "images" else "files", payload)
     } catch (error: Exception) {
       copied.forEach { it.delete() }
       if (error !is ShareWorkTimeout && error !is InterruptedException) quota.cleanup(staging)
       val safeMessage = when (error) {
-        is ShareStorageFull -> "Share storage is full or device storage is low. Open or discard a saved share, or free device space, then share the images again."
-        is ShareWorkTimeout -> "Reading the shared images took too long. Please try sharing them again."
-        is ShareWorkUnavailable -> "The image provider is busy. Please try sharing again shortly."
+        is ShareStorageFull -> "Share storage is full or device storage is low. Open or discard a saved share, or free device space, then share the files again."
+        is ShareWorkTimeout -> "Reading the shared files took too long. Please try sharing them again."
+        is ShareWorkUnavailable -> "The app with the files is busy. Please try sharing again shortly."
         else -> error.message?.takeIf { error is IllegalArgumentException && it in SAFE_SHARE_ERRORS }
           ?: "Could not read the shared item. Please try sharing it again."
       }
@@ -186,21 +187,25 @@ internal class ShareInbox(private val context: Context) {
     intent.putExtra(MARKER, "${ShareLock.processNonce}:$id")
   }
 
+  /** A share has only images or only documents. */
+  private fun sharesImages(declared: String?) = declared?.startsWith("image/", ignoreCase = true) == true
+
   /** This worker may write only unique staging files; it never publishes or renames a share. */
-  private fun prepareImages(images:List<Uri>, declared:String?, staging:List<File>, active:AtomicBoolean, quota:ShareQuota):List<PreparedImage> {
+  private fun prepareFiles(uris: List<Uri>, declared: String?, staging: List<File>, active: AtomicBoolean, quota: ShareQuota): List<PreparedFile> {
     var totalBytes = 0L
-    return images.mapIndexed { index, uri ->
+    return uris.mapIndexed { index, uri ->
       requireActive(active)
-      require(SharePolicy.contentUri(uri.scheme)) { "Only images shared through Android are supported." }
-      val mime = SharePolicy.mime(context.contentResolver.getType(uri), declared)
-        ?: throw IllegalArgumentException("This image type is unsupported or does not match the share.")
+      require(SharePolicy.contentUri(uri.scheme)) { "Only files shared through Android are supported." }
+      val resolved = context.contentResolver.getType(uri)
+      val mime = (if (sharesImages(declared)) SharePolicy.mime(resolved, declared) else SharePolicy.documentMime(resolved, declared))
+        ?: throw IllegalArgumentException("This file type is unsupported or does not match the share.")
       requireActive(active)
-      val bytes = copyBounded(uri, staging[index], mime, MAX_TOTAL_BYTES - totalBytes, active, quota)
+      val (bytes, excerpt) = copyBounded(uri, staging[index], mime, MAX_TOTAL_BYTES - totalBytes, active, quota)
       requireActive(active)
       totalBytes += bytes
-      val name = safeName(uri, mime)
+      val name = context.displayName(uri) ?: fallbackName(mime)
       requireActive(active)
-      PreparedImage(name, mime, bytes)
+      PreparedFile(name, mime, bytes, excerpt)
     }
   }
 
@@ -213,15 +218,16 @@ internal class ShareInbox(private val context: Context) {
     val uris = linkedSetOf<Uri>()
     fun add(uri: Uri) {
       uris.add(uri)
-      require(uris.size <= MAX_IMAGES) { "A share can include up to 10 images." }
+      require(uris.size <= MAX_FILES) { "A share can include up to 10 files." }
     }
     if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
       intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.forEach { add(it) }
     } else {
       intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { add(it) }
     }
-    // Some apps provide ClipData instead of EXTRA_STREAM. Do not duplicate when both are present.
-    if (intent.type?.startsWith("image/", ignoreCase = true) == true) {
+    // Some apps provide ClipData instead of EXTRA_STREAM. Do not duplicate when both are present. With
+    // a text or a document it can also be the small picture that Android's share sheet shows.
+    if (sharesImages(intent.type) || (uris.isEmpty() && !intent.hasExtra(Intent.EXTRA_TEXT))) {
       intent.clipData?.let { clip ->
         for (index in 0 until clip.itemCount) clip.getItemAt(index).uri?.let { add(it) }
       }
@@ -229,17 +235,20 @@ internal class ShareInbox(private val context: Context) {
     return uris.toList()
   }
 
-  private fun copyBounded(uri: Uri, target: File, mime: String, remainingTotal: Long, active:AtomicBoolean, quota:ShareQuota): Long {
-    require(remainingTotal > 0) { "Shared images exceed the total 100 MiB limit." }
-    val limit = minOf(MAX_IMAGE_BYTES, remainingTotal)
+  /** Returns the size, and the start of a text. */
+  private fun copyBounded(uri: Uri, target: File, mime: String, remainingTotal: Long, active: AtomicBoolean, quota: ShareQuota): Pair<Long, String> {
+    require(remainingTotal > 0) { "Shared files exceed the total 100 MB limit." }
+    val image = mime in SharePolicy.allowedMimes
+    val limit = minOf(if (image) MAX_IMAGE_BYTES else MAX_DOCUMENT_BYTES, remainingTotal)
+    val headerSize = if (image) 64 else 1024
+    val header = java.io.ByteArrayOutputStream(headerSize)
     var total = 0L
     requireActive(active)
-    val input = context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("Image unavailable")
+    val input = context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("File unavailable")
     input.use { stream ->
       requireActive(active)
       quota.open(active) { FileOutputStream(target) }.use { output ->
         val buffer = ByteArray(32 * 1024)
-        val header = java.io.ByteArrayOutputStream(64)
         var emptyReads = 0
         while (true) {
           requireActive(active)
@@ -247,43 +256,44 @@ internal class ShareInbox(private val context: Context) {
           requireActive(active)
           if (count < 0) break
           if (count == 0) {
-            if (++emptyReads > 3) throw IllegalStateException("Image stream stalled")
+            if (++emptyReads > 3) throw IllegalStateException("File stream stalled")
             continue
           }
           emptyReads = 0
           total += count
-          require(total <= limit) { "A shared image exceeds the 25 MiB per-image or 100 MiB total limit." }
-          if (header.size() < 64) header.write(buffer, 0, minOf(count, 64 - header.size()))
+          require(total <= limit) {
+            "A shared file is too large. The limit is 25 MB for an image, 16 MB for a document and 100 MB for all."
+          }
+          if (header.size() < headerSize) header.write(buffer, 0, minOf(count, headerSize - header.size()))
+          require(mime != PLAIN_TEXT || SharePolicy.partIsText(header.toByteArray(), buffer, count)) {
+            "The contents of a shared file do not match its type."
+          }
           quota.write(target, output, buffer, count, active)
         }
-        require(total > 0) { "A shared image is empty." }
-        require(SharePolicy.imageHeaderMatches(mime, header.toByteArray())) { "The shared image contents do not match its type." }
+        require(total > 0) { "A shared file is empty." }
+        val matches = when (mime) {
+          PLAIN_TEXT -> true
+          PDF -> SharePolicy.pdfHeaderMatches(header.toByteArray())
+          else -> SharePolicy.imageHeaderMatches(mime, header.toByteArray())
+        }
+        require(matches) { "The contents of a shared file do not match its type." }
         requireActive(active)
         output.fd.sync()
         requireActive(active)
       }
     }
-    return total
+    return total to if (mime == PLAIN_TEXT) SharePolicy.excerpt(header.toByteArray()) else ""
   }
 
-  private fun safeName(uri: Uri, mime: String): String {
-    val fallback = when (mime) {
-      "image/png" -> "image.png"
-      "image/gif" -> "image.gif"
-      "image/webp" -> "image.webp"
-      "image/heic" -> "image.heic"
-      "image/heif" -> "image.heif"
-      else -> "image.jpg"
-    }
-    return try {
-      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-        if (!cursor.moveToFirst()) return@use fallback
-        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        if (index < 0) return@use fallback
-        val name = cursor.getString(index)?.replace(Regex("[\\\\/\\p{Cntrl}]"), "_")?.take(120)?.trim()
-        name?.takeIf { it.isNotBlank() } ?: fallback
-      } ?: fallback
-    } catch (_: Exception) { fallback }
+  private fun fallbackName(mime: String): String = when (mime) {
+    "image/png" -> "image.png"
+    "image/gif" -> "image.gif"
+    "image/webp" -> "image.webp"
+    "image/heic" -> "image.heic"
+    "image/heif" -> "image.heif"
+    PDF -> "document.pdf"
+    PLAIN_TEXT -> "document.txt"
+    else -> "image.jpg"
   }
 
   private fun writeManifest(directory: File, id: String, manifest: JSONObject) {
@@ -323,22 +333,25 @@ internal class ShareInbox(private val context: Context) {
       try {
         val json = JSONObject(file.readText(Charsets.UTF_8))
         require(json.getString("id") == id)
-        val items = json.getJSONArray("images")
-        require(items.length() <= MAX_IMAGES)
-        val images = (0 until items.length()).map { index ->
-          val image = items.getJSONObject(index)
-          val expected = owned(directory, "$id-$index.bin")
-          require(image.getString("uri") == Uri.fromFile(expected).toString() && expected.isFile)
-          mapOf("uri" to image.getString("uri"), "name" to image.getString("name"),
-            "mime" to image.getString("mime"), "size" to image.getLong("size"))
+        fun saved(items: JSONArray): List<Map<String, Any>> {
+          require(items.length() <= MAX_FILES)
+          return (0 until items.length()).map { index ->
+            val item = items.getJSONObject(index)
+            val expected = owned(directory, "$id-$index.bin")
+            require(item.getString("uri") == Uri.fromFile(expected).toString() && expected.isFile)
+            mapOf("uri" to item.getString("uri"), "name" to item.getString("name"), "mime" to item.getString("mime"),
+              "size" to item.getLong("size"), "excerpt" to item.optString("excerpt"))
+          }
         }
-        val result = mutableMapOf<String, Any>("id" to id, "text" to json.getString("text"), "images" to images,
+        // A share from before this version has no documents.
+        val result = mutableMapOf<String, Any>("id" to id, "text" to json.getString("text"),
+          "images" to saved(json.getJSONArray("images")), "files" to saved(json.optJSONArray("files") ?: JSONArray()),
           "createdAt" to json.getLong("createdAt"))
         if (json.has("error")) result["error"] = json.getString("error")
         if (json.has("chat")) result["chat"] = json.getString("chat")
         result
       } catch (_: Exception) {
-        mapOf("id" to id, "text" to "", "images" to emptyList<Any>(), "createdAt" to file.lastModified(),
+        mapOf("id" to id, "text" to "", "images" to emptyList<Any>(), "files" to emptyList<Any>(), "createdAt" to file.lastModified(),
           "error" to "Could not read this shared item. Please share it again.")
       }
     }

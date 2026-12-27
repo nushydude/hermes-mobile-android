@@ -14,6 +14,7 @@ import { conversationDiagnostics } from "./conversationDiagnostics";
 import { unsentWork } from "./unsentWork";
 import type { ArchivedChat, ArchivedPage } from "./archivedChats";
 import { previewGateway, type Fields } from "./previewGateway";
+import { uploadName, type PhoneFile } from "../components/fileAttachments";
 
 type DraftImages = NonNullable<ChatState["draftAttachments"]>;
 export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
@@ -1568,11 +1569,15 @@ export const appManager = {
       changed_paths: ["AGENTS.md", "plan.md"],
     };
   },
-  attachDocument: async (
-    _sessionId: string,
-    _path: string,
-    _kind: "pdf" | "file",
-  ): Promise<unknown> => unavailable(),
+  attachFile: async (id: string, file: PhoneFile, signal?: AbortSignal): Promise<string> => {
+    if (!gateway) return unavailable();
+    const session_id = await appManager.resolvePendingCreate(id);
+    await step("upload");
+    if (signal?.aborted) throw new Error("Upload cancelled");
+    const name = uploadName(file.name);
+    gateway.mutate("attach", { session_id, name });
+    return `@file:attachments/${name}`;
+  },
   cancelQueued: async (_sessionId: string, admission_id: string): Promise<boolean> => {
     if (scenario !== "queued-edit") return unavailable();
     if (unreachable()) throw new Error("Hermes is not reachable");
