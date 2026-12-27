@@ -51,7 +51,9 @@ the display after two minutes. A copy remains usable until the token is rotated 
 Dashboard pairing uses a separate expiring enrollment code. Unsupported Desktop bridge
 requests receive 4404; unknown methods receive -32601. Password, secret and code requests share one
 prompt that names the chat and the command, variable or site. Overlapping requests wait in arrival
-order, and a withdrawn one leaves the others in place. **Decline** sends the contract's empty value;
+order, and a withdrawn one leaves the others in place. At most five wait; the app declines any others, so
+that an agent cannot hold the app. **Show the chat**, **Later** and Back leave the request open and put a bar
+with **Answer** above the screen. **Decline** sends the contract's empty value;
 a lost connection or changed gateway fails the request instead. These rules are unrelated to new external account sign-in.
 
 ## Durable text delivery and recovery

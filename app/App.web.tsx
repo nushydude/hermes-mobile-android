@@ -33,6 +33,7 @@ export default function App() {
           Browser preview · synthetic data
         </Text>
         <AppLockCover>
+          <SecureRequestModal />
           {setup ? (
             <SetupScreen
               onDone={() => setSetup(false)}
@@ -63,7 +64,6 @@ export default function App() {
             </>
           )}
         </AppLockCover>
-        <SecureRequestModal />
         <PreviewAlert />
       </SafeAreaView>
     </SafeAreaProvider>

@@ -27,6 +27,7 @@ import { appManager, useAppStore } from "../state";
 import { Button, Card, ui } from "./UI";
 import { Sheet } from "./Sheet";
 import { colors } from "../theme";
+import { SecureWaitingBar } from "./SecureWaitingBar";
 import { AppLockCover, unlessLocked } from "./AppLockCover";
 import { VoiceController, DefiniteVoiceSendError } from "./voiceController";
 import { VoiceMeterBridge } from "./voiceMeterBridge";
@@ -553,6 +554,7 @@ export function VoiceSheet({
               paddingHorizontal: 24,
             }}
           >
+            <SecureWaitingBar />
             <View
               style={{
                 flexDirection: "row",

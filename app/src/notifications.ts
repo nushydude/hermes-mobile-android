@@ -1084,7 +1084,7 @@ export function alertSecureRequest(origin: string, request: SecureRequest): () =
       id,
       title: notificationLiteral(copy.title),
       body: notificationLiteral(copy.body),
-      // Opening the app is enough: the request covers every screen.
+      // Opening the app is enough: the request then covers every screen, also one put aside before.
       data: typeof session === "string" && session ? { url: sessionUrl(session), origin } : {},
       android: {
         channelId: urgentChannel,

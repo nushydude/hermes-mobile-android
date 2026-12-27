@@ -1,5 +1,6 @@
 import { type ComponentRef, useEffect, useRef, useState } from "react";
 import {
+  AppState,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -13,8 +14,10 @@ import { appManager, useAppStore } from "../state";
 import type { SecureRequest } from "../types";
 import { colors } from "../theme";
 import { AppLockCover, unlessLocked, useIsUnlocked } from "./AppLockCover";
-import { describeSecureRequest, secureRequestChat } from "./secureRequest";
+import { describeSecureRequest, MOST_SECURE_REQUESTS, secureRequestChat } from "./secureRequest";
+import { SecureWaitingBar, setSecureAside, useSecureAside } from "./SecureWaitingBar";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { settledTap, singleTap } from "./tapGuard";
 import { Button, Card, ui } from "./UI";
 
 const mono = Platform.select({ ios: "Menlo", default: "monospace" });
@@ -24,7 +27,10 @@ const SETTLE_MS = 500;
 /** How long a withdrawn request still explains the next one. */
 const WITHDRAWN_MS = 30_000;
 
-/** Asks for the password, secret or code that an agent on the PC is waiting for. */
+/**
+ * Asks for the password, secret or code that an agent on the PC is waiting for. It covers the app until
+ * the owner answers, or puts it aside to look at the chat.
+ */
 export function SecureRequestModal() {
   const request = useAppStore((s) => s.secureRequest);
   const [answered, setAnswered] = useState<number | null>(null);
@@ -36,11 +42,29 @@ export function SecureRequestModal() {
     const timer = setTimeout(() => setLast(null), WITHDRAWN_MS);
     return () => clearTimeout(timer);
   }, [request]);
+  const aside = useSecureAside();
+  // The owner may come back for the request, from its alert.
+  useEffect(() => {
+    const appState = AppState.addEventListener("change", (state) => {
+      if (state === "active") setSecureAside(null);
+    });
+    return () => appState.remove();
+  }, []);
   if (!request) return null;
+  if (aside === request.id) return <SecureWaitingBar />;
   const answer = (value: string | null) => {
     setAnswered(request.id);
     if (value === null) appManager.declineSecret(request);
     else appManager.answerSecret(request, value);
+  };
+  const declineAll = () => {
+    setAnswered(request.id);
+    appManager.declineAllSecrets();
+  };
+  const putAside = (chatId?: string) => {
+    setSecureAside(request.id);
+    if (chatId && appManager.getState().activeSessionId !== chatId)
+      void appManager.openSession(chatId).catch(() => {});
   };
   return (
     <ErrorBoundary
@@ -48,7 +72,13 @@ export function SecureRequestModal() {
       resetKey={request.id}
       leave={{ label: "Decline", onPress: () => answer(null) }}
     >
-      <SecurePrompt request={request} afterWithdrawal={!!last?.afterWithdrawal} onAnswer={answer} />
+      <SecurePrompt
+        request={request}
+        afterWithdrawal={!!last?.afterWithdrawal}
+        onAnswer={answer}
+        onDeclineAll={declineAll}
+        onAside={putAside}
+      />
     </ErrorBoundary>
   );
 }
@@ -57,12 +87,17 @@ function SecurePrompt({
   request,
   afterWithdrawal,
   onAnswer,
+  onDeclineAll,
+  onAside,
 }: {
   request: SecureRequest;
   /** The gateway took back the previous request, perhaps while the owner was typing. */
   afterWithdrawal: boolean;
   /** Null declines. */
   onAnswer: (value: string | null) => void;
+  onDeclineAll: () => void;
+  /** Leaves the request open, and shows its chat if the app knows it. */
+  onAside: (chatId?: string) => void;
 }) {
   // Android opens the keyboard only for a field focused after the window is shown.
   const [shown, setShown] = useState(false);
@@ -80,7 +115,7 @@ function SecurePrompt({
       animationType="slide"
       onShow={() => setShown(true)}
       onRequestClose={unlessLocked(() => {
-        if (ready) onAnswer(null);
+        if (ready) onAside();
       })}
     >
       <AppLockCover>
@@ -97,6 +132,8 @@ function SecurePrompt({
             afterWithdrawal={afterWithdrawal}
             ready={ready}
             onAnswer={onAnswer}
+            onDeclineAll={onDeclineAll}
+            onAside={onAside}
           />
         </KeyboardAvoidingView>
       </AppLockCover>
@@ -110,17 +147,27 @@ function SecureForm({
   afterWithdrawal,
   ready,
   onAnswer,
+  onDeclineAll,
+  onAside,
 }: {
   request: SecureRequest;
   focus: boolean;
   afterWithdrawal: boolean;
   ready: boolean;
   onAnswer: (value: string | null) => void;
+  onDeclineAll: () => void;
+  onAside: (chatId?: string) => void;
 }) {
   const [value, setValue] = useState("");
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const waiting = useAppStore((s) => s.secureWaiting);
   const chat = useAppStore((s) => secureRequestChat(request, s));
+  const chatId = useAppStore((s) => {
+    const id = request.params.session_id;
+    return typeof id === "string" && (s.chats[id] || s.sessions.some((row) => row.id === id))
+      ? id
+      : undefined;
+  });
   const { heading, details, field } = describeSecureRequest(request);
   const isCode = request.method === "vault.code";
   useEffect(() => {
@@ -131,7 +178,20 @@ function SecureForm({
       <Text accessibilityRole="header" style={[ui.text, { fontWeight: "700" }]}>
         {heading}
       </Text>
-      {waiting > 0 && <Text style={ui.muted}>{`${waiting} more waiting`}</Text>}
+      {waiting > 0 && (
+        <View style={ui.row}>
+          <Text style={[ui.muted, { flex: 1 }]}>
+            {waiting} more waiting
+            {waiting + 1 >= MOST_SECURE_REQUESTS && ". The app declines any others."}
+          </Text>
+          <Button
+            label="Decline all"
+            secondary
+            disabled={!ready}
+            onPress={singleTap(onDeclineAll)}
+          />
+        </View>
+      )}
       {afterWithdrawal && (
         <Text accessibilityLiveRegion="assertive" style={{ color: colors.warning }}>
           The earlier request was withdrawn. Check this one before you answer.
@@ -174,7 +234,19 @@ function SecureForm({
         />
       )}
       <Button label="Submit" disabled={!value || !ready} onPress={() => onAnswer(value)} />
-      <Button label="Decline" secondary disabled={!ready} onPress={() => onAnswer(null)} />
+      <View style={[ui.row, { flexWrap: "wrap" }]}>
+        <View style={{ flexGrow: 1 }}>
+          <Button label="Decline" secondary disabled={!ready} onPress={() => onAnswer(null)} />
+        </View>
+        <View style={{ flexGrow: 1 }}>
+          <Button
+            label={chatId ? "Show the chat" : "Later"}
+            secondary
+            disabled={!ready}
+            onPress={settledTap(() => onAside(chatId))}
+          />
+        </View>
+      </View>
     </Card>
   );
 }

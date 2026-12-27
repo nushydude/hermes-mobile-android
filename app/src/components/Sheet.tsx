@@ -5,6 +5,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
 import { AppLockCover, unlessLocked } from "./AppLockCover";
 import { pressBack } from "./backStack";
+import { SecureWaitingBar } from "./SecureWaitingBar";
 import { ui } from "./UI";
 import { useBack } from "./useBack";
 
@@ -99,6 +100,7 @@ export function Sheet({
                   <Ionicons name="close" size={24} color={colors.muted} />
                 </Pressable>
               </View>
+              <SecureWaitingBar />
               {children}
             </View>
           </KeyboardAvoidingView>

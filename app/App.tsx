@@ -55,6 +55,7 @@ function Screens() {
   const leaveSetup = state.credentialsConfigured ? () => setSetup(false) : undefined;
   return (
     <>
+      <SecureRequestModal />
       {initFailed ? (
         <View accessibilityLiveRegion="polite" style={{ padding: 24, gap: 12 }}>
           <Text accessibilityRole="header" style={ui.heading}>
@@ -109,7 +110,6 @@ function Screens() {
           enabled={initialized && state.credentialsConfigured && !setup && !state.secureRequested}
         />
       </ErrorBoundary>
-      <SecureRequestModal />
     </>
   );
 }

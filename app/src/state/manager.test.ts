@@ -4496,6 +4496,30 @@ it("secure cancellation and late actions belong only to their request", async ()
   manager.dispose();
 });
 
+it("limits how many secure requests wait, and declines them all at once", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://old.example");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const ask = () => mocks.clients[0].opts.requestSecret("sudo", {}, new AbortController().signal);
+  const waiting = Array.from({ length: 5 }, ask);
+  expect(manager.getState().secureWaiting).toBe(4);
+  // One more is declined at once and raises no alert.
+  await expect(ask()).resolves.toBe("");
+  expect(manager.getState().secureWaiting).toBe(4);
+  expect(mocks.secureAlerts).toHaveLength(5);
+
+  manager.declineAllSecrets();
+  expect(manager.getState()).toMatchObject({ secureRequest: null, secureWaiting: 0 });
+  await expect(Promise.all(waiting)).resolves.toEqual(["", "", "", "", ""]);
+  expect(mocks.secureAlerts).toEqual([]);
+  // The next one is asked again.
+  void ask().catch(() => {});
+  expect(manager.getState().secureRequest).not.toBeNull();
+  manager.dispose();
+});
+
 it("answers overlapping secure requests in order and withdraws only the aborted one", async () => {
   mocks.secure.set("hermes.baseUrl", "https://old.example");
   mocks.secure.set("hermes.token", "fixture");

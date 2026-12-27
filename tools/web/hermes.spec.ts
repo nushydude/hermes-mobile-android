@@ -1872,7 +1872,7 @@ test("a withdrawn request does not pass its typing or taps to the next one", asy
 
   // The second tap of a double tap must not decline a request that has only just appeared.
   await page.goto("/?scenario=secure-requests");
-  const decline = page.getByRole("button", { name: "Decline" });
+  const decline = page.getByRole("button", { name: "Decline", exact: true });
   await expect(decline).toBeEnabled();
   await decline.dblclick();
   await expect(secret).toBeVisible();
@@ -1919,6 +1919,59 @@ test("answers overlapping password and secret requests in order and names their 
   await expect(dialog).toHaveCount(0);
   expect(answers).toEqual([
     { id: 1, value: "not a real password" },
+    { id: 2, value: "" },
+  ]);
+});
+
+test("puts a password request aside to look at its chat, and declines all", async ({ page }) => {
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-secret", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/?scenario=secure-requests");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: "Decline all" })).toBeEnabled();
+  await expectUsableControls(page);
+  await dialog.getByRole("button", { name: "Show the chat" }).click();
+  await expect(dialog).toHaveCount(0);
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await message.fill("Which package is this?");
+  const waiting = page.getByText("PC password requested, 1 more waiting");
+  await expect(waiting).toBeVisible();
+  await expectUsableControls(page);
+  // A sheet hides the screen behind it, so it shows the request too.
+  await page.getByRole("button", { name: "Context X-Ray" }).click();
+  await expect(dialog.getByText("PC password requested, 1 more waiting")).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).last().click();
+  // The owner may leave the app and come back for the request.
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(dialog.getByText("sudo apt-get install --yes graphviz")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Show the chat" })).toBeEnabled();
+  await afterDoubleTapTime(page);
+  await dialog.getByRole("button", { name: "Show the chat" }).click();
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "Answer", exact: true }).click();
+  await expect(dialog.getByText("sudo apt-get install --yes graphviz")).toBeVisible();
+  expect(answers).toEqual([]);
+
+  // Back does the same. The next request covers the app again.
+  await afterDoubleTapTime(page);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.evaluate(() => dispatchEvent(new Event("hermes-fixture-withdraw-secret")));
+  await expect(dialog.getByText("MAPS_API_KEY")).toBeVisible();
+  await expect(message).toHaveValue("Which package is this?");
+
+  await page.goto("/?scenario=secure-requests");
+  await afterDoubleTapTime(page);
+  await dialog.getByRole("button", { name: "Decline all" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(answers).toEqual([
+    { id: 1, value: "" },
     { id: 2, value: "" },
   ]);
 });

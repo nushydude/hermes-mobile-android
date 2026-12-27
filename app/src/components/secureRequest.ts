@@ -1,6 +1,9 @@
 import type { AppState, SecureRequest } from "../types";
 import { visibleText } from "./agentText";
 
+/** More than this at a time are declined. Each one raises an alert and covers the app. */
+export const MOST_SECURE_REQUESTS = 5;
+
 /** Agent text without blank runs that push it out of view or characters that reorder it. */
 const text = (value: unknown) =>
   typeof value === "string"

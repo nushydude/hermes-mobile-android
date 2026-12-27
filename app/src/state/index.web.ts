@@ -701,6 +701,9 @@ if (secrets.length)
     secrets.shift();
     update({ secureRequest: secrets[0] ?? null, secureWaiting: Math.max(0, secrets.length - 1) });
   });
+const declineAllSecrets = () => {
+  for (const request of [...secrets]) settleSecret(request, "");
+};
 const settleSecret = (request: SecureRequest, value: string) => {
   secrets.splice(secrets.indexOf(request), 1);
   globalThis.dispatchEvent(
@@ -801,6 +804,7 @@ export const appManager = {
   },
   answerSecret: settleSecret,
   declineSecret: (request: SecureRequest) => settleSecret(request, ""),
+  declineAllSecrets,
   openSession: async (id: string) => {
     revision++;
     update({ activeSessionId: id });

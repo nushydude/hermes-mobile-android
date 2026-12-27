@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Look at the chat before you give a password (BL-087):** A request for a password, secret or code covered the whole app until you answered it. **Show the chat** or Back now leaves it open and puts a bar with **Answer** above the screen. **Decline all** answers every waiting request. The app declines more than five at a time, so an agent that keeps asking cannot hold the app.
 - **Smaller voice code (BL-099):** The step that showed a transcript for review had no button any more, but its code was still there. Voice now has two ways only: the hands-free conversation, and reading one reply. A reply that came while a message was still being saved could be spoken after a later message. It is now dropped.
 - **Setup QR asks first (BL-066):** After you scan a setup code, the app shows the address in it and connects only when you agree. All three QR scanners of the app now share one part, and setup says so when the camera cannot open. A browser test covers scanning and what is entered by hand (BL-108).
 - **App lock and keyboards (BL-102):** With a connected keyboard, Tab and Enter could reach buttons and text fields under the app lock. Now the keys reach only the lock.

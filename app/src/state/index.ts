@@ -41,6 +41,7 @@ import { maxImageDataLength } from "../components/images";
 import { conversationDiagnostics, type DiagnosticTimer } from "./conversationDiagnostics";
 import { canDenyFromAlert, isSettled } from "../notificationCore";
 import { isQuestionPrompt } from "../components/agentRequest";
+import { MOST_SECURE_REQUESTS } from "../components/secureRequest";
 import { withCommandResult } from "../components/commandResult";
 import { describeError } from "../components/describeError";
 import {
@@ -99,6 +100,8 @@ function interruptUnstarted({ chats, drafts }: LocalWork): LocalWork {
       };
   return { chats: next, drafts };
 }
+/** How the gateway contract says no to a request for a password, secret or code. */
+const DECLINED = "";
 type Credentials = { version: 1; origin: string; token: string };
 type CreateOptions = NonNullable<ChatState["createOptions"]>;
 type StoredPage = { sessions: SessionRow[]; next_cursor?: string | null };
@@ -1541,6 +1544,10 @@ export class AppManager {
         new Promise((resolve, reject) => {
           if (this.client !== client || !active || signal.aborted) {
             reject(new Error("Request cancelled"));
+            return;
+          }
+          if (this.secrets.length >= MOST_SECURE_REQUESTS) {
+            resolve(DECLINED);
             return;
           }
           const request = { id: ++this.secretId, method, params };
@@ -3821,8 +3828,12 @@ export class AppManager {
     );
   }
   answerSecret = (request: SecureRequest, value: string) => this.settleSecret(request, value);
-  /** The gateway contract defines an empty answer as declined. */
-  declineSecret = (request: SecureRequest) => this.settleSecret(request, "");
+  declineSecret = (request: SecureRequest) => this.settleSecret(request, DECLINED);
+  declineAllSecrets = () => {
+    const all = this.secrets.splice(0);
+    this.publishSecrets();
+    for (const pending of all) pending.settle(DECLINED);
+  };
   private settleSecret(request: SecureRequest, answer: string | Error) {
     const index = this.secrets.findIndex((pending) => pending.request === request);
     if (index < 0) return;

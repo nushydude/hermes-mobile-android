@@ -266,7 +266,7 @@ an update failure. The owner requested to perform device behaviour testing perso
   Lock while the keyboard on the screen is open: it closes, also after the return. With a connected keyboard,
   Tab and typing do not reach what is under the lock, and typing goes on in the same field after it.
 - Password, secret and 2FA requests: the prompt names the chat and command, the keyboard opens without hiding
-  **Submit**, Back declines, and TalkBack reads a second request when it replaces the first. Decline a
+  **Submit**, **Show the chat** and Back leave a bar with **Answer** above the chat, and TalkBack reads a second request when it replaces the first. Decline a
   `sudo` request and record whether the waiting command on the PC stops, fails or asks again.
 - A task given to another agent that fails: one alert from the PC with Hermes Mobile closed, and one in all with
   it connected.
