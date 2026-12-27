@@ -11,9 +11,10 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, build_opener
 
+from config import NTFY, NTFY_EXE, sha256
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-EXE = ROOT / '.toolchain' / 'ntfy' / 'ntfy_2.38.0_windows_amd64' / 'ntfy.exe'
 RUNTIME = ROOT / '.artifacts' / 'notifications'
 SERVER = 'http://127.0.0.1:9130'
 SOURCE = HERE / 'plugin' / 'phone-notify' / '__init__.py'
@@ -30,9 +31,13 @@ def load_hook():
     return hook
 
 
-def check_files(exe=EXE, runtime=RUNTIME):
+def check_files(exe=NTFY_EXE, runtime=RUNTIME, checksum=NTFY['executable_sha256']):
     if not exe.is_file():
-        yield PROBLEM, 'The ntfy executable is missing. See step 1 of the PC-to-ntfy setup in NOTIFICATIONS.md.'
+        yield PROBLEM, 'The ntfy server is not installed. Run install-ntfy.py.'
+    elif sha256(exe) != checksum:
+        yield CHECK, 'The ntfy executable is not the one that this repository names. If you did not choose it yourself, stop the server, delete the file and run install-ntfy.py.'
+    else:
+        yield OK, 'The ntfy server is installed, and its checksum is right.'
     if all((runtime / name).is_file() for name in ('server.yml', 'plugin-config.json')):
         yield OK, 'The private runtime is prepared.'
     else:

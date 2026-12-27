@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -47,6 +49,18 @@ class WindowsScriptTests(unittest.TestCase):
     def assert_free(self, port):
         with socket.socket() as probe:
             self.assertNotEqual(probe.connect_ex(('127.0.0.1', port)), 0)
+
+    def test_start_uses_the_server_of_ntfy_json(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tools = Path(folder) / 'tools' / 'notifications'
+            tools.mkdir(parents=True)
+            shutil.copy(TOOLS / 'start-ntfy.ps1', tools)
+            (tools / 'ntfy.json').write_text(json.dumps({'executable': 'chosen/ntfy.exe'}))
+            shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            result = subprocess.run([str(shell), '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(tools / 'start-ntfy.ps1')], capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('not installed', result.stderr)
+            self.assertRegex(''.join(result.stderr.split()), r'\.toolchain.ntfy.chosen.ntfy\.exe')
 
     def test_start_reports_success_only_when_listening(self):
         code, output, pid_file, port = self.start(LISTEN)

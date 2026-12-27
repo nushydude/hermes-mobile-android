@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import socket
+import sys
 import tempfile
 import threading
 import unittest
@@ -10,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).parents[1]))
 spec = importlib.util.spec_from_file_location('notify_doctor', Path(__file__).parents[1] / 'doctor.py')
 doctor = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(doctor)
@@ -78,7 +80,8 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(levels(doctor.check_files(exe, self.runtime)), ['PROBLEM', 'PROBLEM'])
         for path in (exe, self.runtime / 'server.yml', self.runtime / 'plugin-config.json'):
             path.touch()
-        self.assertEqual(levels(doctor.check_files(exe, self.runtime)), ['OK'])
+        self.assertEqual(levels(doctor.check_files(exe, self.runtime)), ['CHECK', 'OK'])
+        self.assertEqual(levels(doctor.check_files(exe, self.runtime, doctor.sha256(exe))), ['OK', 'OK'])
 
     def test_server(self):
         for status, body, expected in ((200, b'{"healthy":true}', 'OK'), (200, b'{"healthy":false}', 'PROBLEM'), (200, b'hello', 'PROBLEM'), (200, b'[]', 'PROBLEM'), (404, b'', 'PROBLEM')):
