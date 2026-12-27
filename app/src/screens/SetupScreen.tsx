@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { CameraView, useCameraPermissions } from "expo-camera";
 import {
   Alert,
   KeyboardAvoidingView,
@@ -14,6 +13,8 @@ import { appManager, useAppStore } from "../state";
 import type { UnsentWork } from "../state/unsentWork";
 import { colors } from "../theme";
 import { EraseGatewaySheet, gatewayHost } from "../components/EraseGatewaySheet";
+import { allowCamera, QrScanner } from "../components/QrScanner";
+import { readSetupCode } from "../components/setupCode";
 import { Button, Card, ui } from "../components/UI";
 import { useBack } from "../components/useBack";
 import { describeError } from "../components/describeError";
@@ -25,10 +26,8 @@ type Leaving = {
 };
 
 export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCancel?: () => void }) {
-  const scanLocked = useRef(false);
   const busyRef = useRef(false);
   const [scanning, setScanning] = useState(false);
-  const [permission, requestPermission] = useCameraPermissions();
   const [baseUrl, setBaseUrl] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
@@ -86,11 +85,30 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
   }
   async function scan() {
     if (busyRef.current) return;
-    const result = permission?.granted ? permission : await requestPermission();
-    if (result?.granted) {
-      scanLocked.current = false;
-      setScanning(true);
-    } else Alert.alert("Camera permission needed", "Allow camera access to scan the setup code.");
+    if (await allowCamera()) setScanning(true);
+    else Alert.alert("Camera permission needed", "Allow camera access to scan the setup code.");
+  }
+  function scanned(data: string) {
+    setScanning(false);
+    const code = readSetupCode(data);
+    if (!code) {
+      Alert.alert("Invalid setup code", "Scan a Hermes Mobile version 1 setup code.");
+      return;
+    }
+    const host = gatewayHost(code.baseUrl);
+    const connect = () => void configure(code.baseUrl, code.token);
+    // To replace another gateway, `configure` names the new one and asks.
+    if (current && host !== gatewayHost(current)) connect();
+    else
+      Alert.alert(
+        "Connect to this PC?",
+        // Android cuts off a long title, and with it the end of the address.
+        `${host}\n\nYour messages will go to this address. Continue only if it is your own PC.`,
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Connect", onPress: connect },
+        ],
+      );
   }
   return (
     <KeyboardAvoidingView
@@ -114,28 +132,14 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
         </Text>
         {scanning ? (
           <Card>
-            <CameraView
-              style={{ height: 270, borderRadius: 12, overflow: "hidden" }}
-              barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-              onBarcodeScanned={({ data }) => {
-                if (scanLocked.current) return;
-                scanLocked.current = true;
+            <QrScanner
+              onCode={scanned}
+              onFail={() => {
                 setScanning(false);
-                try {
-                  const value = JSON.parse(data);
-                  if (
-                    value.version !== 1 ||
-                    typeof value.baseUrl !== "string" ||
-                    typeof value.token !== "string"
-                  )
-                    throw new Error();
-                  void configure(value.baseUrl, value.token);
-                } catch {
-                  Alert.alert("Invalid setup code", "Scan a Hermes Mobile version 1 setup code.");
-                }
+                Alert.alert("Could not open the camera", "Close other apps that use it.");
               }}
+              onCancel={() => setScanning(false)}
             />
-            <Button label="Cancel scan" secondary onPress={() => setScanning(false)} />
           </Card>
         ) : (
           <Button

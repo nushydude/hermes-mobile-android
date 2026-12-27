@@ -15,6 +15,7 @@ Only the current development line receives fixes.
 - Use your own HTTPS gateway reachable over a private network such as Tailscale.
   Android cleartext transport is disabled. Keep the gateway private to the tailnet.
 - A setup QR contains the reusable gateway deployment token. The display clears after two minutes.
+  The app names the address in a scanned code and asks before it connects, because your messages go there.
   A copy remains usable until the token is rotated or revoked. Display it only locally and rotate
   the token if it leaks. Keep setup QR codes out of issue attachments.
 - The origin and token are stored in Android SecureStore. Cached chat history,

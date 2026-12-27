@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Setup QR asks first (BL-066):** After you scan a setup code, the app shows the address in it and connects only when you agree. All three QR scanners of the app now share one part, and setup says so when the camera cannot open. A browser test covers scanning and what is entered by hand (BL-108).
 - **App lock and keyboards (BL-102):** With a connected keyboard, Tab and Enter could reach buttons and text fields under the app lock. Now the keys reach only the lock.
 - **App lock switch (BL-103):** While the phone cannot read the setting, the app is locked to be safe. The switch in Settings now shows that, instead of off.
 - **Benchmark check (BL-079):** `npm run bench` now fails, also in CI, when the app does clearly more storage or live-text work than the saved baseline. It also fails when it does less, so that the baseline is kept up to date.

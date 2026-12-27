@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CameraView, useCameraPermissions } from "expo-camera";
 import {
   Alert,
   AppState,
@@ -13,6 +12,7 @@ import {
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { readPlaceVisitsPairing, type PlaceVisitsPairing } from "../state/placeVisitsPairing";
 import { colors } from "../theme";
+import { allowCamera, QrScanner } from "./QrScanner";
 import { Button, Card, ui } from "./UI";
 import { useBack } from "./useBack";
 import { explanation } from "./placeVisitWarnings";
@@ -67,11 +67,9 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
   useBack(editor, () => setEditor(false));
   const [name, setName] = useState("");
   const [kind, setKind] = useState<PlaceKind>("work");
-  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const active = useRef(false);
   const generation = useRef(0);
   const operation = useRef(false);
-  const scanLocked = useRef(false);
   const automaticAvailable =
     typeof native.automaticStatus === "function" &&
     typeof native.setAutomaticRecording === "function" &&
@@ -147,18 +145,15 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
       return;
     }
     await perform("dashboard", async () => {
-      const permission = cameraPermission?.granted
-        ? cameraPermission
-        : await requestCameraPermission();
+      const allowed = await allowCamera();
       if (!active.current) return;
-      if (!permission.granted) {
+      if (!allowed) {
         setError({
           section: "dashboard",
           message: "Allow camera access to scan the code in Home Dashboard Settings.",
         });
         return;
       }
-      scanLocked.current = false;
       setScanning(true);
     });
   }
@@ -239,16 +234,12 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
         </>
       ) : scanning ? (
         <>
-          <CameraView
-            style={{ height: 230, borderRadius: 12, overflow: "hidden" }}
-            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            onMountError={() => {
+          <QrScanner
+            onFail={() => {
               setScanning(false);
               setError({ section: "dashboard", message: "Could not open the camera." });
             }}
-            onBarcodeScanned={({ data }) => {
-              if (scanLocked.current) return;
-              scanLocked.current = true;
+            onCode={(data) => {
               setScanning(false);
               const record = readPlaceVisitsPairing(data);
               if (record) setPairing(record);
@@ -258,8 +249,8 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                   message: "Scan a Place visits pairing code from Home Dashboard Settings.",
                 });
             }}
+            onCancel={() => setScanning(false)}
           />
-          <Button label="Cancel scan" secondary onPress={() => setScanning(false)} />
         </>
       ) : pairing ? (
         <>

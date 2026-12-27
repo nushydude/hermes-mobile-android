@@ -65,7 +65,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | --- | --- |
 | `/` | Sessions, text and image drafts, and failed work. |
 | `/?scenario=not-started` | A new chat that failed to start: Home row, Retry and Discard. |
-| `/?scenario=setup` | Connection setup, with another gateway's saved data. The token `good` connects. |
+| `/?scenario=setup` | Connection setup, with another gateway's saved data. The token `good` connects. The page event `hermes-fixture-scan` with the text of a code stands for the camera. |
 | `/?scenario=token-rejected` | A rejected token: Retry and connection setup on Home and in a chat. |
 | `/?scenario=approvals` | Approvals with each risk level and a question, answered from Chat or the Inbox. Add `&limits` for requests that run out of time, `&questions` for two questions that are locked one by one, or `&unconfirmed` to keep an answered request until the page event `hermes-fixture-prompt-gone`. |
 | `/?scenario=lock`, or `&lock` after another scenario | The app lock, turned on. The page event `hermes-fixture-lock-answer` with `true` or `false` stands for Android's answer. |

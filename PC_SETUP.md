@@ -23,7 +23,7 @@ npm run setup:qr
 
 The QR tool reads one literal `HERMES_DASHBOARD_SESSION_TOKEN` assignment from the Hermes home's `.env`. Its default home is `%LOCALAPPDATA%\hermes`, or `~/.hermes` when `LOCALAPPDATA` is unset. Run `pwsh -NoProfile -File tools/show-setup-qr.ps1 -CheckOnly` to check the local origin and token configuration without displaying a QR or contacting the gateway.
 
-On the phone choose **Scan setup QR code** and allow camera access. You can also enter the HTTPS origin and gateway token manually, then tap **Test connection**. Use an origin with no path beyond the root, user info, query or fragment. The app verifies bearer authentication and the canonical WebSocket connection before saving the origin and token in Android SecureStore.
+On the phone choose **Scan setup QR code** and allow camera access. The app shows the address in the code. Check that it is your PC and tap **Connect**. You can also enter the HTTPS origin and gateway token manually, then tap **Test connection**. Use an origin with no path beyond the root, user info, query or fragment. The app verifies bearer authentication and the canonical WebSocket connection before saving the origin and token in Android SecureStore.
 
 The setup QR contains the reusable deployment token. The window clears when you press Enter or after two minutes. A copy remains usable until the token is rotated or revoked. Display it only to the intended phone and keep it out of screenshots, logs and commits. Home Dashboard uses a separate enrollment under **Settings → Place visits**. See [Place Visits](docs/adr/0013-private-place-visits.md).
 

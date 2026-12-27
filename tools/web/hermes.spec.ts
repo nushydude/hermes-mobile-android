@@ -929,6 +929,57 @@ test("lists what was not sent before a gateway is replaced or erased", async ({ 
   await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
 });
 
+test("checks what is entered, and asks before a scanned code connects", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/?scenario=setup");
+  const problem = (text: string) => page.getByRole("dialog").filter({ hasText: text });
+  const close = (text: string, button = "OK") =>
+    problem(text).getByRole("button", { name: button, exact: true }).click();
+  const address = page.getByRole("textbox", { name: "Gateway HTTPS address" });
+  const token = page.getByRole("textbox", { name: "Gateway token" });
+  const test = page.getByRole("button", { name: "Test connection" });
+  await test.click();
+  await close("Check connection details");
+  await address.fill("http://preview.invalid");
+  await token.fill("good");
+  await test.click();
+  await close("Check connection details");
+  await expect(token).toHaveValue("good");
+
+  const scan = async (code: unknown) => {
+    await page.getByRole("button", { name: "Scan setup QR code" }).click();
+    await expect(page.getByRole("button", { name: "Cancel scan" })).toBeVisible();
+    await page.evaluate(
+      (text) =>
+        void globalThis.dispatchEvent(new CustomEvent("hermes-fixture-scan", { detail: text })),
+      typeof code === "string" ? code : JSON.stringify(code),
+    );
+    await expect(page.getByRole("button", { name: "Cancel scan" })).toHaveCount(0);
+  };
+  const code = { version: 1, baseUrl: "https://preview.invalid", token: "wrong" };
+  await scan("https://preview.invalid");
+  await close("Invalid setup code");
+  await scan(code);
+  await expectUsableControls(page);
+  await close("Connect to this PC?preview.invalid", "Cancel");
+  // Connecting with this token fails at once and says so.
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await scan(code);
+  await close("Connect to this PC?preview.invalid", "Connect");
+  await close("The gateway rejected this token.");
+
+  // The question for another PC has its name too, and is the only one.
+  await scan({ ...code, baseUrl: "https://new-pc.invalid" });
+  await expect(page.getByRole("heading", { name: "Replace preview.invalid?" })).toBeVisible();
+  await expect(page.getByText(/^You are about to connect to new-pc.invalid/)).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await scan({ ...code, token: "good" });
+  await close("Connect to this PC?preview.invalid", "Connect");
+  await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+});
+
 test("scrolls wide tables and code sideways, and shows long tool output in parts", async ({
   page,
 }) => {

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Platform, StyleSheet, Text, TextInput, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { CameraView, useCameraPermissions } from "expo-camera";
 import { actionHaptic } from "./haptics";
 import type { PermissionState } from "./notificationPermission";
+import { allowCamera, QrScanner } from "./QrScanner";
 import { Button, Card, ui } from "./UI";
 import { useBack } from "./useBack";
 import {
@@ -59,12 +59,10 @@ function NativeNtfyAlertsCard({
   permission: PermissionState | null;
 }) {
   const ntfy = useNtfyState();
-  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [mode, setMode] = useState<CardMode>("idle");
   const [urlInput, setUrlInput] = useState("");
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const scanLocked = useRef(false);
   const mounted = useRef(true);
   useBack(mode !== "idle", () => {
     if (!busy) cancelFlow();
@@ -101,15 +99,12 @@ function NativeNtfyAlertsCard({
     setBusy(true);
     setInlineError(null);
     try {
-      const granted = cameraPermission?.granted
-        ? cameraPermission
-        : await requestCameraPermission();
+      const allowed = await allowCamera();
       if (!mounted.current) return;
-      if (!granted.granted) {
+      if (!allowed) {
         setInlineError("Allow camera access to scan the PC alerts QR code.");
         return;
       }
-      scanLocked.current = false;
       setMode("scanning");
     } catch {
       if (mounted.current) {
@@ -214,21 +209,17 @@ function NativeNtfyAlertsCard({
 
       {mode === "scanning" ? (
         <>
-          <CameraView
-            style={styles.camera}
-            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            onMountError={() => {
+          <QrScanner
+            onFail={() => {
               setMode("idle");
               setInlineError("Could not open the camera.");
             }}
-            onBarcodeScanned={({ data }) => {
-              if (scanLocked.current) return;
-              scanLocked.current = true;
+            onCode={(data) => {
               setMode("idle");
               void saveCandidate(data, "idle");
             }}
+            onCancel={cancelFlow}
           />
-          <Button label="Cancel scan" secondary disabled={busy} onPress={cancelFlow} />
         </>
       ) : mode === "manualEntry" ? (
         <>
@@ -445,10 +436,5 @@ const styles = StyleSheet.create({
     color: colors.warning,
     fontSize: 13,
     lineHeight: 19,
-  },
-  camera: {
-    height: 230,
-    borderRadius: 12,
-    overflow: "hidden",
   },
 });
