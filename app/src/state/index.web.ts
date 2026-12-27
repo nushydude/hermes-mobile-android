@@ -181,7 +181,7 @@ if (scenario === "markdown") {
               "| --- | --- |",
               "| Project | `lightframe` |",
               "",
-              "Open [example.invalid/board](https://example.invalid/board), [your **bank**](https://user@other.invalid/login) or [the notes](docs/my%20notes.md).",
+              "Open [example.invalid/board](https://example.invalid/board), [your **bank**](https://user@other.invalid/login) or [the notes](docs/my%20notes.md). README.md has https://pc.invalid/a_b_c. Not https://xn--pple-43d.invalid/a%20b either.",
             ].join("\n"),
             row_id: 2,
           },

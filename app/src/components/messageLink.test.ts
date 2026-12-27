@@ -17,6 +17,7 @@ describe.each([
     ["http://example.com:8080/a", "example.com:8080"],
     ["https://example.com/a/very/long/path", "https://example.com/a/ve…"],
     ["mailto:someone@example.com", "someone@example.com"],
+    ["http://%5Bfd7a::1%5D:9120/a", "http://[fd7a::1]:9120/a"],
   ])("%s says where it leads in “%s”", (href, label) => {
     expect(readLink(href, label).shown).toBe(true);
   });
@@ -39,6 +40,7 @@ describe.each([
       "bank.example.evil.example",
     ],
     ["https://example.com/", "", "example.com"],
+    ["http://%5Bfd7a::1%5D/", "the PC", "[fd7a::1]"],
     ["mailto:evil@example.com", "help@example.com", "evil@example.com"],
     ["mailto:help@b%D0%B0nk.example", "help@bаnk.example", "help@bаnk.example"],
     ["mailto:a@example.com?bcc=evil@example.com", "a@example.com", "a@example.com"],

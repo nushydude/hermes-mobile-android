@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Web addresses are links (BL-116):** An address such as `https://example.com` in a message is now a link without extra marks. Links to an IPv6 address open too.
 - **Steadier speed test (BL-122):** The test that long commands get their risk line quickly now measures the work of the app and not the time that passes, so a busy PC no longer makes it fail.
 - **Branch without an answer (BL-114):** When Hermes did not answer, trying again could make a second copy of the chat. The app now says that the new chat may be there already, and a second try opens it.
 - **Refusals in words (BL-113):** Messages such as "unknown_execution" or "session_busy" now say what is wrong and what you can do.

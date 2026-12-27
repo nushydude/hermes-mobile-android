@@ -1480,9 +1480,20 @@ test("opens a link only when its text says where it leads, or after asking", asy
   await page.goto("/?scenario=markdown");
   await page.getByRole("button", { name: /Open Design review/ }).click();
 
-  await page.getByRole("link", { name: "example.invalid/board" }).click();
+  await page.getByRole("link", { name: "example.invalid/board", exact: true }).click();
   expect(await opened()).toEqual(["https://example.invalid/board"]);
   await page.waitForTimeout(650); // a second tap this soon does nothing
+
+  // An address on its own is a link, and the name of a file is not.
+  await page.getByRole("link", { name: "https://pc.invalid/a_b_c", exact: true }).click();
+  expect((await opened()).splice(1)).toEqual(["https://pc.invalid/a_b_c"]);
+  await page.evaluate(() => void (globalThis as any).opened.splice(1));
+  await expect(page.getByText(/README\.md/)).toBeVisible();
+  await expect(page.getByRole("link", { name: /README/ })).toHaveCount(0);
+  // Decoded, this would say "аpple" with a Cyrillic letter.
+  const written = page.getByRole("link", { name: "https://xn--pple-43d.invalid/a%20b" });
+  await expect(written).toHaveText("https://xn--pple-43d.invalid/a%20b");
+  await page.waitForTimeout(650);
 
   const bank = page.getByRole("link", { name: "your bank" });
   await bank.dblclick();

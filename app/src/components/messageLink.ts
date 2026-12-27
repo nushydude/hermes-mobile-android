@@ -37,7 +37,8 @@ function namesHost(label: string, url: URL) {
  * repeat what it found on a web page, so the text can claim something else.
  */
 export function readLink(href: string, text: string): LinkTarget {
-  const address = href.trim();
+  // Markdown also encodes the brackets around an IPv6 address.
+  const address = href.trim().replace(/^(https?:\/\/)%5B([\da-f:.]+)%5D/i, "$1[$2]");
   const label = text.trim();
   const other = { kind: "other" as const, url: readable(address), to: "", shown: false };
   if (CONTROL.test(address)) return other;

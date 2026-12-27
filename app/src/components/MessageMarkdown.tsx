@@ -327,7 +327,11 @@ function buildMarkdownRules(
   };
 }
 
-const markdownIt = MarkdownIt({ typographer: true });
+const markdownIt = MarkdownIt({ typographer: true, linkify: true });
+// Only what starts with http, https or mailto. A file such as README.md also looks like a web address.
+markdownIt.linkify.set({ fuzzyLink: false, fuzzyEmail: false }).add("//", null).add("ftp:", null);
+// Decoded, the letters of an address could look like those of another host.
+markdownIt.normalizeLinkText = (url) => url;
 /**
  * The library gives each node a new key each time it reads the text, so React would build every view
  * again for each word that streams in. A key made of the place and type lets it change them instead.
