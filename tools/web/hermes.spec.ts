@@ -3011,3 +3011,67 @@ test("chooses a model and a reasoning level", async ({ page }) => {
   await expect(sheet.getByText("Current: Max · provider uses High")).toBeVisible();
   expect(await asked()).toEqual([["reasoning", { effort: "max" }]]);
 });
+
+test("reviews the changes of a chat and restores a checkpoint", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const asked = await openGateway(page, "&offline"); // every other change fails
+  await openDesign(page);
+  await page.getByRole("button", { name: "Changes", exact: true }).click();
+  await expect(page.getByText("Verification failed")).toBeVisible();
+  await expect(page.getByText("$ npm test")).toBeVisible();
+  await expect(page.getByText("export const columns = 3;")).toBeVisible();
+  await expectUsableControls(page);
+
+  const status = page.getByRole("button", { name: "Run git status" });
+  await status.click();
+  await expect(page.getByText("Hermes is not reachable")).toBeVisible();
+  await status.click();
+  await expect(page.getByText("exit 0")).toBeVisible();
+  await expect(page.getByText("M src/layout.ts")).toBeVisible();
+  await expect(page.getByText("Hermes is not reachable")).toHaveCount(0);
+  const guardrail = page.getByRole("switch", { name: "Away-mode edit guardrail" });
+  await guardrail.click();
+  await expect(page.getByText("Hermes is not reachable")).toBeVisible();
+  await expect(guardrail).not.toBeChecked();
+  await guardrail.click();
+  await expect(page.getByText("Current policy: Ask before edits")).toBeVisible();
+  await expect(guardrail).toBeChecked();
+  expect(await asked()).toEqual([
+    ["shell.exec", { session_id: "design", command: "git status" }],
+    ["edit_policy", { policy: "ask" }],
+  ]);
+
+  await page.getByRole("tab", { name: "Checkpoints" }).click();
+  const checkpoint = (hash: string) =>
+    page.getByRole("button", { name: `Inspect checkpoint ${hash}` });
+  const restore = page.getByRole("button", { name: "Restore checkpoint" });
+  const confirm = page.getByRole("button", { name: "Confirm restore" });
+  await checkpoint("4f1c2ab9").click();
+  await expect(page.getByText("src/layout.ts | 2 +-")).toBeVisible();
+  await restore.click();
+  await expect(page.getByText(/^Restore workspace to 4f1c2ab9\?/)).toBeVisible();
+  await expectUsableControls(page);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  expect(await asked()).toEqual([]);
+
+  await restore.click();
+  await confirm.click();
+  await expect(page.getByText("Hermes is not reachable")).toBeInViewport();
+  await confirm.click();
+  await expect(page.getByText("Restored to 4f1c2ab9 (1 file).")).toBeInViewport();
+  await expect(confirm).toHaveCount(0);
+
+  await checkpoint("77aa01bc").click();
+  await expect(page.getByText("No file differences from this checkpoint.")).toBeVisible();
+  await expect(page.getByText("src/layout.ts | 2 +-")).toHaveCount(0);
+  await restore.click();
+  await confirm.click();
+  await expect(page.getByText("Hermes is not reachable")).toBeInViewport();
+  await confirm.click();
+  await expect(page.getByText("This checkpoint has no files.")).toBeInViewport();
+  expect(await asked()).toEqual([
+    ["rollback.restore", { session_id: "design", hash: "4f1c2ab9d0e1" }],
+    ["rollback.restore", { session_id: "design", hash: "77aa01bc33de" }],
+  ]);
+});
