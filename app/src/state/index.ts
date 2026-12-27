@@ -241,6 +241,8 @@ export class AppManager {
   private draftRevision = 0;
   /** Counts saved chat lists, as draftRevision counts saved drafts. */
   private listRevision = 0;
+  /** The latest save, while it holds the newest list. */
+  private listSave: { list: string; write: Promise<void> } | null = null;
   private imageReads = new ImageReads();
   private queueMutation<T>(work: () => Promise<T>): Promise<T> {
     const result = this.mutations.catch(() => {}).then(work);
@@ -374,6 +376,8 @@ export class AppManager {
   });
   private persist(): Promise<void> {
     const timer = conversationDiagnostics.startTimer();
+    // This one saves the list too, in another place.
+    this.listSave = null;
     const key = this.baseUrl ? cacheKey(this.baseUrl) : "state";
     const work = withoutEmptyUnstarted(this.state);
     const payload = {
@@ -465,12 +469,10 @@ export class AppManager {
   private persistList(): Promise<void> {
     if (this.commitSource !== null) return this.persist();
     const origin = this.baseUrl;
-    const data = JSON.stringify({
-      version: 1,
-      origin,
-      revision: ++this.listRevision,
-      ...this.savedList(),
-    });
+    // Most refreshes bring the same list.
+    const list = JSON.stringify({ version: 1, origin, ...this.savedList() });
+    if (this.listSave?.list === list) return this.listSave.write;
+    const data = `{"revision":${++this.listRevision},${list.slice(1)}`;
     const write = this.writes
       .catch(() => {})
       .then(async () => {
@@ -481,6 +483,11 @@ export class AppManager {
           data,
         );
       });
+    const save = { list, write };
+    this.listSave = save;
+    write.catch(() => {
+      if (this.listSave === save) this.listSave = null;
+    });
     this.writes = write;
     return write;
   }
@@ -1086,6 +1093,7 @@ export class AppManager {
         .then(async () => {
           if (!this.db) throw new Error("Local storage is unavailable");
           // Rows without an address are older copies of a gateway's data.
+          this.listSave = null;
           await this.db.runAsync(
             "DELETE FROM app_cache WHERE key IN (?, ?, ?, 'state', 'drafts:', 'sessions:')",
             cacheKey(origin),
@@ -2376,7 +2384,8 @@ export class AppManager {
       "Could not remove the saved draft.",
     );
   };
-  private loadSessions = async (client: CanonicalClient, epoch: number) => {
+  /** Returns false when the list changed here meanwhile, which makes the answer old. */
+  private loadSessions = async (client: CanonicalClient, epoch: number): Promise<boolean> => {
     const revision = this.inventoryRevision;
     const [live, stored] = await Promise.all([
       client.request<{ sessions: SessionRow[] }>("session.list", {
@@ -2391,7 +2400,7 @@ export class AppManager {
       }),
     ]);
     this.assertEndpointEpoch(epoch);
-    if (this.inventoryRevision !== revision) return;
+    if (this.inventoryRevision !== revision) return false;
     const answered = mergeSessions(live.sessions, stored.sessions);
     if (!stored.next_cursor) this.pastFirstPage = false;
     const later = this.pastFirstPage ? this.laterRows(answered) : [];
@@ -2433,6 +2442,7 @@ export class AppManager {
       ]),
     });
     await (recovered.length ? this.persist() : this.persistList());
+    return true;
   };
   /**
    * Chats after the first page. One that left that page while it is newer than the rest of it is gone;
@@ -2525,7 +2535,7 @@ export class AppManager {
     flight.promise = (async () => {
       do {
         flight.again = false;
-        await this.loadSessions(client, epoch);
+        if (!(await this.loadSessions(client, epoch))) flight.again = true;
         this.assertEndpointEpoch(epoch);
       } while (flight.again);
     })()

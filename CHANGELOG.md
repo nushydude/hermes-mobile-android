@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Chat list up to date (BL-118):** When you changed something while the list was loading, the app dropped the answer and did not ask again. It now does. It also saves the list only when something in it changed.
 - **Room for the messages (BL-117):** Notices above the messages of a chat now scroll when space is short, so that the messages keep at least a third of it. With large text, **Changes** and **Context** make room while the keyboard is open.
 - **Clearer small texts (BL-115):** Home says "3 need you". When Hermes had just started a message that you cancel, the app says that it stopped the work. Changes shows what a renamed file was called before. A screen reader no longer reads a tick before the name of a choice. Undo no longer shows for a message that Hermes keeps only in a summary.
 - **Folders with @ (BL-123):** A folder that you tap is in the message at once, in the form that Hermes reads. Before, you had to tap **This folder** as well, or Hermes got only its name. **This folder** now also shows for an empty folder.

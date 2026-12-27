@@ -3540,14 +3540,12 @@ it("rolls back a rejected pin and protects acknowledged pins from stale reads", 
   const stale = manager.refreshSessions();
   acknowledge();
   await pin;
+  // The answer from before the pin is old, so the list is read once more.
+  mocks.listHook = null;
+  mocks.storedRows = [{ id: "a", pinned: true, title: "Read again" }];
   releaseStale({ sessions: [{ id: "a", pinned: false }] });
   await stale;
-  expect(manager.getState().sessions[0].pinned).toBe(true);
-
-  mocks.listHook = null;
-  mocks.storedRows = [{ id: "a", pinned: true }];
-  await manager.refreshSessions();
-  expect(manager.getState().sessions[0].pinned).toBe(true);
+  expect(manager.getState().sessions[0]).toMatchObject({ pinned: true, title: "Read again" });
   mocks.storedRows = [{ id: "a" }];
   await manager.refreshSessions();
   expect(manager.getState().sessions[0].pinned).toBe(true);
@@ -6554,6 +6552,10 @@ describe("chat list changes", () => {
     expect(mocks.listCalls).toHaveLength(4); // live and stored rows, twice
     expect(manager.getState().sessions[0].title).toBe("Title 9");
     expect(new Set(keys)).toEqual(new Set(["sessions:https://example.test"]));
+    const saves = keys.length;
+    await manager.refreshSessions();
+    expect(keys).toHaveLength(saves); // the same list
+    mocks.listCalls.length = 4;
 
     vi.advanceTimersByTime(10_000);
     client.opts.onEvent(changed);
