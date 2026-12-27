@@ -2708,6 +2708,10 @@ export class AppManager {
       // It gets no updates by choice now. What it still has to send keeps its tries.
       this.markWithoutUpdates(old, false);
       if (!this.hasUnsent(old)) this.laterTries.delete(old);
+      // Two IDs can turn out to be one chat, which stays open under the other.
+      const owner = this.client?.getSession(old)?.session_id;
+      if (owner && this.recent.some((id) => this.client?.getSession(id)?.session_id === owner))
+        continue;
       void this.client?.detachSession(old).catch(() => {});
     }
     this.trimIdleChats();

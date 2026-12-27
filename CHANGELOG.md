@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Two IDs of one chat (BL-088):** An old ID of a chat can turn out to be a chat that is already open. When the app then closed the old ID, the open chat stopped getting updates until the next reconnect. It now stays connected.
 - **One answer per request (BL-090):** Chat, the Inbox and an alert could each send an answer to the same request. The app now sends the first one only, and says so when a request was already answered or ran out of time.
 - **More about an approval (BL-112):** The card now also says where a command runs and what it can reach there, what a connected service will do and to whom, and why Hermes asks. An approval of several scheduled jobs lists them with a checkbox each; before, Hermes refused every such approval from the phone. Several choices to one question now arrive as separate answers.
 - **Look at the chat before you give a password (BL-087):** A request for a password, secret or code covered the whole app until you answered it. **Show the chat** or Back now leaves it open and puts a bar with **Answer** above the screen. **Decline all** answers every waiting request. The app declines more than five at a time, so an agent that keeps asking cannot hold the app.

@@ -1071,6 +1071,77 @@ describe("sessions and durable events", () => {
     client.close();
   });
 
+  it("keeps the owner subscribed when its old ID is closed while it still opens", async () => {
+    const server = new FakeServer();
+    const events: Frame[] = [];
+    const client = make(server, { onEvent: (event) => events.push(event) });
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    await client.openSession("owner");
+    const opening = client.openSession("tip");
+    const closing = client.detachSession("tip");
+    await expect(opening).rejects.toThrow();
+    await closing;
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    server.event("message.delta", { turn_id: "t", segment: 0, offset: 0, text: "a" }, 1, "owner");
+    expect(events.filter((event) => event.session_id)).toHaveLength(1);
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it("subscribes an owner again that was still opening when its old ID was closed", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    const owner = client.openSession("owner");
+    const opening = client.openSession("tip");
+    const closing = client.detachSession("tip");
+    await expect(opening).rejects.toThrow();
+    await Promise.all([owner, closing]);
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    expect(gateway.live()).not.toBeNull();
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it("does not open an owner again that the app closed together with its old ID", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    await client.openSession("owner");
+    const opening = client.openSession("tip");
+    const closing = client.detachSession("tip");
+    await expect(opening).rejects.toThrow();
+    await Promise.all([client.detachSession("owner"), closing]);
+    expect(client.getSession("owner")).toBeUndefined();
+    expect(gateway.live()).toBeNull();
+    client.close();
+  });
+
+  it("keeps the shared subscription when the old ID is closed while it still opens", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const { subscription_id: shared } = await client.openSession("owner");
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume" || frame.params.session_id !== "tip") return false;
+      const result = { ...snapshot("owner"), subscription_id: shared };
+      queueMicrotask(() => socket.frame({ id: frame.id, result }));
+      return true;
+    };
+    const opening = client.openSession("tip");
+    const closing = client.detachSession("tip");
+    await expect(opening).rejects.toThrow();
+    await closing;
+    expect(server.calls.some((call) => call.method === "session.detach")).toBe(false);
+    client.close();
+  });
+
   it("keeps the shared subscription when both IDs return the same one", async () => {
     const server = new FakeServer();
     const client = make(server);

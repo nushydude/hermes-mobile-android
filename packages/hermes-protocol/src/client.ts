@@ -167,7 +167,7 @@ export class CanonicalClient {
   /** A resolved-owner ID is not known until resume returns. While a detach is
    * unresolved, serialize new opens so the old cleanup cannot release a new
    * acquisition on the same socket, even through a different stored alias. */
-  private readonly detachments = new Set<Promise<void>>();
+  private readonly detachments = new Set<Promise<unknown>>();
   private socket: SocketLike | null = null;
   private desired = false;
   private generation = 0;
@@ -724,6 +724,24 @@ export class CanonicalClient {
     return true;
   }
 
+  /** For an owner whose subscription ended when a duplicate of it was released. */
+  private async resubscribe(owner: SessionState): Promise<Snapshot> {
+    const socketGeneration = this.generation;
+    try {
+      return await this.refreshSession(owner.id);
+    } catch (error) {
+      // Its chat must offer Retry.
+      if (
+        error instanceof JsonRpcGatewayError &&
+        this.sessions.get(owner.id) === owner &&
+        socketGeneration === this.generation &&
+        !this.isSubscribed(owner)
+      )
+        this.opts.onSessionRefused?.(owner.id);
+      throw error;
+    }
+  }
+
   /** The gateway answered, and refused this session. Nothing was acquired, so the
    * socket and every other session stay usable. Keep the cursor: a later open or
    * reconnect asks again and continues from the last delivered event. */
@@ -825,21 +843,8 @@ export class CanonicalClient {
           if (socketGeneration === this.generation && this.channel.connected) this.retireSocket();
           throw failure;
         });
-        try {
-          // The caller asked for the current state, and the owner's snapshot can be older.
-          return await this.refreshSession(owner.id);
-        } catch (failure) {
-          // Releasing the duplicate ended the owner's subscription, so its chat must offer Retry.
-          if (
-            released &&
-            failure instanceof JsonRpcGatewayError &&
-            this.sessions.get(owner.id) === owner &&
-            socketGeneration === this.generation &&
-            !this.isSubscribed(owner)
-          )
-            this.opts.onSessionRefused?.(owner.id);
-          throw failure;
-        }
+        // The caller asked for the current state, and the owner's snapshot can be older.
+        return released ? this.resubscribe(owner) : this.refreshSession(owner.id);
       }
       if (resumeRefused) {
         // A refused refresh leaves the earlier subscription live, so deliver
@@ -888,17 +893,27 @@ export class CanonicalClient {
     // racing ahead of the barrier registration.
     const detaching = Promise.resolve().then(() => this.finishDetach(session, pending));
     this.detachments.add(detaching);
+    const generation = this.generation;
+    let owner: SessionState | undefined;
     try {
-      await detaching;
+      owner = await detaching;
     } finally {
       this.detachments.delete(detaching);
     }
+    if (!owner) return;
+    while (this.detachments.size || owner.opening)
+      await Promise.allSettled([...this.detachments, owner.opening]);
+    // The app may have closed it meanwhile. A new connection subscribes by itself.
+    if (this.sessions.get(owner.id) !== owner || generation !== this.generation) return;
+    owner.subscriptionGeneration = undefined;
+    await this.resubscribe(owner);
   }
 
+  /** Returns the open session that lost its subscription to this one, which was the same session. */
   private async finishDetach(
     session: SessionState,
     pending: SessionState["pendingResume"],
-  ): Promise<void> {
+  ): Promise<SessionState | undefined> {
     if (pending) {
       try {
         let snapshot: Snapshot | undefined;
@@ -911,10 +926,19 @@ export class CanonicalClient {
           snapshot = this.isSubscribed(session) ? session.snapshot : undefined;
         }
         if (snapshot) {
-          const owner = snapshot.session_id;
-          if (!this.sessions.has(owner))
-            this.unboundEvents = this.unboundEvents.filter((event) => event.session_id !== owner);
+          const id = snapshot.session_id;
+          const owner = this.sessions.get(id);
+          if (!owner)
+            this.unboundEvents = this.unboundEvents.filter((event) => event.session_id !== id);
+          // One that still opens may have asked before this one did, and then lost it too.
+          const replaced =
+            !!owner &&
+            (!!owner.opening ||
+              (this.isSubscribed(owner) &&
+                owner.snapshot?.subscription_id !== snapshot.subscription_id));
+          if (replaced) owner.subscriptionGeneration = undefined;
           await this.releaseSnapshot(session, snapshot, pending.generation);
+          if (replaced) return owner;
         }
       } catch (error) {
         // If a resume times out on a still-live socket, its server-side
@@ -945,6 +969,15 @@ export class CanonicalClient {
     generation: number,
   ): Promise<void> {
     if (generation !== this.generation || !this.channel.connected) return Promise.resolve();
+    // The same session is also open under its own ID, and still needs this subscription.
+    const owner = this.sessions.get(snapshot.session_id);
+    if (
+      owner &&
+      owner !== session &&
+      this.isSubscribed(owner) &&
+      owner.snapshot?.subscription_id === snapshot.subscription_id
+    )
+      return Promise.resolve();
     const key = `${generation}:${snapshot.session_id}:${snapshot.subscription_id}`;
     if (session.release?.key === key) return session.release.promise;
     const release = this.channel

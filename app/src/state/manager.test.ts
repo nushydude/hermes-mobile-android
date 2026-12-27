@@ -1580,6 +1580,36 @@ it("rehydrates Desktop turns when the app has evicted a still-attached chat", as
   expect(mocks.wire).toEqual([]);
   manager.dispose();
 });
+it("keeps a chat open when another ID of it is one too many", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const client = mocks.clients[0];
+  const open = new Map<string, any>();
+  let merged = false;
+  const nameOf = (id: string) => (merged && id === "tip" ? "owner" : id);
+  client.openSession = async (id: string) => {
+    const snapshot = { session_id: id, messages: [], revision: 1, execution_generation: 1 };
+    open.set(id, snapshot);
+    client.opts.onSnapshot(id, snapshot, "resume");
+    return snapshot;
+  };
+  client.getSession = (id: string) => open.get(nameOf(id));
+  client.detachSession = vi.fn(async (id: string) => void open.delete(nameOf(id)));
+
+  await manager.openSession("tip");
+  await manager.openSession("owner");
+  merged = true;
+  for (let index = 0; index < 7; index++) await manager.openSession(`other-${index}`);
+  expect(client.detachSession).not.toHaveBeenCalled();
+  expect(client.getSession("owner")).toBeDefined();
+  // The owner itself is next.
+  await manager.openSession("other-7");
+  expect(client.detachSession.mock.calls).toEqual([["owner"]]);
+  manager.dispose();
+});
 it("confirms an older page when opening a chat, then stops requesting pages at the end", async () => {
   mocks.secure.set("hermes.baseUrl", "https://example.test");
   mocks.secure.set("hermes.token", "fixture");
