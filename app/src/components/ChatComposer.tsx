@@ -413,7 +413,38 @@ export function ChatComposer({
         return;
       const capturedForTarget = targetId === id ? captured : appManager.captureDraft(targetId);
       const textToSend = capturedForTarget.text;
-      const parsed = !attachments.length ? parseSlash(textToSend) : null;
+      /** Sends it with the images of the draft. Other commands leave them there. */
+      const sendTyped = async (text: string) => {
+        // An image can be taken out while Hermes answers a command.
+        const draft = appManager.getState().chats[targetId]?.draftAttachments ?? [];
+        const images = attachments.filter(({ path }) => draft.some((item) => item.path === path));
+        const watch = watchTypedSend(targetId);
+        try {
+          const submission = await appManager.send(
+            targetId,
+            text,
+            images.map(({ path, mime }) => ({ path, mime })),
+          );
+          if (submission) watch?.bind(submission);
+          else watch?.close();
+        } catch (error) {
+          watch?.close();
+          throw error;
+        }
+        assertEndpoint();
+        if (images.length && appManager.getState().activeSessionId === targetId)
+          void appManager
+            .setDraftAttachments(
+              targetId,
+              (appManager.getState().chats[targetId]?.draftAttachments ?? []).filter(
+                (item) => !images.some((sent) => sent.path === item.path),
+              ),
+            )
+            .catch(() =>
+              Alert.alert("Could not save draft images", "Keep the app open and try again."),
+            );
+      };
+      const parsed = parseSlash(textToSend);
       if (parsed && parsed.name) {
         const { name: rawName, arg } = parsed;
         if (rawName === "model" && !arg) {
@@ -456,15 +487,7 @@ export function ChatComposer({
           const directive: any = await appManager.command(targetId, rawName, arg);
           assertEndpoint();
           if (directive.type === "send" || directive.type === "skill") {
-            const watch = watchTypedSend(targetId);
-            try {
-              const submission = await appManager.send(targetId, directive.message ?? textToSend);
-              if (submission) watch?.bind(submission);
-              else watch?.close();
-            } catch (error) {
-              watch?.close();
-              throw error;
-            }
+            await sendTyped(directive.message ?? textToSend);
           } else if (directive.type === "prefill") {
             appManager.replaceCapturedDraft(targetId, capturedForTarget, directive.message ?? "");
             return;
@@ -483,31 +506,7 @@ export function ChatComposer({
         appManager.replaceCapturedDraft(targetId, capturedForTarget, "");
         return;
       }
-      const watch = watchTypedSend(targetId);
-      try {
-        const submission = await appManager.send(
-          targetId,
-          textToSend,
-          attachments.map(({ path, mime }) => ({ path, mime })),
-        );
-        if (submission) watch?.bind(submission);
-        else watch?.close();
-      } catch (error) {
-        watch?.close();
-        throw error;
-      }
-      assertEndpoint();
-      if (appManager.getState().activeSessionId === targetId)
-        void appManager
-          .setDraftAttachments(
-            targetId,
-            (appManager.getState().chats[targetId]?.draftAttachments ?? []).filter(
-              (item) => !attachments.some((sent) => sent.path === item.path),
-            ),
-          )
-          .catch(() =>
-            Alert.alert("Could not save draft images", "Keep the app open and try again."),
-          );
+      await sendTyped(textToSend);
     } finally {
       releaseDraftOperation();
     }

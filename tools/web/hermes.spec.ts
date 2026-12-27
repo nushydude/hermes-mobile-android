@@ -3544,6 +3544,40 @@ test("starts a chat with a workspace, a model, an image and a first message", as
   ]);
 });
 
+test("sends the images of the draft with a skill, and keeps them for another command", async ({
+  page,
+}) => {
+  const asked = await openGateway(page);
+  await openDesign(page);
+  const button = (name: string | RegExp) => page.getByRole("button", { name });
+  await button("Add to message").click();
+  await afterDoubleTapTime(page);
+  const chooser = page.waitForEvent("filechooser");
+  await button("Choose photos").click();
+  const buffer = await page.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 } });
+  await (await chooser).setFiles({ name: "plan.png", mimeType: "image/png", buffer });
+  await expect(button(/^Remove image/)).toBeVisible();
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await message.fill("/status");
+  await afterDoubleTapTime(page);
+  await button("Send message").click();
+  await expect(page.getByText("Restart Hermes to use it.")).toBeVisible();
+  await expect(message).toHaveValue("");
+  await expect(button(/^Remove image/)).toBeVisible();
+
+  await message.fill("/summary of the plan");
+  await afterDoubleTapTime(page);
+  await button("Send message").click();
+  await expect(page.getByText("Synthetic reply to Make a summary. of the plan.")).toBeVisible();
+  await expect(message).toHaveValue("");
+  await expect(button(/^Remove image/)).toHaveCount(0);
+  const attachments = [{ path: "/uploads/plan.png", mime: "image/jpeg" }];
+  expect((await asked()).at(-1)).toEqual([
+    "send",
+    { session_id: "design", text: "Make a summary. of the plan", attachments },
+  ]);
+});
+
 test("adds what another app shares to the draft of a chat", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   // Every other change fails, and the slow ones wait for `goOn`.

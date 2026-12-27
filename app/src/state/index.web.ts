@@ -1341,7 +1341,8 @@ export const appManager = {
   },
   resolvePendingCreate: async (id: string) =>
     id.startsWith("creating:") ? appManager.retryCreateSession(id) : id,
-  command: async (_sessionId: string, name: string, _arg = ""): Promise<unknown> => {
+  command: async (_sessionId: string, name: string, arg = ""): Promise<unknown> => {
+    if (gateway && name === "summary") return { type: "skill", message: `Make a summary. ${arg}` };
     if (name !== "status") return unavailable();
     return {
       type: "exec",
