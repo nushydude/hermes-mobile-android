@@ -114,8 +114,9 @@ import {
   RiskAlertBanner,
   TodoProgressPill,
 } from "../components/ChatSupervisionBanners";
+import { describeError } from "../components/describeError";
 import { showError } from "../components/showError";
-import { startImageUpload, useIsUploading } from "../components/imageUpload";
+import { startUpload, useUploadCancel } from "../components/imageUpload";
 import { sizeText, withFiles } from "../components/fileAttachments";
 import { pickFile } from "../sharing/phoneFiles";
 import { activityRows, objectKey, type ActivityRow } from "../components/activityRows";
@@ -761,7 +762,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   };
   const [voiceImages, setVoiceImages] = useState<RoomImages | null>(null);
   const visit = { epoch: endpointEpoch, navigation: navigationRevision };
-  const uploading = useIsUploading(visit);
+  const cancelUpload = useUploadCancel(visit);
   const [bottom, setBottom] = useState(true),
     [settings, setSettings] = useState(false),
     [deliveriesOpen, setDeliveriesOpen] = useState(false),
@@ -1195,7 +1196,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       return [];
     }
     if (result.canceled) return [];
-    const endUpload = startImageUpload(visit);
+    const upload = startUpload(visit);
     try {
       const added: Attachment[] = [];
       for (const asset of result.assets.slice(0, 10 - attachments.length)) {
@@ -1211,6 +1212,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             base64: true,
           });
           assertAttachmentScope();
+          if (upload.signal.aborted) return [];
           uri = converted.uri;
           base64 = converted.base64;
           mime = "image/jpeg";
@@ -1221,18 +1223,25 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         const uploaded = await appManager.uploadImage(
           `data:${mime};base64,${base64}`,
           asset.fileName ?? "image.jpg",
+          upload.signal,
         );
         assertAttachmentScope();
+        if (upload.signal.aborted) return [];
         added.push({ uri, path: uploaded.path, mime: uploaded.mime });
       }
       setAttachments((old) => [...old, ...added]);
       return added;
     } catch (e) {
-      if (appManager.getEndpointEpoch() === endpointEpoch && isShown())
-        showError("Image upload failed", e);
+      if (upload.signal.aborted || appManager.getEndpointEpoch() !== endpointEpoch) return [];
+      if (isShown()) showError("Image upload failed", e);
+      else
+        Alert.alert(
+          "The images were not added",
+          `You left ${displayedTitle || "the chat"} before they were on the PC. Add them there again.`,
+        );
       return [];
     } finally {
-      endUpload();
+      upload.end();
     }
   }
   /** A file goes to the PC at once, and the message only names it. */
@@ -1260,17 +1269,22 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         ),
       );
       if (!agreed || !inScope()) return;
-      const endUpload = startImageUpload(visit);
+      const upload = startUpload(visit);
       try {
-        const reference = await appManager.attachFile(id, file);
+        const reference = await appManager.attachFile(id, file, upload.signal);
+        if (upload.signal.aborted) return;
         // It belongs to this chat, also if another one is open by now.
         const owner = appManager.currentSessionId(id);
         appManager.setDraft(owner, withFiles(appManager.captureDraft(owner).text, [reference]));
       } catch (e) {
-        if (appManager.getEndpointEpoch() === endpointEpoch && isShown())
-          showError("Could not attach the file", e);
+        if (upload.signal.aborted || appManager.getEndpointEpoch() !== endpointEpoch) return;
+        // The owner can be in another chat by now, and would wait for the file in vain.
+        const where = isShown()
+          ? ""
+          : `${file.name} is not in ${displayedTitle || "the other chat"}.\n\n`;
+        Alert.alert("Could not attach the file", where + describeError(e));
       } finally {
-        endUpload();
+        upload.end();
       }
     } finally {
       file.remove();
@@ -2118,7 +2132,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         connectionGrace={connectionGrace}
         attachments={attachments}
         setAttachments={setAttachments}
-        uploading={uploading}
+        cancelUpload={cancelUpload}
         attach={attach}
         attachFile={attachFile}
         isCurrentChat={isCurrentChat}

@@ -3741,6 +3741,16 @@ test("copies a file of the phone to the PC after a yes, and names it in the draf
   await failure.getByRole("button", { name: "OK" }).click();
   await expect(message).toHaveValue("Summarise this:");
 
+  // A cancel ends it at once, and what comes later is not used.
+  await pick("Copy");
+  await afterDoubleTapTime(page);
+  await button("Cancel upload").click();
+  await expect(button("Send message")).toBeEnabled();
+  await expect(button("Add to message")).toBeEnabled();
+  await goOn();
+  await expect(message).toHaveValue("Summarise this:");
+  expect(await asked()).toEqual([]);
+
   await pick("Copy");
   // What is typed meanwhile stays.
   await message.fill("Summarise this in a table:");
@@ -3750,6 +3760,31 @@ test("copies a file of the phone to the PC after a yes, and names it in the draf
   );
   await expect(button("Send message")).toBeEnabled();
   expect(await asked()).toEqual([["attach", { session_id: "design", name: "Trip-to-Zurich.pdf" }]]);
+
+  // A failure reaches the owner after they left the chat, and says which file and chat.
+  await pick("Copy");
+  await expect(button("Cancel upload")).toBeVisible();
+  await button("Back to sessions").click();
+  await goOn();
+  await expect(failure).toContainText("Trip to Zürich.pdf is not in Design review.");
+  await expect(failure).toContainText("Hermes is not reachable");
+  await failure.getByRole("button", { name: "OK" }).click();
+
+  // Images belong to the open draft, so they are not added after that.
+  await openDesign(page);
+  await afterDoubleTapTime(page);
+  await button("Add to message").click();
+  await afterDoubleTapTime(page);
+  const chooser = page.waitForEvent("filechooser");
+  await button("Choose photos").click();
+  const buffer = await page.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 } });
+  await (await chooser).setFiles({ name: "plan.png", mimeType: "image/png", buffer });
+  await expect(button("Cancel upload")).toBeVisible();
+  await button("Back to sessions").click();
+  await goOn();
+  await expect(
+    page.getByRole("dialog").filter({ hasText: "The images were not added" }),
+  ).toContainText("You left Design review before they were on the PC.");
 });
 
 test("copies the documents that another app shares, each one once", async ({ page }) => {

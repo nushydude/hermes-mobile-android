@@ -44,7 +44,7 @@ upload for files, which its own web app uses.
 ## Consequences
 
 Hermes keeps a file that is attached, also when the draft is discarded and no message uses it. An upload
-that was cut off before it was attached goes after seven days. If a second file of a share fails, another
+that was cut off or cancelled before it was attached goes after seven days. If a second file of a share fails, another
 try copies only what is missing, unless the app was closed in between.
 
 Independent draft preview copies use the app cache and are outside the native inbox budget.

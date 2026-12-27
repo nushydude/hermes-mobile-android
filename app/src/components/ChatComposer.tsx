@@ -59,7 +59,7 @@ export function ChatComposer({
   connectionGrace,
   attachments,
   setAttachments,
-  uploading,
+  cancelUpload,
   attach,
   attachFile,
   isCurrentChat,
@@ -79,7 +79,8 @@ export function ChatComposer({
   connectionGrace: boolean;
   attachments: Attachment[];
   setAttachments: (value: (current: Attachment[]) => Attachment[]) => void;
-  uploading: boolean;
+  /** Stops the upload of images or a file, or null when none runs. */
+  cancelUpload: (() => void) | null;
   attach: (camera: boolean) => Promise<unknown>;
   attachFile: () => Promise<void>;
   isCurrentChat: () => boolean;
@@ -95,6 +96,7 @@ export function ChatComposer({
   onSetup: () => void;
 }) {
   useRenderCounter("composer");
+  const uploading = !!cancelUpload;
   const { draft, queuedDraft, connection, gatewayUsesTailscale, vpnActive } = useAppStore((s) => ({
     draft: s.drafts[id] ?? "",
     queuedDraft: s.queuedDrafts[id],
@@ -832,23 +834,24 @@ export function ChatComposer({
             <Pressable
               ref={addImageButton}
               accessibilityRole="button"
-              accessibilityLabel="Add to message"
+              accessibilityLabel={cancelUpload ? "Cancel upload" : "Add to message"}
               disabled={
-                uploading || !!queuedDraft || !!(chat?.sessionUnavailable || chat?.localRecovery)
+                !cancelUpload &&
+                (!!queuedDraft || !!(chat?.sessionUnavailable || chat?.localRecovery))
               }
-              onPress={singleTap(() => openMenu("menu"))}
+              onPress={cancelUpload ? settledTap(cancelUpload) : singleTap(() => openMenu("menu"))}
               style={{
                 width: 48,
                 height: 48,
                 alignItems: "center",
                 justifyContent: "center",
                 opacity:
-                  uploading || queuedDraft || chat?.sessionUnavailable || chat?.localRecovery
+                  !cancelUpload && (queuedDraft || chat?.sessionUnavailable || chat?.localRecovery)
                     ? 0.4
                     : 1,
               }}
             >
-              <Ionicons name="add" size={26} color={colors.accent} />
+              <Ionicons name={cancelUpload ? "close" : "add"} size={26} color={colors.accent} />
             </Pressable>
             {/* Beside the input, which is always in view, and away from Send. */}
             {canStop && (
