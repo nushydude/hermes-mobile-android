@@ -15,8 +15,9 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 function fixture(t) {
-  const temporary = realpathSync(tmpdir());
-  const root = realpathSync(mkdtempSync(join(temporary, "hermes-emulator-")));
+  // PowerShell gives long names, and the temporary folder can have a short one.
+  const temporary = realpathSync.native(tmpdir());
+  const root = realpathSync.native(mkdtempSync(join(temporary, "hermes-emulator-")));
   assert.equal(dirname(root), temporary);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const scripts = join(root, "tools", "android");
