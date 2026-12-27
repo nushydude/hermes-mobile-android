@@ -3331,3 +3331,91 @@ test("starts a chat with a workspace, a model, an image and a first message", as
     ],
   ]);
 });
+
+test("adds what another app shares to the draft of a chat", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  // Every other change fails, and the slow ones wait for `goOn`.
+  const asked = await openGateway(page, "&offline&steps");
+  const goOn = (detail: string) =>
+    page.evaluate((step) => {
+      dispatchEvent(new CustomEvent("hermes-fixture-step", { detail: step }));
+    }, detail);
+  const png = (await page.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 } })).toString(
+    "base64",
+  );
+  const share = (number: number, text: string, images: string[] = [], error?: string) =>
+    page.evaluate(
+      (detail) => void dispatchEvent(new CustomEvent("hermes-fixture-share", { detail })),
+      {
+        id: `00000000-0000-4000-8000-00000000000${number}`,
+        text,
+        images: images.map((name) => ({
+          uri: `data:image/png;base64,${png}`,
+          name,
+          mime: "image/png",
+          size: 64,
+        })),
+        createdAt: number,
+        error,
+      },
+    );
+  await share(1, "A walk along the river");
+  await share(2, "", ["map.png"]);
+  const sheet = page.getByRole("dialog").filter({ hasText: "Shared with Hermes" });
+  await expect(sheet.getByRole("heading", { name: "Shared with Hermes (2)" })).toBeVisible();
+  await expectUsableControls(page);
+
+  // It can wait, and says so.
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await page.getByRole("button", { name: "Review shared item (2)" }).click();
+  const add = sheet.getByRole("button", { name: "Add to draft" });
+  await expect(add).toBeDisabled();
+  await sheet.getByRole("textbox", { name: "Shared text" }).fill("A walk along the Saône");
+  await sheet.getByRole("textbox", { name: "Find a destination chat" }).fill("trav");
+  await expect(sheet.getByRole("radio", { name: "Design review" })).toHaveCount(0);
+  const travel = sheet.getByRole("radio", { name: "Travel planning" });
+  await travel.click();
+  await expect(travel).toBeChecked();
+  await add.click();
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(message).toHaveValue("A walk along the Saône");
+
+  // The second share starts a new chat. Its image uploads there, and only once.
+  await expect(sheet.getByRole("heading", { name: "Shared with Hermes" })).toBeVisible();
+  await expect(sheet.getByRole("img", { name: "map.png" })).toBeVisible();
+  await expect(add).toBeDisabled();
+  await sheet.getByRole("radio", { name: "New chat · gateway defaults" }).click();
+  await add.click();
+  await expect(sheet.getByText("Hermes is not reachable")).toBeVisible();
+  await add.click();
+  await goOn("upload");
+  await expect(sheet.getByText("Hermes is not reachable")).toBeVisible();
+  // The new chat is there now, so the next try uses it.
+  await expect(sheet.getByRole("radio", { name: "Untitled chat" })).toBeChecked();
+  await add.click();
+  await sheet.getByRole("button", { name: "Cancel preparation" }).click();
+  await expect(add).toBeEnabled();
+  await add.click();
+  await goOn("upload");
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Remove image 1" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove image 2" })).toHaveCount(0);
+  await expect(message).toHaveValue("");
+  expect(await asked()).toEqual([
+    ["create", {}],
+    ["upload", { filename: "map.png", mime: "image/png" }],
+  ]);
+
+  // A share that came incomplete says so, and goes only after a question.
+  await share(3, "Half a page", [], "One image could not be read.");
+  await expect(sheet.getByText("One image could not be read.")).toBeVisible();
+  const discard = sheet.getByRole("button", { name: "Discard shared item" });
+  await discard.click();
+  const question = page.getByRole("dialog").filter({ hasText: "Discard shared item?" });
+  await question.getByRole("button", { name: "Keep" }).click();
+  await expect(sheet.getByRole("textbox", { name: "Shared text" })).toHaveValue("Half a page");
+  await discard.click();
+  await question.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+});

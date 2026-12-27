@@ -10,6 +10,7 @@ import { useAppStore } from "./src/state";
 import { colors } from "./src/theme";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { SetupScreen } from "./src/screens/SetupScreen";
+import { IncomingShareSheet } from "./src/sharing/IncomingShareSheet";
 import { useEffect, useState } from "react";
 import { Alert, Text, View } from "react-native";
 
@@ -21,6 +22,7 @@ const scenario = new URLSearchParams(globalThis.location?.search ?? "").get("sce
 export default function App() {
   const active = useAppStore((state) => state.activeSessionId);
   const configured = useAppStore((state) => state.credentialsConfigured);
+  const secureRequested = useAppStore((state) => !!state.secureRequest);
   const [places, setPlaces] = useState(scenario === "places");
   const [setup, setSetup] = useState(scenario === "setup");
   useEffect(() => watchAppLock(), []);
@@ -63,6 +65,7 @@ export default function App() {
               ) : null}
             </>
           )}
+          <IncomingShareSheet enabled={configured && !setup && !secureRequested} />
         </AppLockCover>
         <PreviewAlert />
       </SafeAreaView>

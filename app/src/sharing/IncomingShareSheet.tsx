@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, AppState, Image, Pressable, ScrollView, Text, TextInput } from "react-native";
-import { File, Paths } from "expo-file-system";
 import * as ImageManipulator from "expo-image-manipulator";
 import { appManager, useAppStore } from "../state";
 import { Sheet } from "../components/Sheet";
@@ -8,6 +7,7 @@ import { Button, ui } from "../components/UI";
 import { colors } from "../theme";
 import { discardShare, subscribeIncomingShares, type IncomingShare } from "./nativeSharing";
 import { readPendingShares } from "./pendingShares";
+import { copySharedImage } from "./sharedImageCopy";
 
 export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
   const state = useAppStore((s) => ({ sessions: s.sessions, connection: s.connection }));
@@ -103,7 +103,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
     const origin = appManager.getConfiguredOrigin();
     let destination = "";
     let committed = false;
-    const copies: File[] = [];
+    const copies: ReturnType<typeof copySharedImage>[] = [];
     const check = () => {
       if (
         flight.current !== work ||
@@ -122,6 +122,8 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
       check();
       if (!destination || appManager.getState().activeSessionId !== destination)
         throw Error("The chat changed. Choose where to add the share again.");
+      // If the rest fails, the next try must not start one more chat.
+      setTarget(destination);
       const images: Array<{ uri: string; path: string; mime: string }> = [];
       const prior = Object.entries(appManager.getState().chats).find(([, chat]) =>
         chat.importedShareIds?.includes(item.id),
@@ -159,11 +161,10 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
                 : mime === "image/webp"
                   ? "webp"
                   : "jpg";
-          const copy = new File(
-            Paths.cache,
+          const copy = copySharedImage(
+            uri,
             `hermes-share-${item.id}-${copyKey}-${images.length}.${extension}`,
           );
-          new File(uri).copy(copy);
           copies.push(copy);
           if (copy.size > 25 * 1024 * 1024) throw Error("An image exceeds 25 MiB.");
           const base64 = await copy.base64();
@@ -200,11 +201,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
         const referenced = Object.values(appManager.getState().chats).some((chat) =>
           chat.importedShareIds?.includes(item.id),
         );
-        if (!referenced)
-          for (const copy of copies)
-            try {
-              if (copy.exists) copy.delete();
-            } catch {}
+        if (!referenced) for (const copy of copies) copy.remove();
       }
       if (flight.current !== work) return;
       setError(
@@ -314,10 +311,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
             <Pressable
               accessibilityRole="radio"
               accessibilityLabel="New chat · gateway defaults"
-              accessibilityState={{
-                checked: target === "new",
-                disabled: busy || state.connection !== "ready",
-              }}
+              aria-checked={target === "new"}
               disabled={busy || state.connection !== "ready"}
               onPress={() => setTarget("new")}
               style={{ minHeight: 48, justifyContent: "center" }}
@@ -339,7 +333,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
                   key={row.id}
                   accessibilityRole="radio"
                   accessibilityLabel={row.title || "Untitled chat"}
-                  accessibilityState={{ checked: target === row.id, disabled: busy }}
+                  aria-checked={target === row.id}
                   disabled={busy}
                   onPress={() => setTarget(row.id)}
                   style={{

@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Shares from other apps (BL-109):** When a share goes to a new chat and the rest fails, the next try uses that chat instead of starting one more. The browser preview shows the share sheet, with a test for a text, an image, a cancelled upload and a discarded share.
 - **New chat (BL-111):** The header names the chosen model while the chat still starts. A browser test starts a chat with a workspace, a model, an image and a first message, also when Hermes cannot be reached.
 - **Find in chat (BL-106):** A jump to a message that the list has not drawn yet could end a screen away from it. It now aims again when the rows around the message are there. A browser test steps through the matches of a long chat and loads earlier messages.
 - **Browser journeys (BL-105):** A test runs and pauses a scheduled job, stops processes, answers the approvals of a room, stops the room, and pauses new agents, each with its confirmation and with a connection that drops.

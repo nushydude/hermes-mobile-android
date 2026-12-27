@@ -79,13 +79,13 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-093 | P3 | feature | app-ui | M | open | Find archived chats on the phone | Found in the BL-035 review. `session.list` has no archived rows, but `ProjectTreeSession` has an `archived` field, so `projects.tree` may list them. Needs a check with a live gateway first. |
 | BL-095 | P3 | arch | protocol | M | open | Sync the vendored protocol files with the current Hermes version | packages/hermes-protocol/src/vendor/provenance.json |
 | BL-102 | P3 | security | app-ui | S | blocked | Keep a hardware keyboard away from the buttons under the app lock | `app/src/components/AppLockCover.tsx`. Found in BL-046: with a connected keyboard, Tab and Enter can reach controls under the cover; 2026-12-27: In the code and tested on the PC. Needs a check on a phone: with a connected keyboard, and with the keyboard on the screen open when the app locks (docs/verification.md). |
-| BL-109 | P3 | cleanup | web-fixture | M | open | Browser journey: incoming shares | `app/src/sharing/IncomingShareSheet.tsx`. From BL-041: the sheet is not in `app/App.web.tsx` yet |
 | BL-110 | P3 | cleanup | web-fixture | M | open | Browser journey: hands-free voice conversation | `app/src/components/VoiceSheet.tsx`. From BL-041: needs a synthetic audio adapter. Reading aloud and the app lock are covered |
 
 ## Completed
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-109 | P3 | cleanup | web-fixture | M | done | Browser journey: incoming shares | `app/src/sharing/IncomingShareSheet.tsx`. From BL-041: the sheet is not in `app/App.web.tsx` yet; 2026-12-27: Browser test 'adds what another app shares to the draft of a chat'. A retry no longer starts one more chat. |
 | BL-111 | P3 | cleanup | web-fixture | S | done | Browser journey: a new chat up to its first message | `app/src/screens/HomeScreen.tsx`. From BL-041: workspace, model, an image and the first message; 2026-12-27: Browser test 'starts a chat with a workspace, a model, an image and a first message'. |
 | BL-106 | P3 | cleanup | web-fixture | S | done | Browser journey: find in chat | `app/src/screens/ChatScreen.tsx`. From BL-041: step through the matches and load earlier messages; 2026-12-27: Browser test 'steps through what it finds in a long chat, also in earlier messages'. It showed that a jump could end a screen away from the match, which FindJump corrects. Not checked on a phone yet. |
 | BL-105 | P3 | cleanup | web-fixture | M | done | Browser journey: Ops actions | `app/src/screens/OpsScreen.tsx`, `app/src/screens/HomeScreen.tsx`. From BL-041: scheduled jobs, processes, rooms, and pausing agents on Home, with their confirmations; 2026-12-27: Browser test 'runs, pauses, stops and approves work in Ops', which also pauses new agents on Home. |

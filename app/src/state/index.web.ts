@@ -922,6 +922,7 @@ export const appManager = {
   openSession: async (id: string) => {
     revision++;
     update({ activeSessionId: id });
+    return id;
   },
   openLocalRecovery: async (id: string, _expectedEpoch: number) => {
     if (!state.sessions.some((row) => row.id === id)) {
@@ -1234,7 +1235,36 @@ export const appManager = {
     });
     return undefined;
   },
-  createSession: unavailable,
+  createSession: async (
+    options: Fields = {},
+    control?: { onCreated?: (id: string) => void; onActivated?: (revision: number) => void },
+  ) => {
+    if (!gateway) return unavailable();
+    gateway.mutate("create", options);
+    const id = `new-${++nextSubmission}`;
+    update({ sessions: [{ id, title: "", is_live: true, ...options }, ...state.sessions] });
+    control?.onCreated?.(id);
+    await appManager.openSession(id);
+    control?.onActivated?.(revision);
+    return id;
+  },
+  importSharedDraft: async (
+    id: string,
+    shareId: string,
+    text: string,
+    images: DraftImages,
+    valid?: () => boolean,
+  ) => {
+    if (valid && !valid()) throw new Error("Share preparation was cancelled.");
+    const chat = state.chats[id] ?? emptyChat();
+    if (chat.importedShareIds?.includes(shareId)) return;
+    appManager.setDraft(id, [state.drafts[id], text].filter(Boolean).join("\n\n"));
+    const importedShareIds = [...(chat.importedShareIds ?? []), shareId];
+    const draftAttachments = [...(chat.draftAttachments ?? []), ...images];
+    update({
+      chats: { ...state.chats, [id]: { ...chat, draftAttachments, importedShareIds } },
+    });
+  },
   beginCreateSession: (createOptions: Fields = {}) => {
     if (!gateway) throw new Error("Gateway actions are unavailable in the web fixture.");
     const provisionalId = `creating:${++nextSubmission}`;
@@ -1370,10 +1400,11 @@ export const appManager = {
     return { locked: true, expired: false, remaining, raw: {} };
   },
   speakAudio: unavailable,
-  uploadImage: async (dataUrl: string, filename: string) => {
+  uploadImage: async (dataUrl: string, filename: string, signal?: AbortSignal) => {
     if (!gateway) return unavailable();
     const mime = /^data:([^;]+)/.exec(dataUrl)![1];
     await step("upload");
+    if (signal?.aborted) throw new Error("Image upload cancelled");
     gateway.mutate("upload", { filename, mime });
     return { path: `/uploads/${filename}`, mime };
   },
