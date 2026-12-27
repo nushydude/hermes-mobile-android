@@ -8,6 +8,7 @@ The current checkout can carry different version metadata or uncommitted code. S
 
 | Version | Android code | Main change | Recorded installation |
 | --- | --- | --- | --- |
+| [0.5.0](0.5.0.md) | 30 | Fixes for the 24 December audit and the planned features | Not installed yet |
 | [0.4.3](0.4.3.md) | 29 | 2026-12-14 audit remediation suite and **Since you left** catch-up briefing | Success |
 | [0.4.2](0.4.2.md) | 28 | Hybrid Steer UX & delivery resilience, subtle dismissible skill-update cue, and build cache cleanup script | Success |
 | [0.4.1](0.4.1.md) | 27 | Embedded tailnet-only ntfy listener (single app) in Settings → Connection | Installed (`2026-12-12`); superseded by 0.4.2 |
