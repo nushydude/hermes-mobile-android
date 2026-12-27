@@ -119,6 +119,21 @@ if (scenario === "not-started") {
   };
 }
 if (scenario === "token-rejected") state = { ...state, connection: "auth-failed" };
+/** What `loadEarlier` still has for the design chat. */
+let earlierMessages: any[] = [{ role: "user", text: "The original brief.", row_id: 0 }];
+if (scenario === "long-chat") {
+  // Every tenth message is about the budget. The rows differ in height, as real ones do.
+  const messages = Array.from({ length: 80 }, (_, index) => {
+    const text = `Message ${index + 1}${(index + 1) % 10 ? "" : " about the Budget"}.`;
+    const more = " More words follow here.".repeat((index % 4) * 6);
+    return { role: index % 2 ? "assistant" : "user", text: text + more, row_id: index + 1 };
+  });
+  earlierMessages = messages.splice(0, 30);
+  state = {
+    ...state,
+    chats: { ...state.chats, design: { ...state.chats.design, messages, cursor: "older" } },
+  };
+}
 if (scenario === "transcript-history") {
   state = {
     ...state,
@@ -1337,7 +1352,8 @@ export const appManager = {
   searchSessions: async (query: string) =>
     manyChats.filter((row) => row.title.toLowerCase().includes(query.toLowerCase())).slice(0, 50),
   loadEarlier: async (id: string) => {
-    if (scenario !== "transcript-history") return unavailable();
+    if (scenario !== "transcript-history" && scenario !== "long-chat") return unavailable();
+    if (unreachable()) throw new Error("Hermes is not reachable");
     const chat = state.chats[id];
     if (
       id !== "design" ||
@@ -1352,7 +1368,7 @@ export const appManager = {
           cursor: null,
           transcriptIncomplete: false,
           transcriptSyncError: null,
-          messages: [{ role: "user", text: "The original brief.", row_id: 0 }, ...chat.messages],
+          messages: [...earlierMessages, ...chat.messages],
         },
       },
     });

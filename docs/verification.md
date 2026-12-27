@@ -72,6 +72,7 @@ result. Preserve shared processes, the adb server, SDK, AVD data, caches and APK
 | `/?scenario=gateway` | Models, changes, checkpoints and Ops, answered by a stand-in for Hermes that keeps its own data (`app/src/state/previewGateway.ts`). The page event `hermes-fixture-request` tells of each change that the app asked for. |
 | `/?scenario=lock`, or `&lock` after another scenario | The app lock, turned on. The page event `hermes-fixture-lock-answer` with `true` or `false` stands for Android's answer. |
 | `/?scenario=broken-chat` | A chat whose screen fails until `hermesFixtureRepaired` is set, and one message that always fails. |
+| `/?scenario=long-chat` | A chat of 80 messages to search in. The first 30 load later. |
 | `/?scenario=long-output` | Tool output of 5,000 lines, a wide and a narrow table, and code with long lines. |
 | `/?scenario=many-chats` | 450 stored chats, of which Home loads 200 at a time. |
 | `/?scenario=queued-edit` | Two queued messages to edit, cancel or replace. Add `&many=1` for five, or `&unknown` for one that Hermes may have started. The page event `hermes-fixture-queue-start` starts the first one. |

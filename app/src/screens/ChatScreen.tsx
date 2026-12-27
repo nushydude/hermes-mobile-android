@@ -14,9 +14,9 @@ import {
   appendQuote,
   findLoadedMessages,
   highlightParts,
-  measuredSearchHop,
   nextMatchKey,
 } from "../components/chatActions";
+import { FindJump } from "../components/findJump";
 import { actionHaptic } from "../components/haptics";
 import { ChatTools } from "../components/ChatTools";
 import { FollowLatest, isNearBottom } from "../components/followLatest";
@@ -1280,22 +1280,29 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   itemsRef.current = items;
   const findOpenRef = useRef(findOpen);
   findOpenRef.current = findOpen;
-  const jumpRequest = useRef<{
-    key: string;
-    attempts: number;
-    lastMeasured: number;
-    stagnant: number;
-    repositioning: boolean;
-    timer: ReturnType<typeof setTimeout> | null;
-  } | null>(null);
-  const cancelFindJump = useCallback(() => {
-    const request = jumpRequest.current;
-    if (request?.timer) clearTimeout(request.timer);
-    jumpRequest.current = null;
+  const scrollToRow = useCallback((to: Parameters<FlatList["scrollToIndex"]>[0]) => {
+    try {
+      list.current?.scrollToIndex(to);
+      return true;
+    } catch {
+      return false;
+    }
   }, []);
-  useEffect(() => cancelFindJump, [cancelFindJump, id, endpointEpoch]);
+  const findJump = useMemo(
+    () =>
+      new FindJump({
+        toMessage: (key, animated) => {
+          const index = itemsRef.current.findIndex((item) => item.key === key);
+          return index >= 0 && scrollToRow({ index, animated, viewPosition: 0.25 });
+        },
+        toRow: (index) => scrollToRow({ index, animated: false }),
+        failed: () => setFindError("Scroll closer to the result, then try again."),
+      }),
+    [scrollToRow],
+  );
+  useEffect(() => () => findJump.cancel(), [findJump, id, endpointEpoch, navigationRevision]);
   const closeFind = () => {
-    cancelFindJump();
+    findJump.cancel();
     findOpenRef.current = false;
     setFindOpen(false);
     setFindQuery("");
@@ -1311,73 +1318,14 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       appManager.getState().activeSessionId === id,
     [id, endpointEpoch, navigationRevision],
   );
-  const moveToMatch = useCallback(
-    (key: string) => {
-      cancelFindJump();
-      const index = itemsRef.current.findIndex((item) => item.key === key);
-      if (index < 0 || !findOpenRef.current || !isCurrentChat()) return;
-      setFindKey(key);
-      setFindError("");
-      follow.dragStart();
-      follow.dragEnd(false);
-      jumpRequest.current = {
-        key,
-        attempts: 0,
-        lastMeasured: -1,
-        stagnant: 0,
-        repositioning: false,
-        timer: null,
-      };
-      try {
-        list.current?.scrollToIndex({ index, animated: true, viewPosition: 0.25 });
-      } catch {
-        cancelFindJump();
-        setFindError("Scroll closer to the result, then try again.");
-      }
-    },
-    [cancelFindJump, follow, isCurrentChat],
-  );
-  const onSearchJumpFailed = useCallback(
-    (info: { index: number; highestMeasuredFrameIndex: number }) => {
-      const request = jumpRequest.current;
-      if (!request || !findOpenRef.current || !isCurrentChat()) return;
-      const fail = () => {
-        cancelFindJump();
-        setFindError("Scroll closer to the result, then try again.");
-      };
-      const hop = measuredSearchHop(request, info);
-      if (request.repositioning || !hop) return fail();
-      request.attempts = hop.attempts;
-      request.lastMeasured = hop.lastMeasured;
-      request.stagnant = hop.stagnant;
-      // Move only to a frame the list has measured; never guess offsets for variable-height messages.
-      request.timer = setTimeout(() => {
-        if (jumpRequest.current !== request || !findOpenRef.current || !isCurrentChat()) return;
-        try {
-          request.repositioning = true;
-          list.current?.scrollToIndex({ index: hop.frame, animated: false });
-          request.repositioning = false;
-          if (jumpRequest.current !== request) return;
-          request.timer = setTimeout(() => {
-            if (jumpRequest.current !== request || !findOpenRef.current || !isCurrentChat()) return;
-            const index = itemsRef.current.findIndex((item) => item.key === request.key);
-            if (index < 0) return fail();
-            try {
-              list.current?.scrollToIndex({ index, animated: true, viewPosition: 0.25 });
-            } catch {
-              fail();
-            }
-          }, 180);
-        } catch {
-          fail();
-        }
-      }, 0);
-    },
-    [cancelFindJump, isCurrentChat],
-  );
   const moveFind = (direction: 1 | -1) => {
     const key = nextMatchKey(matches, findKey, direction);
-    if (key) moveToMatch(key);
+    if (!key || !isCurrentChat()) return;
+    setFindKey(key);
+    setFindError("");
+    follow.dragStart();
+    follow.dragEnd(false);
+    findJump.start(key);
   };
   const onActions = useCallback(
     (target: MessageActionTarget) => {
@@ -1427,7 +1375,9 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       watch?.close();
       throw error;
     }
-    if (isCurrentChat()) follow.jump();
+    if (!isCurrentChat()) return;
+    findJump.cancel();
+    follow.jump();
   };
   const renderTimelineItem = useCallback(
     ({ item }: { item: TimelineItem | ActivityRow }) => {
@@ -1570,7 +1520,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         ref={list}
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
         onScrollBeginDrag={() => {
-          cancelFindJump();
+          findJump.cancel();
           follow.dragStart();
           setBottom(false);
         }}
@@ -1585,7 +1535,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           setBottom(near);
           follow.momentumEnd(findOpenRef.current ? false : near);
         }}
-        onScrollToIndexFailed={onSearchJumpFailed}
+        onScrollToIndexFailed={(info) => findJump.missed(info)}
         data={items}
         keyExtractor={timelineKey}
         contentContainerStyle={timelineStyle}
@@ -1607,8 +1557,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       endpointEpoch,
       items,
       follow,
-      cancelFindJump,
-      onSearchJumpFailed,
+      findJump,
       onListSize,
       onListScroll,
       historyHeader,
@@ -1789,7 +1738,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             accessibilityRole="button"
             accessibilityLabel="Find in chat"
             onPress={() => {
-              cancelFindJump();
+              findJump.cancel();
               findOpenRef.current = true;
               follow.dragStart();
               follow.dragEnd(false);
@@ -1845,7 +1794,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               value={findQuery}
               maxLength={120}
               onChangeText={(value) => {
-                cancelFindJump();
+                findJump.cancel();
                 setFindQuery(value);
                 setFindKey(null);
                 setFindError("");
@@ -1909,6 +1858,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             accessibilityRole="button"
             accessibilityLabel="Needs your response. View request"
             onPress={() => {
+              findJump.cancel();
               follow.jump();
               setBottom(true);
             }}

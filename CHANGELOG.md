@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Find in chat (BL-106):** A jump to a message that the list has not drawn yet could end a screen away from it. It now aims again when the rows around the message are there. A browser test steps through the matches of a long chat and loads earlier messages.
 - **Browser journeys (BL-105):** A test runs and pauses a scheduled job, stops processes, answers the approvals of a room, stops the room, and pauses new agents, each with its confirmation and with a connection that drops.
 - **Browser journeys (BL-104):** A test reviews the changes of a chat, turns the edit guardrail on and restores a checkpoint, also when Hermes refuses or cannot be reached.
 - **Browser journeys (BL-107):** The browser preview has a stand-in for Hermes that keeps its own data (`?scenario=gateway`). A test chooses a model and a reasoning level with it, also when Hermes asks first or cannot be reached. A model that cannot be changed now shows the reason.

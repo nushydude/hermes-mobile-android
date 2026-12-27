@@ -3189,3 +3189,63 @@ test("runs, pauses, stops and approves work in Ops", async ({ page }) => {
   await expect(button(/^Review/)).toHaveCount(0);
   expect(await asked()).toEqual([["groups.stop", expect.objectContaining({ room_id: "room-1" })]]);
 });
+
+test("steps through what it finds in a long chat, also in earlier messages", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/?scenario=long-chat&offline"); // the first try to load earlier messages fails
+  await openDesign(page);
+  const message = (number: number) => page.getByText(new RegExp(`^Message ${number}\\b`));
+  await expect(message(80)).toBeInViewport();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const next = button("Next search result");
+  const previous = button("Previous search result");
+  await button("Find in chat").click();
+  const search = page.getByRole("textbox", { name: "Find in loaded messages" });
+  await expect(search).toBeFocused();
+  await expect(next).toBeDisabled();
+  await search.fill("nothing like this");
+  await expect(page.getByText("No matches in loaded messages.")).toBeVisible();
+  await expect(next).toBeDisabled();
+
+  await search.fill("BUDGET");
+  await expect(page.getByText("5 matching messages · loaded messages only")).toBeVisible();
+  await expectUsableControls(page);
+  // Messages 40, 50, 60, 70 and 80 are loaded. It goes round at both ends.
+  for (const [step, position, number] of [
+    [next, 1, 40],
+    [next, 2, 50],
+    [previous, 1, 40],
+    [previous, 5, 80],
+    [next, 1, 40],
+  ] as const) {
+    await step.click();
+    await expect(page.getByText(`${position} of 5 matching messages`)).toBeVisible();
+    await expect(message(number)).toBeInViewport();
+  }
+
+  // Earlier messages join the search, and the chosen match stays the chosen one.
+  const earlier = button("Load earlier");
+  await earlier.scrollIntoViewIfNeeded();
+  await earlier.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Could not load history");
+  await expect(dialog).toContainText("Hermes is not reachable");
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await earlier.click();
+  await expect(page.getByText("4 of 8 matching messages · loaded messages only")).toBeVisible();
+  await expect(earlier).toHaveCount(0);
+  for (const [position, number] of [
+    [3, 30],
+    [2, 20],
+    [1, 10],
+    [8, 80],
+  ]) {
+    await previous.click();
+    await expect(page.getByText(`${position} of 8 matching messages`)).toBeVisible();
+    // In the browser the list does not notice that messages moved down, and can end a bit off.
+    await expect(message(number)).toBeAttached();
+  }
+
+  await button("Close search").click();
+  await expect(search).toHaveCount(0);
+});
