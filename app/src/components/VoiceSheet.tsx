@@ -97,7 +97,6 @@ export function VoiceSheet({
   const recordingRef = useRef(recording);
   recordingRef.current = recording;
   const meterBridge = useMemo(() => new VoiceMeterBridge(), [recorder]);
-  const lastReply = useRef<string | undefined>(reply);
   const recordedFile = useRef<string | null>(null);
   const stopping = useRef<Promise<string | null> | null>(null),
     watch = useRef<(() => void) | null>(null);
@@ -144,8 +143,7 @@ export function VoiceSheet({
     let instance: VoiceController;
     instance = new VoiceController({
       valid: scopeValid,
-      shouldSpeak: () => true,
-      automaticReady: () => {
+      ready: () => {
         const s = appManager.getState(),
           chat = s.chats[sessionId];
         return (
@@ -165,10 +163,6 @@ export function VoiceSheet({
           !chat.pending.length &&
           !s.outbox.some((item) => item.session_id === sessionId)
         );
-      },
-      cancelPendingReply: () => {
-        watch.current?.();
-        watch.current = null;
       },
       permission: async () => (await requestRecordingPermissionsAsync()).granted,
       prepare: async () => {
@@ -237,28 +231,14 @@ export function VoiceSheet({
             setPlaybackTrace(trace);
             close();
             if (status === "complete" && spoken.trim()) {
-              lastReply.current = spoken;
               setTimeout(() => {
-                if (identityValid() && (instance.isAutomatic() || valid()))
-                  void instance.reply(spoken);
+                if (identityValid()) void instance.reply(spoken);
               }, 0);
-            } else
-              instance.settle(
-                instance.isAutomatic() ? identityValid : valid,
-                status === "complete"
-                  ? "empty"
-                  : status === "interrupted" || status === "cancelled"
-                    ? "interrupted"
-                    : "error",
-              );
+            } else instance.settle();
           },
         );
         unsubEvent = appManager.subscribeVoiceEvents((event) => {
-          if (
-            event.session_id === sessionId &&
-            event.type === "session.replay_gap" &&
-            instance.isAutomatic()
-          )
+          if (event.session_id === sessionId && event.type === "session.replay_gap")
             instance.pause("Conversation paused because chat events were missed.");
           correlation.event(event);
         });
@@ -280,18 +260,10 @@ export function VoiceSheet({
           throw new DefiniteVoiceSendError();
         }
         correlation.bind(submission);
-        if (!closed && valid())
-          timeout = setTimeout(
-            () => {
-              if (instance.isAutomatic()) instance.settle(scopeValid, "timeout");
-              else instance.waitingLonger(valid);
-            },
-            instance.isAutomatic() ? 120000 : 30000,
-          );
+        if (!closed && valid()) timeout = setTimeout(() => instance.settle(true), 120000);
         else if (!identityValid()) close();
       },
       play: async (text, signal) => {
-        lastReply.current = text;
         const parts = speechParts(speechText(text));
         if (!parts.length) throw new Error("No speakable text");
         return lease.play(parts, signal);
@@ -389,7 +361,6 @@ export function VoiceSheet({
       const s = appManager.getState(),
         chat = s.chats[sessionId];
       if (
-        controller.isAutomatic() &&
         controller.getState().phase !== "paused" &&
         (s.connection !== "ready" ||
           !chat ||
@@ -408,7 +379,6 @@ export function VoiceSheet({
       if (
         event.session_id === sessionId &&
         event.type === "session.replay_gap" &&
-        controller.isAutomatic() &&
         controller.getState().phase !== "paused"
       )
         controller.pause("Conversation paused because chat events were missed.");
@@ -455,11 +425,10 @@ export function VoiceSheet({
     onClose();
   };
   const audio = useSyncExternalStore(playback.subscribe, playback.getState, playback.getState);
-  useScreenOn(voiceNeedsScreen(state.phase, audio.phase, handsFree));
+  useScreenOn(voiceNeedsScreen(state.phase, audio.phase));
   const replay = () => {
-    const text = lastReply.current;
     setPlaybackTrace(null);
-    if (text) void controller.replay(text);
+    if (reply) void controller.read(reply);
   };
   const [waitingSeconds, setWaitingSeconds] = useState(0);
   useEffect(() => {
@@ -470,63 +439,45 @@ export function VoiceSheet({
   }, [state.phase]);
   const clock = (seconds: number) =>
     `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
-  const canRead = ["idle", "error", "sent"].includes(state.phase);
+  /** The large button while one reply is read. */
   const central =
-    state.phase === "recording"
+    state.phase === "playing"
       ? {
-          label: handsFree ? "Finish speaking" : "Stop recording",
-          icon: "stop" as const,
-          action: () => void controller.stop(),
+          label: audio.phase === "paused" ? "Resume speaking" : "Pause speaking",
+          icon: audio.phase === "paused" ? ("play" as const) : ("pause" as const),
+          action: lease.toggle,
         }
-      : handsFree && state.phase !== "playing"
-        ? null
-        : state.phase === "playing"
-          ? {
-              label: audio.phase === "paused" ? "Resume speaking" : "Pause speaking",
-              icon: audio.phase === "paused" ? ("play" as const) : ("pause" as const),
-              action: lease.toggle,
-            }
-          : reply && canRead
-            ? { label: "Read reply", icon: "play" as const, action: replay }
-            : !reply && ["idle", "error", "sent", "review"].includes(state.phase)
-              ? {
-                  label: state.phase === "review" ? "Record again" : "Record",
-                  icon: "mic" as const,
-                  action: () => void controller.start(),
-                }
-              : null;
+      : { label: "Read reply", icon: "play" as const, action: replay };
   const status =
     state.phase === "recording"
-      ? handsFree && (!state.activity || state.activity.phase === "calibrating")
+      ? !state.activity || state.activity.phase === "calibrating"
         ? "Getting the mic ready"
-        : handsFree && state.activity?.phase === "pause"
+        : state.activity.phase === "pause"
           ? "Finishing your sentence"
-          : handsFree && state.activity?.phase === "speaking"
+          : state.activity.phase === "speaking"
             ? "I hear you"
             : "I'm listening"
       : state.phase === "transcribing"
         ? "Transcribing"
-        : state.phase === "review"
-          ? "Review your words"
-          : state.phase === "sent"
-            ? waitingSeconds >= 20
-              ? "Still waiting for the reply"
-              : "Waiting for Hermes"
-            : state.phase === "playing"
-              ? audio.phase === "preparing"
-                ? "Preparing audio"
-                : audio.phase === "paused"
-                  ? "Paused"
-                  : "Hermes is speaking"
-              : state.phase === "permission"
-                ? "Preparing microphone"
-                : state.phase === "sending"
-                  ? "Saving message"
-                  : state.phase === "paused"
-                    ? "Conversation paused"
-                    : state.phase === "cooldown"
-                      ? "Getting ready to listen"
-                      : "Ready when you are";
+        : state.phase === "sent"
+          ? waitingSeconds >= 20
+            ? "Still waiting for the reply"
+            : "Waiting for Hermes"
+          : state.phase === "playing"
+            ? audio.phase === "preparing"
+              ? "Preparing audio"
+              : audio.phase === "paused"
+                ? "Paused"
+                : "Hermes is speaking"
+            : state.phase === "permission"
+              ? "Preparing microphone"
+              : state.phase === "sending"
+                ? "Saving message"
+                : state.phase === "paused"
+                  ? "Conversation paused"
+                  : state.phase === "cooldown"
+                    ? "Getting ready to listen"
+                    : "Ready when you are";
   const orbScale = useMemo(
     () =>
       Animated.add(
@@ -876,12 +827,10 @@ export function VoiceSheet({
           >
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={central?.label ?? status}
-              accessibilityState={{
-                disabled: !central || audio.phase === "preparing",
-              }}
-              disabled={!central || audio.phase === "preparing"}
-              onPress={() => central?.action()}
+              accessibilityLabel={central.label}
+              accessibilityState={{ disabled: audio.phase === "preparing" }}
+              disabled={audio.phase === "preparing"}
+              onPress={() => central.action()}
               style={{
                 width: 104,
                 height: 104,
@@ -889,10 +838,9 @@ export function VoiceSheet({
                 alignItems: "center",
                 justifyContent: "center",
                 backgroundColor: colors.accent,
-                opacity: central ? 1 : 0.5,
               }}
             >
-              <Ionicons name={central?.icon ?? "play"} size={40} color={colors.ink} />
+              <Ionicons name={central.icon} size={40} color={colors.ink} />
             </Pressable>
           </View>
           <Text accessibilityLiveRegion="polite" style={[ui.heading, { fontSize: 22 }]}>
@@ -953,7 +901,7 @@ export function VoiceSheet({
               {
                 label: "Stop",
                 accessibilityLabel: "Stop speaking",
-                action: controller.stopSpeaking,
+                action: controller.stopReading,
                 availableDuringPreparation: true,
               },
             ].map((item) => (
@@ -990,11 +938,6 @@ export function VoiceSheet({
             style={{ color: colors.warning }}
           >
             {state.error}
-          </Text>
-        )}
-        {!!state.notice && (
-          <Text accessibilityLiveRegion="polite" style={ui.muted}>
-            {state.notice}
           </Text>
         )}
       </ScrollView>

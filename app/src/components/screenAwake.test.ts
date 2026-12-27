@@ -25,42 +25,29 @@ beforeEach(() => {
 });
 
 describe("voiceNeedsScreen", () => {
-  const needed = (handsFree: boolean) =>
-    (
-      [
-        "idle",
-        "permission",
-        "recording",
-        "transcribing",
-        "review",
-        "sending",
-        "sent",
-        "playing",
-        "error",
-        "paused",
-        "cooldown",
-      ] as VoicePhase[]
-    ).filter((phase) => voiceNeedsScreen(phase, "playing", handsFree));
-
-  it("holds the screen while a hands-free conversation listens, thinks or speaks", () => {
-    expect(needed(true)).toEqual([
+  it("holds the screen while voice listens, thinks or speaks", () => {
+    const phases: VoicePhase[] = [
+      "idle",
       "permission",
       "recording",
       "transcribing",
       "sending",
       "sent",
       "playing",
+      "error",
+      "paused",
       "cooldown",
+    ];
+    expect(phases.filter((phase) => !voiceNeedsScreen(phase, "playing"))).toEqual([
+      "idle",
+      "error",
+      "paused",
     ]);
   });
 
-  it("holds it only to read a reply outside a conversation", () => {
-    expect(needed(false)).toEqual(["playing"]);
-  });
-
   it("lets go while speech is paused", () => {
-    expect(voiceNeedsScreen("playing", "paused", true)).toBe(false);
-    expect(voiceNeedsScreen("playing", "preparing", true)).toBe(true);
+    expect(voiceNeedsScreen("playing", "paused")).toBe(false);
+    expect(voiceNeedsScreen("playing", "preparing")).toBe(true);
   });
 });
 

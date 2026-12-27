@@ -4,13 +4,9 @@ import type { SpeechPhase } from "./voicePlayback";
 import type { VoicePhase } from "./voiceController";
 
 /** Whether voice works without a touch, so that the screen would turn off and stop it. */
-export function voiceNeedsScreen(voice: VoicePhase, speech: SpeechPhase, handsFree: boolean) {
+export function voiceNeedsScreen(voice: VoicePhase, speech: SpeechPhase) {
   if (voice === "playing") return speech !== "paused";
-  // Outside a hands-free conversation the sheet only reads one reply.
-  return (
-    handsFree &&
-    ["permission", "recording", "transcribing", "sending", "sent", "cooldown"].includes(voice)
-  );
+  return ["permission", "recording", "transcribing", "sending", "sent", "cooldown"].includes(voice);
 }
 
 const TAG = "hermes voice";
