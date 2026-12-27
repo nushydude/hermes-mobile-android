@@ -1,4 +1,4 @@
-type Fields = Record<string, any>;
+export type Fields = Record<string, any>;
 
 const DIFF = `diff --git a/src/layout.ts b/src/layout.ts
 --- a/src/layout.ts
@@ -168,7 +168,7 @@ export function previewGateway(act: (method: string, params: Fields) => void) {
         effort = payload.effort;
         return { status: payload.effort === "max" ? "deferred" : "applied" };
       }
-      return operation === "edit_policy" ? {} : undefined;
+      return ["edit_policy", "create", "upload", "send"].includes(operation) ? {} : undefined;
     },
   };
 }

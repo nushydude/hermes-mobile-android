@@ -3249,3 +3249,85 @@ test("steps through what it finds in a long chat, also in earlier messages", asy
   await button("Close search").click();
   await expect(search).toHaveCount(0);
 });
+
+test("starts a chat with a workspace, a model, an image and a first message", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  // Every other change fails, and the slow ones wait for `goOn`.
+  const asked = await openGateway(page, "&offline&steps");
+  const goOn = (detail: string) =>
+    page.evaluate((step) => {
+      dispatchEvent(new CustomEvent("hermes-fixture-step", { detail: step }));
+    }, detail);
+  const button = (name: string | RegExp) => page.getByRole("button", { name, exact: true });
+  const sheet = page.getByRole("dialog");
+  await button("New chat").click();
+  await sheet.getByRole("button", { name: /^Workspace/ }).click();
+  await sheet.getByRole("textbox", { name: "Search recent workspaces" }).fill("trav");
+  await expect(sheet.getByText("/workspace/hermes")).toHaveCount(0);
+  await sheet.getByRole("radio", { name: "/workspace/travel" }).click();
+  await sheet.getByRole("button", { name: /^Model/ }).click();
+  await sheet.getByRole("radio", { name: /^gpt-6-luna/ }).click();
+  await expect(sheet.getByText("gpt-6-luna · OpenAI Codex")).toBeVisible();
+  await expectUsableControls(page);
+  await sheet.getByRole("button", { name: "Start chat" }).click();
+
+  // The chat is open before Hermes has made it, and keeps the text when that fails.
+  await expect(page.getByText("Custom · gpt-6-luna")).toBeVisible();
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await message.fill("Plan a day in Lyon");
+  await goOn("create");
+  await expect(page.getByText("Could not start this chat: Hermes is not reachable")).toBeVisible();
+  await expect(message).toHaveValue("Plan a day in Lyon");
+  await expectUsableControls(page);
+  await button("Retry starting chat").click();
+  await expect(page.getByText(/^Could not start this chat/)).toHaveCount(0);
+
+  // Hermes makes the chat while its first image uploads.
+  const choose = async () => {
+    await afterDoubleTapTime(page);
+    await button("Add to message").click();
+    await afterDoubleTapTime(page);
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Choose photos" }).click();
+    const image = await page.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 } });
+    await (await chooser).setFiles({ name: "lyon.png", mimeType: "image/png", buffer: image });
+  };
+  await choose();
+  await goOn("create");
+  await expect
+    .poll(asked)
+    .toEqual([
+      ["create", { cwd: "/workspace/travel", model: "gpt-6-luna", provider: "openai-codex" }],
+    ]);
+  await expect(message).toHaveValue("Plan a day in Lyon");
+  await goOn("upload");
+  const failure = page.getByRole("dialog").last();
+  await expect(failure).toContainText("Image upload failed");
+  await failure.getByRole("button", { name: "OK" }).click();
+  await choose();
+  await goOn("upload");
+  await expect(button(/^Remove image/)).toBeVisible();
+  await expectUsableControls(page);
+
+  await afterDoubleTapTime(page);
+  await button("Send message").click();
+  await expect(failure).toContainText("Hermes is not reachable");
+  await failure.getByRole("button", { name: "OK" }).click();
+  await expect(message).toHaveValue("Plan a day in Lyon");
+  await afterDoubleTapTime(page);
+  await button("Send message").click();
+  await expect(page.getByText("Synthetic reply to Plan a day in Lyon.")).toBeVisible();
+  await expect(message).toHaveValue("");
+  await expect(button(/^Remove image/)).toHaveCount(0);
+  expect(await asked()).toEqual([
+    ["upload", { filename: "lyon.png", mime: "image/jpeg" }],
+    [
+      "send",
+      {
+        session_id: expect.stringMatching(/^new-/),
+        text: "Plan a day in Lyon",
+        attachments: [{ path: "/uploads/lyon.png", mime: "image/jpeg" }],
+      },
+    ],
+  ]);
+});

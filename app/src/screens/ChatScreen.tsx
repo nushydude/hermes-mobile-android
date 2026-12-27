@@ -1686,7 +1686,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   const usageSummary = chat?.usage ? formatUsage(chat.usage) : "";
   const subtitle = [
     currentConversationMode(chat?.snapshot?.info),
-    row?.model || "Default model",
+    row?.model || chat?.createOptions?.model || "Default model",
     state.pendingTitle !== undefined && "Saving title…",
     chat?.running && state.connection === "ready" && "Running",
   ]

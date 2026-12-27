@@ -9,7 +9,7 @@ import { appendActivity, emptyChat } from "./reducer";
 import { savedChats } from "./savedChats";
 import { conversationDiagnostics } from "./conversationDiagnostics";
 import { unsentWork } from "./unsentWork";
-import { previewGateway } from "./previewGateway";
+import { previewGateway, type Fields } from "./previewGateway";
 
 type DraftImages = NonNullable<ChatState["draftAttachments"]>;
 export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
@@ -777,6 +777,48 @@ const gateway =
         globalThis.dispatchEvent(new CustomEvent("hermes-fixture-request", { detail }));
       })
     : undefined;
+/** With `&steps`, a slow action waits until the test lets it go on, which can also come first. */
+const waiting: Record<string, PromiseWithResolvers<void>> = {};
+const waitFor = (name: string) => (waiting[name] ??= Promise.withResolvers<void>());
+if (options.has("steps"))
+  globalThis.addEventListener("hermes-fixture-step", (event) =>
+    waitFor((event as CustomEvent).detail).resolve(),
+  );
+async function step(name: string) {
+  if (!options.has("steps")) return;
+  await waitFor(name).promise;
+  delete waiting[name];
+}
+const creates = new Map<string, Promise<string>>();
+const createdIds = new Map<string, string>();
+/** As in the real app, a new chat opens at once, and gets its real ID when Hermes has made it. */
+async function createChat(provisionalId: string): Promise<string> {
+  const change = (fields: Fields) =>
+    update({
+      chats: { ...state.chats, [provisionalId]: { ...state.chats[provisionalId], ...fields } },
+    });
+  change({ creating: true, createError: null });
+  try {
+    await step("create");
+    const { createOptions } = state.chats[provisionalId];
+    gateway!.mutate("create", { ...createOptions });
+    const id = `new-${++nextSubmission}`;
+    const { [provisionalId]: chat, ...chats } = state.chats;
+    const { [provisionalId]: draft = "", ...drafts } = state.drafts;
+    createdIds.set(provisionalId, id);
+    update({
+      sessions: [{ id, title: "", is_live: true, ...createOptions }, ...state.sessions],
+      chats: { ...chats, [id]: { ...chat, creating: false } },
+      drafts: { ...drafts, [id]: draft },
+      ...(state.activeSessionId === provisionalId ? { activeSessionId: id } : {}),
+    });
+    return id;
+  } catch (error) {
+    creates.delete(provisionalId);
+    change({ creating: false, createError: (error as Error).message });
+    throw error;
+  }
+}
 const lockedQuestions = new Set<string>();
 const answered = new Set<string>();
 const draftVersions = new Map<string, number>();
@@ -1129,6 +1171,16 @@ export const appManager = {
       captured?: CapturedDraft;
     },
   ) => {
+    if (gateway) {
+      gateway.mutate("send", { session_id: id, text, attachments: _attachments });
+      const chat = state.chats[id];
+      const row_id = chat.messages.length + 1;
+      appManager.setDraft(id, "");
+      const answer = { role: "assistant", text: `Synthetic reply to ${text}.`, row_id: row_id + 1 };
+      const messages = [...chat.messages, { role: "user", text, row_id }, answer];
+      update({ chats: { ...state.chats, [id]: { ...chat, messages } } });
+      return `fixture-${++nextSubmission}`;
+    }
     if (!typedAudioFixture) return unavailable();
     const release = options?.captured
       ? appManager.beginDraftOperation(id, options.captured, "send")
@@ -1183,11 +1235,24 @@ export const appManager = {
     return undefined;
   },
   createSession: unavailable,
-  beginCreateSession: () => {
-    throw new Error("Gateway actions are unavailable in the web fixture.");
+  beginCreateSession: (createOptions: Fields = {}) => {
+    if (!gateway) throw new Error("Gateway actions are unavailable in the web fixture.");
+    const provisionalId = `creating:${++nextSubmission}`;
+    const chat = { ...emptyChat(), createOptions } as (typeof state.chats)[string];
+    revision++;
+    update({
+      activeSessionId: provisionalId,
+      chats: { ...state.chats, [provisionalId]: chat },
+    });
+    return { provisionalId, promise: appManager.retryCreateSession(provisionalId) };
   },
-  retryCreateSession: unavailable,
-  currentSessionId: (id: string) => id,
+  retryCreateSession: (id: string): Promise<string> => {
+    const created = creates.get(id) ?? createChat(id);
+    creates.set(id, created);
+    created.catch(() => {}); // The chat shows the reason.
+    return created;
+  },
+  currentSessionId: (id: string) => createdIds.get(id) ?? id,
   openUnstartedChat: async (id: string) => {
     revision++;
     update({ activeSessionId: id });
@@ -1198,7 +1263,8 @@ export const appManager = {
     revision++;
     update({ chats, drafts, activeSessionId: null });
   },
-  resolvePendingCreate: async (id: string) => id,
+  resolvePendingCreate: async (id: string) =>
+    id.startsWith("creating:") ? appManager.retryCreateSession(id) : id,
   command: async (_sessionId: string, name: string, _arg = ""): Promise<unknown> => {
     if (name !== "status") return unavailable();
     return {
@@ -1304,7 +1370,13 @@ export const appManager = {
     return { locked: true, expired: false, remaining, raw: {} };
   },
   speakAudio: unavailable,
-  uploadImage: unavailable,
+  uploadImage: async (dataUrl: string, filename: string) => {
+    if (!gateway) return unavailable();
+    const mime = /^data:([^;]+)/.exec(dataUrl)![1];
+    await step("upload");
+    gateway.mutate("upload", { filename, mime });
+    return { path: `/uploads/${filename}`, mime };
+  },
   attachDocument: async (
     _sessionId: string,
     _path: string,
