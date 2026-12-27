@@ -62,7 +62,7 @@ export function ModelPicker({
         <Pressable
           accessibilityRole="radio"
           accessibilityLabel={defaultLabel}
-          accessibilityState={{ checked: selected === null }}
+          aria-checked={selected === null}
           onPress={() => onSelect(null)}
           style={{ minHeight: 48, justifyContent: "center" }}
         >
@@ -105,10 +105,7 @@ export function ModelPicker({
                 <Pressable
                   accessibilityRole="radio"
                   accessibilityLabel={`${option.model}. ${about}`}
-                  accessibilityState={{
-                    checked: isSelected,
-                    disabled: option.disabled,
-                  }}
+                  aria-checked={isSelected}
                   disabled={option.disabled}
                   onPress={() => onSelect(option)}
                   style={{

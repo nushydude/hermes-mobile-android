@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Browser journeys (BL-107):** The browser preview has a stand-in for Hermes that keeps its own data (`?scenario=gateway`). A test chooses a model and a reasoning level with it, also when Hermes asks first or cannot be reached. A model that cannot be changed now shows the reason.
 - **Android build tools (BL-121):** Checking an APK now works when its path contains a percent sign or an ampersand, and a log that a crashed Java process left no longer stops `-SkipPrebuild`.
 - **Missing PC alerts (BL-120):** When the app reaches Hermes but not the ntfy server on the PC for two minutes, Home says so and opens the settings. Nothing restarts that server after a crash, so its alerts could stay away without a word.
 - **Linter (BL-077):** `npm run lint` checks the rules of React hooks, also in CI and in `npm run test:offline`. It also stops an import that would pack every icon font into the app.

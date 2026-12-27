@@ -9,6 +9,7 @@ import { appendActivity, emptyChat } from "./reducer";
 import { savedChats } from "./savedChats";
 import { conversationDiagnostics } from "./conversationDiagnostics";
 import { unsentWork } from "./unsentWork";
+import { previewGateway } from "./previewGateway";
 
 type DraftImages = NonNullable<ChatState["draftAttachments"]>;
 export type CapturedDraft = { epoch: number; version: number; text: string; origin?: string };
@@ -749,6 +750,14 @@ const settleSecret = (request: SecureRequest, value: string) => {
 /** With `&offline`, every other action fails, as when the connection drops for a moment. */
 let actions = 0;
 const unreachable = () => options.has("offline") && actions++ % 2 === 0;
+const gateway =
+  scenario === "gateway"
+    ? previewGateway((method, params) => {
+        if (unreachable()) throw new Error("Hermes is not reachable");
+        const detail = { method, params };
+        globalThis.dispatchEvent(new CustomEvent("hermes-fixture-request", { detail }));
+      })
+    : undefined;
 const lockedQuestions = new Set<string>();
 const answered = new Set<string>();
 const draftVersions = new Map<string, number>();
@@ -951,11 +960,13 @@ export const appManager = {
       throw new Error("A prompt can include up to 10 images. Remove images before sending.");
     update({ chats: { ...state.chats, [id]: { ...chat, draftAttachments: attachments } } });
   },
-  modelOptions: unavailable,
+  modelOptions: async (id?: string) => appManager.request("model.options", { session_id: id }),
   getNewChatModelScope: () => "web-fixture",
   getNewChatModelCatalogue: () => null,
-  loadNewChatModelCatalogue: unavailable,
+  loadNewChatModelCatalogue: async () => appManager.modelOptions(),
   request: async <T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> => {
+    const answer = gateway?.request(method, params);
+    if (answer !== undefined) return answer as T;
     if (scenario === "queued-edit" && method === "prompt.resolve_unknown") {
       globalThis.dispatchEvent(new CustomEvent("hermes-fixture-resolve", { detail: params }));
       setQueue((pending) => pending.filter((row) => row.admission_id !== params?.admission_id));
@@ -1067,7 +1078,15 @@ export const appManager = {
     }
     return unavailable() as Promise<T>;
   },
-  mutate: async (id: string, operation: string, _payload?: unknown): Promise<any> => {
+  mutate: async (id: string, operation: string, payload: any = {}): Promise<any> => {
+    const answer = gateway?.mutate(operation, payload) as { status?: string } | undefined;
+    if (answer && operation === "model" && answer.status === "applied")
+      update({
+        sessions: state.sessions.map((row) =>
+          row.id === id ? { ...row, model: payload.model } : row,
+        ),
+      });
+    if (answer) return answer;
     if (operation !== "branch") return unavailable();
     if (unreachable()) throw new Error("request timed out after 120s: session.mutate");
     await new Promise((resolve) => setTimeout(resolve, 300));

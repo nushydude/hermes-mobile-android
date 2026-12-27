@@ -118,10 +118,7 @@ export function ReasoningPicker({
           <Pressable
             key={value ?? "default"}
             accessibilityRole="radio"
-            accessibilityState={{
-              checked: selected === value,
-              disabled: disabled || busy || loading || !current,
-            }}
+            aria-checked={selected === value}
             disabled={disabled || busy || loading || !current}
             onPress={() => setSelected(value)}
             style={{

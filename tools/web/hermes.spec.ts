@@ -2933,3 +2933,81 @@ test("turns the app lock on and off only after the screen lock", async ({ page }
   await expect(page.getByRole("switch", { name: /Read typed/ })).toBeVisible();
   await expect(lock).toHaveCount(0);
 });
+
+/** Opens the preview whose stand-in for Hermes keeps its own data. Returns what it was asked to change. */
+async function openGateway(page: Page, options = "") {
+  await page.addInitScript(() => {
+    (window as any).asked = [];
+    addEventListener("hermes-fixture-request", (event) =>
+      (window as any).asked.push(Object.values((event as CustomEvent).detail)),
+    );
+  });
+  await page.goto(`/?scenario=gateway${options}`);
+  return () => page.evaluate(() => (window as any).asked.splice(0));
+}
+
+test("chooses a model and a reasoning level", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const asked = await openGateway(page, "&offline"); // every other change fails
+  await openDesign(page);
+  const open = page.getByRole("button", { name: /^Chat settings for Design review/ });
+  await open.click();
+  const sheet = page.getByRole("dialog").filter({ hasText: "Conversation mode" });
+  await expect(sheet.getByText("Current: gpt-6.1-sol · openai-codex")).toBeVisible();
+  const model = (name: RegExp) => sheet.getByRole("radio", { name });
+  await expect(model(/^gpt-6\.1-sol\./)).toBeChecked();
+  await expect(model(/^gpt-6-astra\. OpenAI Codex.*Model unavailable$/)).toBeDisabled();
+  await expect(model(/^not-for-the-phone/)).toHaveCount(0);
+
+  const search = sheet.getByRole("textbox", { name: "Search configured models" });
+  await search.fill("nothing like this");
+  await expect(sheet.getByText("No configured models match your search.")).toBeVisible();
+  await search.fill("workshop");
+  await expect(model(/^gpt-/)).toHaveCount(0);
+  await model(/^qwen-4-large/).click();
+  await expect(sheet.getByText("Selected: qwen-4-large · Workshop PC")).toBeVisible();
+  await expectUsableControls(page);
+
+  const set = sheet.getByRole("button", { name: "Set model" });
+  const answer = page.getByRole("dialog").last();
+  await set.click();
+  await expect(answer).toContainText("Could not change model");
+  await expect(answer).toContainText("Hermes is not reachable");
+  await answer.getByRole("button", { name: "OK" }).click();
+  await set.click();
+  await expect(answer).toContainText("The Workshop PC has to start first.");
+  await answer.getByRole("button", { name: "Cancel" }).click();
+  const change = { model: "qwen-4-large", provider: "workshop" };
+  expect(await asked()).toEqual([["model", change]]);
+  await expect(sheet.getByText("Current: gpt-6.1-sol · openai-codex")).toBeVisible();
+
+  // The question can fail as well, and so can the answer to it.
+  await set.click();
+  await answer.getByRole("button", { name: "OK" }).click();
+  await set.click();
+  await answer.getByRole("button", { name: "Confirm" }).click();
+  await expect(answer).toContainText("Hermes is not reachable");
+  await answer.getByRole("button", { name: "OK" }).click();
+  expect(await asked()).toEqual([["model", change]]);
+
+  // Another chat that Hermes can change at once.
+  await search.fill("luna");
+  await model(/^gpt-6-luna/).click();
+  await set.click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByText("Custom · gpt-6-luna")).toBeVisible();
+  expect(await asked()).toEqual([["model", { model: "gpt-6-luna", provider: "openai-codex" }]]);
+
+  await open.click();
+  const level = (name: string) => sheet.getByRole("radio", { name, exact: true });
+  await expect(level("Medium")).toBeChecked();
+  await level("Max").click();
+  const apply = sheet.getByRole("button", { name: "Apply reasoning" });
+  await apply.click();
+  await expect(sheet.getByText(/^Could not update reasoning/)).toBeVisible();
+  await expect(sheet.getByText("Current: Medium")).toBeVisible();
+  await apply.click();
+  await expect(sheet.getByText("Reasoning will change after the current turn.")).toBeVisible();
+  await expect(sheet.getByText("Current: Max · provider uses High")).toBeVisible();
+  expect(await asked()).toEqual([["reasoning", { effort: "max" }]]);
+});

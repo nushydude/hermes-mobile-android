@@ -1630,7 +1630,8 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     if (settingsScope.current !== scope) return;
     if (result?.status === "confirmation_required" && typeof result.confirm === "string") {
       const ticket = modeConfirmation.current.issue();
-      Alert.alert("Confirm model change", result.message ?? "Apply this model?", [
+      const reason = typeof result.confirm_message === "string" ? result.confirm_message : "";
+      Alert.alert("Confirm model change", reason || "Apply this model?", [
         {
           text: "Cancel",
           style: "cancel",
@@ -1653,13 +1654,13 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             if (!flight) return;
             setModelBusy(true);
             void changeModel(payload, result.confirm)
-              .catch(() => {
+              .catch((error: unknown) => {
                 if (
                   settingsScope.current === scope &&
                   appManager.getEndpointEpoch() === endpointEpoch &&
                   appManager.getState().activeSessionId === id
                 )
-                  Alert.alert("Could not change model", "Please try again.");
+                  showError("Could not change model", error);
               })
               .finally(() => {
                 if (modeConfirmation.current.finish(flight)) setModelBusy(false);
@@ -2455,16 +2456,13 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                 model: model.model,
                 ...(model.provider ? { provider: model.provider } : {}),
               })
-                .catch(() => {
+                .catch((error: unknown) => {
                   if (
                     settingsScope.current === scope &&
                     appManager.getEndpointEpoch() === endpointEpoch &&
                     appManager.getState().activeSessionId === id
                   )
-                    Alert.alert(
-                      "Could not change model",
-                      "Please check the connection and try again.",
-                    );
+                    showError("Could not change model", error);
                 })
                 .finally(() => {
                   if (modeConfirmation.current.finish(flight)) setModelBusy(false);

@@ -1,0 +1,165 @@
+type Fields = Record<string, any>;
+
+const DIFF = `diff --git a/src/layout.ts b/src/layout.ts
+--- a/src/layout.ts
++++ b/src/layout.ts
+@@ -1 +1 @@
+-export const columns = 2;
++export const columns = 3;`;
+
+/**
+ * Stands in for Hermes in the browser preview (`?scenario=gateway`): it answers from its own data,
+ * and changes that data. `act` hears of each change first, and may refuse it.
+ */
+export function previewGateway(act: (method: string, params: Fields) => void) {
+  const checkpoints = [
+    { hash: "4f1c2ab9d0e1", timestamp: "2026-12-20 10:15", message: "Before the new layout" },
+    { hash: "77aa01bc33de", timestamp: "2026-12-20 09:40", message: "" },
+  ];
+  const jobs = [
+    { job_id: "job-1", name: "Morning brief", schedule: "every day at 07:30", enabled: true },
+    { job_id: "job-2", name: "Weekly report", schedule: "every Monday at 09:00", enabled: false },
+  ];
+  let processes = [
+    { process_id: "p1", session_id: "design", command: "npm run dev", pid: 4120, uptime: 95 },
+    { process_id: "p2", session_id: "design", command: "node watch.js", pid: 4177, uptime: 80 },
+    { process_id: "p3", session_id: "travel", command: "python scrape.py", pid: 5003, uptime: 7 },
+  ];
+  const approval = (request_id: string, command: string, more: Fields = {}) => ({
+    kind: "approval",
+    request_id,
+    member_id: "m1",
+    task_id: "task-9",
+    execution_generation: 4,
+    command,
+    cwd: "/workspace/hermes",
+    ...more,
+  });
+  const room = {
+    room_id: "room-1",
+    name: "Release crew",
+    members: [{ member_id: "m1", display_name: "Builder" }, { member_id: "m2" }],
+  };
+  let waiting = [
+    approval("act-1", "git push origin main"),
+    approval("act-2", "rm -rf dist"),
+    approval("act-3", "", { task_id: undefined }), // Hermes left out what it is about
+  ];
+  let paused = false;
+  let model: Fields = { model: "gpt-6.1-sol", provider: "openai-codex" };
+  let effort: string | null = "medium";
+
+  const reads: Record<string, (params: Fields) => unknown> = {
+    "model.options": () => ({
+      ...model,
+      providers: [
+        {
+          slug: "openai-codex",
+          name: "OpenAI Codex",
+          models: ["gpt-6.1-sol", "gpt-6-luna", "gpt-6-astra"],
+          unavailable_models: ["gpt-6-astra"],
+        },
+        { slug: "workshop", name: "Workshop PC", is_user_defined: true, models: ["qwen-4-large"] },
+        { slug: "other", name: "Someone else's sign-in", models: ["not-for-the-phone"] },
+      ],
+    }),
+    "session.info": () => ({
+      reasoning_effort: effort,
+      // This provider knows nothing above "high".
+      reasoning_effort_wire: effort === "max" ? "high" : effort,
+    }),
+    "rollback.list": () => ({ enabled: true, checkpoints }),
+    "rollback.diff": ({ hash }) =>
+      hash === checkpoints[0].hash
+        ? { stat: "src/layout.ts | 2 +-", diff: DIFF }
+        : { stat: "", diff: "" },
+    "rollback.session_diff": () => ({ enabled: true, success: true, diff: DIFF, diff_lines: 6 }),
+    "verification.status": () => ({
+      verification: {
+        status: "failed",
+        evidence: { command: "npm test", output_summary: "1 failed" },
+      },
+    }),
+    "subagent.roster": () => ({
+      sessions: ["design", "travel"].map((session_id) => ({
+        session_id,
+        subagents: 0,
+        processes: processes.filter((row) => row.session_id === session_id).length,
+      })),
+    }),
+    "delegation.status": () => ({ paused, max_concurrent_children: 4, active: [] }),
+    "approval.pending": () => ({ approvals: [] }),
+    "projects.list": () => ({ projects: [] }),
+    "agents.list": () => ({ processes: [] }),
+    "mcp.servers.status": () => ({ servers: [] }),
+    "usage.bars": () => ({ available: false }),
+    "process.list": ({ session_id }) => ({
+      processes: processes.filter((row) => row.session_id === session_id),
+    }),
+    "groups.list": () => ({ rooms: [{ ...room, pending_approvals: waiting.length }] }),
+    "groups.state": () => ({
+      room,
+      driver_status: { working: true, pending_actions: waiting },
+    }),
+  };
+  const changes: Record<string, (params: Fields) => unknown> = {
+    "shell.exec": () => ({ stdout: " M src/layout.ts", stderr: "", code: 0 }),
+    "rollback.restore": ({ hash }) =>
+      hash === checkpoints[0].hash
+        ? { success: true, restored_to: hash, restored_files: ["src/layout.ts"] }
+        : { success: false, error: "This checkpoint has no files." },
+    "cron.submit": () => ({ admission_id: "run-1" }),
+    "cron.manage": ({ action, name }) => {
+      const job = jobs.find((row) => row.name === name)!;
+      job.enabled = action === "resume";
+      return { success: true, job };
+    },
+    "process.kill": ({ process_id }) => {
+      processes = processes.filter((row) => row.process_id !== process_id);
+      return { status: "killed" };
+    },
+    "process.stop": ({ session_id }) => {
+      const left = processes.filter((row) => row.session_id !== session_id);
+      const killed = processes.length - left.length;
+      processes = left;
+      return { killed };
+    },
+    "delegation.pause": (params) => ({ paused: (paused = params.paused) }),
+    "groups.approve": ({ request_id, choice }) => {
+      waiting = waiting.filter((row) => row.request_id !== request_id);
+      return { approved: choice === "once" };
+    },
+    "groups.stop": () => {
+      waiting = [];
+      return {};
+    },
+  };
+  return {
+    /** Undefined when this stand-in does not know the method. */
+    request(method: string, params: Fields = {}): unknown {
+      if (method === "cron.manage" && params.action === "list") return { jobs };
+      if (reads[method]) return reads[method](params);
+      if (!changes[method]) return undefined;
+      act(method, params);
+      return changes[method](params);
+    },
+    mutate(operation: string, payload: Fields): unknown {
+      act(operation, payload);
+      if (operation === "model") {
+        if (payload.model === "qwen-4-large" && payload.confirm !== "yes-1")
+          return {
+            status: "confirmation_required",
+            confirm: "yes-1",
+            confirm_message: "The Workshop PC has to start first. That takes about a minute.",
+          };
+        model = { model: payload.model, provider: payload.provider };
+        return { status: "applied" };
+      }
+      if (operation === "reasoning") {
+        effort = payload.effort;
+        return { status: payload.effort === "max" ? "deferred" : "applied" };
+      }
+      return operation === "edit_policy" ? {} : undefined;
+    },
+  };
+}
