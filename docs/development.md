@@ -89,10 +89,11 @@ fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c
 ```
 
 That fingerprint identifies the owner's preview lineage. Use the installed lineage's certificate
-as the comparison for an update. A fresh checkout or a different machine may generate a different
-key. Store signing material securely outside Git and keep it outside directories that prebuild or
-cleanup can remove. Dedicated production signing would need a migration decision covering in-place
-updates and retained local data. [ADR 0010](adr/0010-android-packaging-and-signing.md)
+as the comparison for an update. It is the public debug key of the Expo template, so the certificate
+shows that an APK can update the installed app, not that we built it. Store signing material securely
+outside Git and keep it outside directories that prebuild or cleanup can remove.
+[ADR 0010](adr/0010-android-packaging-and-signing.md) records the current key, and
+[ADR 0016](adr/0016-private-signing-key.md) proposes a private one that keeps the data.
 
 Before installation, run `npm run android:check-apk` on the exact APK. It verifies the certificate,
 application ID and version, embedded JavaScript, TLS setting, permissions, exports and icon font.

@@ -26,6 +26,7 @@ the version you are working with.
 | [0013](0013-private-place-visits.md) | Private place visits via Home Dashboard | 2026-11-27 | Accepted for pilot |
 | [0014](0014-notification-library.md) | Replace the archived Notifee library | 2026-12-26 | Proposed |
 | [0015](0015-one-gateway-at-a-time.md) | One gateway at a time | 2026-12-26 | Proposed |
+| [0016](0016-private-signing-key.md) | A signing key of our own | 2026-12-27 | Proposed |
 
 Use [the template](template.md) for future decisions. Record new proposals with Proposed status.
 When a new decision replaces an earlier one, link the new record from the earlier ADR and update

@@ -250,7 +250,7 @@ Ranked by how often they would help the owner of a busy desktop agent. "In contr
 | FEAT-16 | Lint with React hooks rules | No linter runs on the app or Kotlin code | Build tool | S |
 | FEAT-17 | Verified ntfy install | The server is copied by hand with its version fixed in two scripts | PC tool | S |
 | FEAT-18 | Optional performance baseline in CI | The benchmark prints counts but cannot catch a regression | Build tool | S |
-| FEAT-19 | Production signing key and process | An acknowledged gap in `SECURITY.md`. Needs AUD-728 first | Release | M |
+| FEAT-19 | Production signing key and process | An acknowledged gap in `SECURITY.md`. Needs AUD-728 first. **27 December:** more urgent than it looked, because the current key is the public one of the Expo template. ADR 0016 proposes the change | Release | M |
 | FEAT-13 | Decide on multiple gateways | It affects storage, alerts and the widget, so write a decision record first | None needed | S |
 | FEAT-10 | Decide on a light theme | The dark palette is a recorded decision (ADR 0007), but `app.json` declares automatic. Declare dark now, and treat a light theme as an owner decision | None needed | S |
 

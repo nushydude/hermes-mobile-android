@@ -42,7 +42,8 @@ configuration and copies the differences into the existing one, because an updat
 permissions and an old signing block. It never replaces an existing keystore. Confirm the signing
 certificate before updating the installed app and preserve the owner's ability to retain local data.
 A separate production-key solution remains open; this ADR does not assert one has been created or
-backed up. Existing dependency advisories and native acceptance must be assessed against the actual
+backed up. The current key is a public one, and [ADR 0016](0016-private-signing-key.md) proposes how to
+replace it. Existing dependency advisories and native acceptance must be assessed against the actual
 candidate, not a past APK.
 
 ## Evidence

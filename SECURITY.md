@@ -53,8 +53,10 @@ Only the current development line receives fixes.
   backup-excluded storage. Saved-place sync sends named-place events, while opt-in
   Automatic Stops sends timestamped location readings to the paired Dashboard.
   See [the location decision](docs/adr/0013-private-place-visits.md).
-- Development preview builds currently use debug signing. A dedicated production
-  signing and distribution process has not been established.
+- Preview builds are signed with the debug key that comes with Expo. That key is
+  public, so Android cannot tell an update by someone else from a real one. Install
+  only an APK that you built or checked yourself. A key of our own is proposed in
+  [ADR 0016](docs/adr/0016-private-signing-key.md).
 
 ## Before publishing changes
 
