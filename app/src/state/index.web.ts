@@ -24,6 +24,7 @@ const image = {
   mime: "image/png",
 };
 let state: AppState = {
+  started: true,
   credentialsConfigured: true,
   connection: "ready",
   gatewayUsesTailscale: false,

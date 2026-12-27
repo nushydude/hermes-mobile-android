@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Small gaps closed (BL-119):** "Could not start" goes away when a tap on a notification starts the app. Answers to `/btw` and alerts stay when a chat gets a new ID. The chat still shows that an image uploads after you look at Setup. A setting that could not be read at first is shown everywhere as soon as it can be. Messages wait at most 30 seconds for a change of mode that Hermes does not answer.
 - **Chat list up to date (BL-118):** When you changed something while the list was loading, the app dropped the answer and did not ask again. It now does. It also saves the list only when something in it changed.
 - **Room for the messages (BL-117):** Notices above the messages of a chat now scroll when space is short, so that the messages keep at least a third of it. With large text, **Changes** and **Context** make room while the keyboard is open.
 - **Clearer small texts (BL-115):** Home says "3 need you". When Hermes had just started a message that you cancel, the app says that it stopped the work. Changes shows what a renamed file was called before. A screen reader no longer reads a tick before the name of a choice. Undo no longer shows for a message that Hermes keeps only in a summary.

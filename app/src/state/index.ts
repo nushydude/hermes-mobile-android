@@ -109,6 +109,7 @@ const cacheKey = (origin: string) => `state:${origin}`;
 const usesTailscale = (origin: string) =>
   new URL(origin).hostname.replace(/\.$/, "").endsWith(".ts.net");
 const initial = (): AppState => ({
+  started: false,
   historyTruncated: false,
   credentialsConfigured: false,
   connection: "offline",
@@ -130,6 +131,18 @@ const mergeDraftImages = (
   a: ChatState["draftAttachments"] = [],
   b: ChatState["draftAttachments"] = [],
 ) => [...new Map([...a, ...b].map((image) => [image.path, image])).values()];
+/** For two IDs that turned out to be one chat. Both can have got the same entry. */
+const joinEntries = <T extends { id: string }>(older: T[] = [], newer: T[] = []) => [
+  ...older.filter((entry) => !newer.some((other) => other.id === entry.id)),
+  ...newer,
+];
+/** A chat shows the result of its last command only. */
+const joinReplies = (older: ChatState["btwReplies"], newer: ChatState["btwReplies"]) => {
+  const ran = newer?.some((reply) => reply.kind === "command");
+  return joinEntries(ran ? older?.filter((reply) => reply.kind !== "command") : older, newer).slice(
+    -10,
+  );
+};
 const asObject = (v: unknown): Record<string, any> =>
   v && typeof v === "object" ? (v as Record<string, any>) : {};
 export const MAX_AUTO_CONFIRM_PAGES = 4;
@@ -192,8 +205,10 @@ export const IMAGE_TOO_LARGE = "Image too large";
 /** The waits before another try of a chat that the gateway refused, or did not answer for. */
 const LATER_TRIES_MS = [5_000, 30_000, 120_000, 300_000];
 /** How long to wait for Hermes to say what the last turn is, and to take it back. */
+// Messages wait while one of these runs.
 const UNDO_CHECK_MS = 15_000,
-  UNDO_MS = 30_000;
+  UNDO_MS = 30_000,
+  MODE_MS = 30_000;
 export class AppManager {
   // Submission ID -> diagnostic trace. `owned` traces were begun by sendWork and end here on
   // completion; others belong to the caller (voice), which marks and ends them itself.
@@ -584,11 +599,16 @@ export class AppManager {
   }
   initialize = (): Promise<void> => {
     if (this.initPromise) return this.initPromise;
-    const flight = this.init().catch((error) => {
-      // Storage can fail once, for example while the phone is full. The next call tries again.
-      if (this.initPromise === flight) this.initPromise = null;
-      throw error;
-    });
+    const flight = this.init().then(
+      () => {
+        if (!this.disposed) this.update({ started: true });
+      },
+      (error) => {
+        // Storage can fail once, for example while the phone is full. The next call tries again.
+        if (this.initPromise === flight) this.initPromise = null;
+        throw error;
+      },
+    );
     this.initPromise = flight;
     return flight;
   };
@@ -1716,6 +1736,14 @@ export class AppManager {
           localMessages: unmatched,
           draftAlternatives: [...alternatives],
           draftAttachments: mergeDraftImages(source?.draftAttachments, target.draftAttachments),
+          ...(source &&
+            source !== target && {
+              btwReplies: joinReplies(source.btwReplies, target.btwReplies),
+              riskAlerts: joinEntries(source.riskAlerts, target.riskAlerts).slice(-20),
+              reviewSummaries: joinEntries(source.reviewSummaries, target.reviewSummaries).slice(
+                -10,
+              ),
+            }),
           importedShareIds: [
             ...new Set([...(source?.importedShareIds ?? []), ...(target.importedShareIds ?? [])]),
           ].slice(-100),
@@ -3456,7 +3484,11 @@ export class AppManager {
       const epoch = this.endpointEpoch;
       if (this.state.outbox.some((item) => item.session_id === sessionId))
         throw new Error("Wait for pending messages to be admitted before changing mode.");
-      const result = await this.mutate(sessionId, "model", payload);
+      const result = await within(
+        this.mutate(sessionId, "model", payload),
+        MODE_MS,
+        "Hermes did not answer in time. Check which model this chat uses now.",
+      );
       this.assertEndpointEpoch(epoch);
       return result;
     });

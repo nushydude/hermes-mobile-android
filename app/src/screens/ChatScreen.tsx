@@ -111,6 +111,7 @@ import {
   TodoProgressPill,
 } from "../components/ChatSupervisionBanners";
 import { showError } from "../components/showError";
+import { startImageUpload, useIsUploading } from "../components/imageUpload";
 import { activityRows, objectKey, type ActivityRow } from "../components/activityRows";
 const EMPTY_ALIAS_DRAFTS: Record<string, string> = {};
 type Obj = Record<string, any>;
@@ -711,8 +712,9 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       .catch(() => Alert.alert("Could not save draft images", "Keep the app open and try again."));
   };
   const [voiceImages, setVoiceImages] = useState<RoomImages | null>(null);
-  const [uploading, setUploading] = useState(false),
-    [bottom, setBottom] = useState(true),
+  const visit = { epoch: endpointEpoch, navigation: navigationRevision };
+  const uploading = useIsUploading(visit);
+  const [bottom, setBottom] = useState(true),
     [settings, setSettings] = useState(false),
     [changesOpen, setChangesOpen] = useState(false),
     [contextOpen, setContextOpen] = useState(false),
@@ -1000,7 +1002,6 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   const reasoningBusy = useRef(false);
   const settingsScope = useRef(0);
   useChatReset(id, endpointEpoch, navigationRevision, () => {
-    setUploading(false);
     setVoiceImages(null);
     modeConfirmation.current.reset();
     reasoningBusy.current = false;
@@ -1139,7 +1140,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       return [];
     }
     if (result.canceled) return [];
-    setUploading(true);
+    const endUpload = startImageUpload(visit);
     try {
       const added: Attachment[] = [];
       for (const asset of result.assets.slice(0, 10 - attachments.length)) {
@@ -1176,7 +1177,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         showError("Image upload failed", e);
       return [];
     } finally {
-      if (appManager.getEndpointEpoch() === endpointEpoch && isShown()) setUploading(false);
+      endUpload();
     }
   }
   const historyItems = useMemo(
@@ -1710,16 +1711,13 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               if (!flight) return;
               setModelBusy(true);
               void applyConversationMode(mode, result.confirm as string)
-                .catch(() => {
+                .catch((error: unknown) => {
                   if (
                     settingsScope.current === scope &&
                     appManager.getEndpointEpoch() === endpointEpoch &&
                     appManager.getState().activeSessionId === id
                   )
-                    Alert.alert(
-                      "Could not change mode",
-                      "Please check pending messages and try again.",
-                    );
+                    showError("Could not change mode", error);
                 })
                 .finally(() => {
                   if (modeConfirmation.current.finish(flight)) setModelBusy(false);
@@ -2402,18 +2400,13 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
                   if (!flight) return;
                   setModelBusy(true);
                   void applyConversationMode(mode)
-                    .catch(() => {
+                    .catch((error: unknown) => {
                       if (
                         settingsScope.current === scope &&
                         appManager.getEndpointEpoch() === endpointEpoch &&
                         appManager.getState().activeSessionId === id
                       )
-                        Alert.alert(
-                          "Could not change mode",
-                          appManager.getState().outbox.some((item) => item.session_id === id)
-                            ? "Wait for pending messages to be admitted before changing mode."
-                            : "Please check the connection and try again.",
-                        );
+                        showError("Could not change mode", error);
                     })
                     .finally(() => {
                       if (modeConfirmation.current.finish(flight)) setModelBusy(false);

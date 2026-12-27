@@ -13,10 +13,13 @@ export function preference<T>(
   const listeners = new Set<() => void>();
   let value: { current: T } | null = null;
   let known = false;
+  const tell = () => listeners.forEach((listener) => listener());
   const get = () => {
     if (known) return value!.current;
     const saved = readPreference(key);
     known = saved !== null;
+    // Others still show the default. This can be a render, which must not start another.
+    if (known && value) queueMicrotask(tell);
     if (known || !value) value = { current: parse(saved ?? undefined) };
     return value.current;
   };
@@ -39,7 +42,7 @@ export function preference<T>(
       writePreference(key, format(next));
       value = { current: next };
       known = true;
-      listeners.forEach((listener) => listener());
+      tell();
     },
     use: () => useSyncExternalStore(subscribe, get, () => parse(undefined)),
   };

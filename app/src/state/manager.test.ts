@@ -256,6 +256,33 @@ describe("conversation mode mutation", () => {
     expect(manager.getState().drafts.s).toBe("saved");
     manager.dispose();
   });
+  it("lets messages go on when Hermes does not answer a mode change", async () => {
+    mocks.secure.set("hermes.baseUrl", "https://example.test");
+    mocks.secure.set("hermes.token", "secret");
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    mocks.clients[0].mutate = () => new Promise(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const changing = manager.setConversationMode("s", {
+        model: "gpt-6-luna",
+        provider: "openai-codex",
+        reasoning: "none",
+      });
+      const refused = expect(changing).rejects.toThrow("did not answer in time");
+      const sending = manager.send("s", "hello", undefined, { preserveDraft: true });
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(manager.getState().outbox).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await refused;
+      await sending;
+      expect(manager.getState().chats.s.localMessages).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    manager.dispose();
+  });
   it("rejects a late mutation result after the manager is disposed", async () => {
     mocks.secure.set("hermes.baseUrl", "https://example.test");
     mocks.secure.set("hermes.token", "secret");
@@ -3208,6 +3235,32 @@ it("fences stale recovery selection and moves local work on authoritative alias 
   expect(manager.getState().chats.canonical.localRecovery).toBe(false);
   await expect(manager.openLocalRecovery("alias", epoch)).rejects.toThrow("no longer available");
   expect(manager.getState().activeSessionId).toBe("canonical");
+  manager.dispose();
+});
+it("keeps the answers and alerts of an old ID, and one command result", async () => {
+  const { emptyChat } = await import("./reducer");
+  mocks.secure.set("hermes.baseUrl", "https://a.test");
+  mocks.secure.set("hermes.token", "fixture");
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const reply = (id: string, kind: "btw" | "command" = "btw") => ({ id, text: id, ok: true, kind });
+  const put = (id: string, chat: object) =>
+    (manager as any).setChat(id, { ...emptyChat(), ...chat });
+  const resolve = (from: string, to: string) =>
+    (manager as any).resolveSessionAlias(from, to, mocks.clients[0]);
+  const ids = (id: string) => manager.getState().chats[id].btwReplies?.map((entry) => entry.id);
+  put("old", {
+    btwReplies: [reply("1"), reply("2"), reply("command-1", "command")],
+    reviewSummaries: [{ id: "r", text: "Saved" }],
+  });
+  put("new", { btwReplies: [reply("2"), reply("3")] });
+  await resolve("old", "new");
+  expect(ids("new")).toEqual(["1", "command-1", "2", "3"]);
+  expect(manager.getState().chats.new.reviewSummaries).toHaveLength(1);
+  put("newest", { btwReplies: [reply("command-4", "command")] });
+  await resolve("new", "newest");
+  expect(ids("newest")).toEqual(["1", "2", "3", "command-4"]);
   manager.dispose();
 });
 it("restores orphaned local draft data after restart without inventing an inventory row", async () => {
@@ -6515,8 +6568,10 @@ it.each(["state", "sessions:", "drafts:"])("starts again after reading %s failed
   expect(manager.initialize()).toBe(first);
   await expect(first).rejects.toThrow("disk I/O error");
   expect(mocks.rows).toEqual(new Map([["state", JSON.stringify(saved)]]));
+  expect(manager.getState().started).toBe(false);
   mocks.readHook = null;
   await manager.initialize();
+  expect(manager.getState().started).toBe(true);
   expect(manager.getState().drafts.s).toBe("text");
   expect(manager.getState().error).toBeNull();
   manager.dispose();

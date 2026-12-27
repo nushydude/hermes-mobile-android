@@ -99,6 +99,8 @@ export interface QueuedDraft {
   text: string;
 }
 export interface AppState {
+  /** Whether the saved state was read, so that the app can show its screens. */
+  started: boolean;
   /** The gateway has more stored chats than the list shows. */
   historyTruncated: boolean;
   /** Where the next stored chats start. Only a gateway that sends the list in pages sets it. */

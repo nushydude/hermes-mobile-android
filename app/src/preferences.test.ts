@@ -287,6 +287,34 @@ describe("widget show titles preference", () => {
   });
 });
 
+describe("a setting that could not be read", () => {
+  it("tells its readers when it can be read again", async () => {
+    storage.map.clear();
+    storage.map.set("widget_show_titles", "1");
+    vi.resetModules();
+    disk.fails = true;
+    const p = await import("./preferences");
+    const listener = vi.fn();
+    const unsubscribe = p.subscribeWidgetShowTitles(listener);
+    try {
+      expect(p.getWidgetShowTitles()).toBe(false);
+    } finally {
+      disk.fails = false;
+    }
+    vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_000);
+    expect(p.getWidgetShowTitles()).toBe(true);
+    // Not at once, because a render can be the one that reads.
+    expect(listener).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(1);
+    p.getWidgetShowTitles();
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    vi.restoreAllMocks();
+  });
+});
+
 describe("since-you-left review markers", () => {
   beforeEach(() => {
     storage.map.clear();

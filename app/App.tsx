@@ -31,12 +31,13 @@ export default function App() {
 }
 function Screens() {
   const state = useAppStore((s) => ({
+    // A tap on a notification can finish the start too.
+    started: s.started,
     credentialsConfigured: s.credentialsConfigured,
     activeSessionId: s.activeSessionId,
     secureRequested: !!s.secureRequest,
   }));
   const [setup, setSetup] = useState(false);
-  const [initialized, setInitialized] = useState(false);
   const [initFailed, setInitFailed] = useState(false);
   useEffect(() => {
     startConnectionGrace();
@@ -46,17 +47,14 @@ function Screens() {
   useEffect(() => watchAppLock(), []);
   const initialize = () => {
     setInitFailed(false);
-    void appManager.initialize().then(
-      () => setInitialized(true),
-      () => setInitFailed(true),
-    );
+    void appManager.initialize().catch(() => setInitFailed(true));
   };
   useEffect(initialize, []);
   const leaveSetup = state.credentialsConfigured ? () => setSetup(false) : undefined;
   return (
     <>
       <SecureRequestModal />
-      {initFailed ? (
+      {!state.started && initFailed ? (
         <View accessibilityLiveRegion="polite" style={{ padding: 24, gap: 12 }}>
           <Text accessibilityRole="header" style={ui.heading}>
             Could not start
@@ -67,7 +65,7 @@ function Screens() {
           </Text>
           <Button label="Try again" onPress={initialize} />
         </View>
-      ) : !initialized ? (
+      ) : !state.started ? (
         <View
           style={{
             flex: 1,
@@ -107,7 +105,7 @@ function Screens() {
       )}
       <ErrorBoundary name="Sharing">
         <IncomingShareSheet
-          enabled={initialized && state.credentialsConfigured && !setup && !state.secureRequested}
+          enabled={state.started && state.credentialsConfigured && !setup && !state.secureRequested}
         />
       </ErrorBoundary>
     </>
