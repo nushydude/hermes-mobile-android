@@ -263,6 +263,8 @@ an update failure. The owner requested to perform device behaviour testing perso
   switcher shows no chat, and a screenshot still works (Android 13 and later). Record the screen for a return
   after a minute with a sheet open and with a confirmation such as **Delete** open: no picture shows them
   before the lock, and both are there again after it. Also change the font size while Hermes is open.
+  Lock while the keyboard on the screen is open: it closes, also after the return. With a connected keyboard,
+  Tab and typing do not reach what is under the lock, and typing goes on in the same field after it.
 - Password, secret and 2FA requests: the prompt names the chat and command, the keyboard opens without hiding
   **Submit**, Back declines, and TalkBack reads a second request when it replaces the first. Decline a
   `sudo` request and record whether the waiting command on the PC stops, fails or asks again.

@@ -35,6 +35,10 @@ class HermesAppLockModule : Module() {
       dialogs.apply(appContext.currentActivity, cover)
     }.runOnQueue(Queues.MAIN)
 
+    View(CoveredView::class) {
+      Prop("covered") { view: CoveredView, covered: Boolean -> view.keys.set(covered) }
+    }
+
     AsyncFunction("ask") { title: String, promise: Promise ->
       val activity = appContext.currentActivity ?: throw IllegalStateException("activity_unavailable")
       val request = ScreenLock.request(activity, title) ?: throw IllegalStateException("screen_lock_unavailable")

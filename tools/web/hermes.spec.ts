@@ -2585,6 +2585,13 @@ test("the app lock covers every window and keeps what is under it", async ({ pag
   await expect(locked).toBeVisible();
   await expect(chat).toHaveCount(0);
   await expectUsableControls(page);
+  // A connected keyboard reaches only the lock.
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press("Tab");
+    expect(["Unlock", ""]).toContain(
+      await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? ""),
+    );
+  }
   await answer(false);
   await expect(locked).toBeVisible();
   expect(await asked()).toEqual(["Unlock Hermes"]);

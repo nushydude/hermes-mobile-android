@@ -4,7 +4,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { isAppLockWanted, saveAppLockWanted } from "../preferences";
 import { colors } from "../theme";
 import { createAppLock } from "./appLock";
-import { appLockNative } from "./appLockNative";
+import { appLockNative, CoveredView } from "./appLockNative";
 import { describeError } from "./describeError";
 import { singleTap } from "./tapGuard";
 import { Button, ui } from "./UI";
@@ -74,13 +74,14 @@ export function AppLockCover({ children }: { children: ReactNode }) {
   const covered = view !== "open";
   return (
     <>
-      <View
+      <CoveredView
+        covered={covered}
         importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
         aria-hidden={covered}
         style={styles.fill}
       >
         {children}
-      </View>
+      </CoveredView>
       {covered && <LockScreen locked={view === "locked"} />}
     </>
   );
