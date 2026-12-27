@@ -12,6 +12,7 @@ export type {
   CanonicalSnapshot,
   CanonicalCreateParams,
   CanonicalSubmitParams,
+  VerificationStatusInfo,
 } from "./vendor/gateway-contract.generated.js";
 
 export { randomUUID } from "./uuid.js";

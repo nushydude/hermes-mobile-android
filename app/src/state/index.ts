@@ -11,6 +11,7 @@ import {
   randomUUID,
   type GatewayEvent,
   type PendingSubmission,
+  type VerificationStatusInfo,
 } from "@hermes-mobile/protocol";
 import type {
   AppState,
@@ -2763,6 +2764,18 @@ export class AppManager {
         if (this.inventoryFlight === flight) this.inventoryFlight = null;
       });
     return flight.promise;
+  };
+  /** The last tests or other checks in the project of a chat. Null when its folder is not known. */
+  lastCheck = async (sessionId: string): Promise<VerificationStatusInfo | null> => {
+    const cwd = this.state.sessions.find(({ id }) => id === sessionId)?.cwd?.trim();
+    // Without a folder, Hermes answers for the one that it runs in itself.
+    if (!cwd) return null;
+    const session_id = this.client?.getSession(sessionId)?.session_id ?? sessionId;
+    const { verification } = await this.request<{ verification: VerificationStatusInfo }>(
+      "verification.status",
+      { session_id, cwd },
+    );
+    return verification;
   };
   /** Whether the gateway sends this connection the chat's live events. */
   isWatching = (sessionId: string) => !!this.client?.getSession(sessionId);

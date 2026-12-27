@@ -11,6 +11,7 @@ import {
   type ApprovalChoice,
 } from "./agentRequest";
 import { visibleText } from "./agentText";
+import { ApprovalContext } from "./ApprovalContext";
 import type { CommandRiskNotice } from "./approvalRisk";
 import { changeHead, type ApprovalChange } from "./approvalChange";
 import { CommandRisk } from "./CommandRisk";
@@ -36,6 +37,7 @@ const SENT_MS = 5_000;
  * a `key` that names the request, so an answer typed for one request cannot reach the next.
  */
 export function RequestAnswer({
+  sessionId,
   request,
   risk,
   disabled,
@@ -43,6 +45,7 @@ export function RequestAnswer({
   onAnswer,
   onLock,
 }: {
+  sessionId: string;
   request: AgentRequest;
   risk: CommandRiskNotice;
   /** The request cannot be answered now. */
@@ -98,7 +101,13 @@ export function RequestAnswer({
     <>
       <TimeLeft expiresAt={request.expiresAt} />
       {request.kind === "approval" ? (
-        <Approval request={request} risk={risk} controls={controls} onApprove={onApprove} />
+        <Approval
+          sessionId={sessionId}
+          request={request}
+          risk={risk}
+          controls={controls}
+          onApprove={onApprove}
+        />
       ) : (request.questions?.length ?? 0) > 1 ? (
         <QuestionSet request={request} controls={controls} onAnswer={onAnswer} onLock={onLock} />
       ) : (
@@ -176,11 +185,13 @@ function FileChange({
 }
 
 function Approval({
+  sessionId,
   request,
   risk,
   controls: { sending, disabled, run },
   onApprove,
 }: {
+  sessionId: string;
   request: AgentRequest;
   risk: CommandRiskNotice;
   controls: Controls;
@@ -259,6 +270,7 @@ function Approval({
           {visibleText(value)}
         </Text>
       ))}
+      <ApprovalContext sessionId={sessionId} />
       {confirming ? (
         <View accessibilityLiveRegion="polite" style={styles.confirm}>
           <Text style={styles.confirmTitle}>

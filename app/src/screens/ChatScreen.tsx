@@ -26,6 +26,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -92,6 +93,8 @@ import { fleetStore } from "../state/fleetStore";
 import { readAgentRequest, type AnswerOutcome } from "../components/agentRequest";
 import { useCommandRisk } from "../components/CommandRisk";
 import { RequestAnswer } from "../components/RequestAnswer";
+import { AskAbout } from "../components/AskAbout";
+import { holdTaps } from "../components/tapGuard";
 import { useChatReset } from "../components/useChatReset";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
@@ -660,6 +663,7 @@ function Prompt({
       </Text>
       <RequestAnswer
         key={`${id}:${promptId}:${p.execution_generation}`}
+        sessionId={id}
         request={request}
         risk={risk}
         disabled={!connected}
@@ -675,8 +679,33 @@ function Prompt({
           return outcome;
         }}
       />
+      {!clarify && (
+        <AskAbout
+          key={promptId}
+          sessionId={id}
+          promptId={promptId}
+          request={request}
+          disabled={!connected}
+        />
+      )}
     </Card>
   );
+}
+/**
+ * A request that comes or goes moves the answers of the others, maybe under a finger on its way. The
+ * reply to a side question moves them too.
+ */
+function useStillAnswers(sessionId: string, prompts: unknown[] = [], replies: unknown[] = []) {
+  const requests =
+    prompts.length &&
+    [...prompts.map((prompt) => obj(prompt).prompt_id ?? obj(prompt).id), replies.length].join(
+      "\n",
+    );
+  const before = useRef({ sessionId, requests });
+  useLayoutEffect(() => {
+    if (before.current.sessionId === sessionId && before.current.requests !== requests) holdTaps();
+    before.current = { sessionId, requests };
+  }, [sessionId, requests]);
 }
 function shownChat(state: StoreState): ShownChat | undefined {
   const chat = state.chats[state.activeSessionId ?? ""];
@@ -1364,6 +1393,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     },
     [id, isCurrentChat],
   );
+  useStillAnswers(id, chat?.prompts, chat?.btwReplies);
   const [answeredIn, setAnsweredIn] = useState<string | null>(null);
   const onAnswered = useCallback(() => {
     if (!isCurrentChat()) return;

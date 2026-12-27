@@ -5,7 +5,7 @@ import type { CompletionEvent } from "../components/voiceCorrelation";
 import { SEARCH_LIMIT } from "../components/chatRow";
 import { withCommandResult } from "../components/commandResult";
 import { lastOwnTurn, MOVED_ON, sameTurn, withoutTurn, type OwnTurn } from "../components/lastTurn";
-import type { GatewayEvent } from "@hermes-mobile/protocol";
+import type { GatewayEvent, VerificationStatusInfo } from "@hermes-mobile/protocol";
 import { noteDelivery } from "./deliveries";
 import { modelNotice, type ModelNotice } from "./modelNotice";
 import { appendActivity, emptyChat, reduceEvent } from "./reducer";
@@ -633,6 +633,15 @@ if (scenario === "approvals") {
                   },
                 },
               ]
+            : []),
+          // Two requests that differ in one word.
+          ...(options.has("similar")
+            ? ["next", "latest"].map((tag) => ({
+                ...prompt,
+                prompt_id: `apr-${tag}`,
+                command: `npm publish --workspace garden-tools --access public --tag ${tag}`,
+                description: "Publish the package",
+              }))
             : []),
           ...(options.has("jobs")
             ? [
@@ -1536,6 +1545,28 @@ export const appManager = {
     if (signal?.aborted) throw new Error("Image upload cancelled");
     gateway.mutate("upload", { filename, mime });
     return { path: `/uploads/${filename}`, mime };
+  },
+  lastCheck: async (sessionId: string): Promise<VerificationStatusInfo | null> => {
+    if (gateway)
+      return (
+        await appManager.request<{ verification: VerificationStatusInfo }>("verification.status", {
+          session_id: sessionId,
+        })
+      ).verification;
+    const cwd = state.sessions.find(({ id }) => id === sessionId)?.cwd;
+    if (!cwd) return null;
+    // An older check of the chat, which changed two files since then.
+    return {
+      status: "stale",
+      evidence: {
+        status: "passed",
+        kind: "test",
+        scope: "full",
+        command: "npm test",
+        created_at: new Date(Date.now() - 20 * 60_000).toISOString(),
+      },
+      changed_paths: ["AGENTS.md", "plan.md"],
+    };
   },
   attachDocument: async (
     _sessionId: string,

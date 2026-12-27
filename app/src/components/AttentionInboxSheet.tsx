@@ -11,11 +11,12 @@ import {
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
 import type { AnswerOutcome } from "./agentRequest";
+import { wantToAsk } from "./requestQuestion";
 import { attentionItemKey, keepOrder, type AttentionItem } from "./attentionItems";
 import { useCommandRisk } from "./CommandRisk";
 import { RequestAnswer, type LockClarifyOutcome } from "./RequestAnswer";
 import { Sheet } from "./Sheet";
-import { holdTaps } from "./tapGuard";
+import { holdTaps, singleTap } from "./tapGuard";
 import { Button, Card, ui } from "./UI";
 import { describeError } from "./describeError";
 
@@ -186,6 +187,7 @@ function AttentionItemCard({
       <RequestAnswer
         // A new request, or the same one in a later run, starts without the earlier answer.
         key={`${item.sessionId}:${item.promptId}:${item.executionGeneration}`}
+        sessionId={item.sessionId}
         request={item}
         risk={risk}
         disabled={checking || !isAuthoritative}
@@ -193,6 +195,18 @@ function AttentionItemCard({
         onAnswer={(answer) => onRespondClarify(item, answer)}
         onLock={onLockClarify && ((questionId, answer) => onLockClarify(item, questionId, answer))}
       />
+
+      {isApproval && (
+        <Button
+          label="Ask in the chat"
+          about={item.sessionTitle}
+          secondary
+          onPress={singleTap(() => {
+            wantToAsk(item.promptId);
+            onJumpToSession(item.sessionId);
+          })}
+        />
+      )}
 
       {errorText ? (
         <Text accessibilityRole="alert" style={styles.errorText}>

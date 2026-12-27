@@ -1639,6 +1639,7 @@ test("Back closes one step at a time in Chat, Home, Settings and Ops", async ({ 
 
   // Chat: a confirmation, Find, and a step inside the message sheet.
   await page.getByRole("button", { name: /Open Design review/ }).click();
+  await afterDoubleTapTime(page); // the last check arrives and can move the answers
   await page.getByRole("button", { name: "Always allow…" }).click();
   await page.getByRole("button", { name: "Find in chat" }).click();
   const find = page.getByRole("textbox", { name: "Find in loaded messages" });
@@ -2609,6 +2610,7 @@ test("an answer that Hermes does not confirm can be sent again after five second
   const sent = page.getByText("Sent. Waiting for Hermes to confirm.");
   const once = page.getByRole("button", { name: "Allow once" });
   await expect(once).toHaveCount(3);
+  await afterDoubleTapTime(page); // the last check arrives and can move the answers
   await once.first().click();
   await expect(sent).toHaveCount(1);
   await expect(once.first()).toBeDisabled();
@@ -2671,6 +2673,112 @@ test("an approval says where it runs and why, and creates only the chosen jobs",
   }
 });
 
+test("an approval names its project and last check, and takes a question instead of an answer", async ({
+  page,
+}) => {
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-prompt-answer", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  await page.setViewportSize({ width: 320, height: 640 });
+  const said = async (root: Page | Locator) => {
+    await expect(root.getByText("Project: hermes (/workspace/hermes)").first()).toBeVisible();
+    // An old check must not pass for a clean one.
+    await expect(
+      root
+        .getByText(
+          "Last check, before this request: Out of date. It passed before 2 files changed. npm test · 20 minutes ago",
+        )
+        .first(),
+    ).toBeVisible();
+  };
+  await page.goto("/?scenario=approvals");
+  await page.getByRole("button", { name: /Open attention inbox/ }).click();
+  await said(page.getByRole("dialog"));
+  await expectUsableControls(page);
+
+  // The Inbox opens the chat to ask, because the answer arrives there.
+  await afterDoubleTapTime(page);
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Ask in the chat. Design review" })
+    .nth(1)
+    .click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await said(page);
+  const question = page.getByRole("textbox", { name: "Your question about this request" });
+  await expect(question).toHaveCount(1);
+  await question.fill("What does --all build?");
+  await expectUsableControls(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "Send question" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(page.getByText(/^Asked\. The answer appears above/)).toBeVisible();
+  await expect(
+    page.getByText(/What does --all build\?\s+This is about .*: node tools\/build\.js --all/),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Allow once" })).toHaveCount(3);
+  expect(answers).toEqual([]);
+
+  // Leave the question without asking it.
+  await afterDoubleTapTime(page);
+  await page
+    .getByRole("button", { name: /^Ask a question/ })
+    .first()
+    .click();
+  await question.fill("Never mind");
+  await afterDoubleTapTime(page);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(question).toHaveCount(0);
+  await expect(page.getByText(/Never mind/)).toHaveCount(0);
+});
+
+test("of two similar requests, only the one that still waits can be answered", async ({ page }) => {
+  const answers: unknown[] = [];
+  await page.exposeFunction("recordAnswer", (answer: unknown) => answers.push(answer));
+  await page.addInitScript(() =>
+    addEventListener("hermes-fixture-prompt-answer", (event) =>
+      (window as any).recordAnswer((event as CustomEvent).detail),
+    ),
+  );
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const place of ["Chat", "Inbox"]) {
+    answers.length = 0;
+    await page.goto("/?scenario=approvals&similar");
+    if (place === "Inbox") await page.getByRole("button", { name: /Open attention inbox/ }).click();
+    else await openDesign(page);
+    const root = place === "Inbox" ? page.getByRole("dialog") : page;
+    const next = root.getByText(/npm publish .* --tag next$/);
+    const latest = root.getByText(/npm publish .* --tag latest$/);
+    const allow = root.getByRole("button", { name: "Allow once" });
+    await expect(allow).toHaveCount(5);
+    await expect(next).toHaveCount(1);
+    await expect(root.getByText(/^Last check, .* Out of date/)).toHaveCount(5);
+    await afterDoubleTapTime(page);
+
+    // The owner reads the first one, and answers it on Desktop just before the tap on the phone.
+    await allow.nth(3).scrollIntoViewIfNeeded();
+    await page.evaluate(async () => {
+      const detail = { sessionId: "design", promptId: "apr-next" };
+      dispatchEvent(new CustomEvent("hermes-fixture-prompt-gone", { detail }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      document.querySelectorAll<HTMLElement>('[role=button][aria-label="Allow once"]')[3].click();
+    });
+    await expect(next).toHaveCount(0);
+    await expect(latest).toHaveCount(1);
+    await page.waitForTimeout(650);
+    expect(answers).toEqual([]);
+
+    await allow.nth(3).click();
+    await expect(latest).toHaveCount(0);
+    expect(answers).toEqual([{ promptId: "apr-latest", answer: "once" }]);
+  }
+});
+
 test("an approval of a file shows what changes in it", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   for (const place of ["Chat", "Inbox"]) {
@@ -2720,6 +2828,7 @@ test("a set of questions is locked one by one, or answered at once", async ({ pa
     await expect(lock).toHaveCount(3);
     await expect(lock.first()).toBeDisabled();
     await root.getByRole("button", { name: "Oslo" }).click();
+    await afterDoubleTapTime(page);
     await lock.first().click();
     await expect(root.getByRole("alert").getByText("Hermes is not reachable")).toBeVisible();
     await expect(root.getByText("Locked", { exact: true })).toHaveCount(0);
@@ -3151,8 +3260,9 @@ test("reviews the changes of a chat and restores a checkpoint", async ({ page })
   const asked = await openGateway(page, "&offline"); // every other change fails
   await openDesign(page);
   await page.getByRole("button", { name: "Changes", exact: true }).click();
-  await expect(page.getByText("Verification failed")).toBeVisible();
-  await expect(page.getByText("$ npm test")).toBeVisible();
+  await expect(page.getByText("Last check", { exact: true })).toBeVisible();
+  await expect(page.getByText("Failed", { exact: true })).toBeVisible();
+  await expect(page.getByText("npm test", { exact: true })).toBeVisible();
   await expect(page.getByText("export const columns = 3;")).toBeVisible();
   await expectUsableControls(page);
 

@@ -6093,6 +6093,28 @@ it("answers a request once, wherever it is answered, and again only after a fail
   manager.dispose();
 });
 
+it("asks for the last check in the folder of the chat, and not in the one of Hermes", async () => {
+  mocks.secure.set("hermes.baseUrl", "https://example.test");
+  mocks.secure.set("hermes.token", "secret");
+  mocks.storedRows = [{ id: "s", cwd: "C:\\Work\\garden" }, { id: "nowhere" }];
+  const manager = new AppManager();
+  await manager.initialize();
+  await flush();
+  const asked: unknown[] = [];
+  const client = mocks.clients[0];
+  const request = client.request.bind(client);
+  client.request = async (method: string, params: any) => {
+    if (method !== "verification.status") return request(method, params);
+    asked.push(params);
+    return { verification: { status: "unverified", changed_paths: [] } };
+  };
+  expect(await manager.lastCheck("s")).toEqual({ status: "unverified", changed_paths: [] });
+  expect(await manager.lastCheck("nowhere")).toBeNull();
+  expect(await manager.lastCheck("unknown")).toBeNull();
+  expect(asked).toEqual([{ session_id: "s", cwd: "C:\\Work\\garden" }]);
+  manager.dispose();
+});
+
 describe("AUD-604 draft version ownership and operation locking", () => {
   it("prevents concurrent send/steer/btw on the same draft version, clears owned draft across navigation, and keeps newer edits", async () => {
     mocks.secure.set("hermes.baseUrl", "https://example.test");
