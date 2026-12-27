@@ -59,7 +59,8 @@ const appLock = flag("app_lock");
 /** Also true while storage cannot be read, because the owner may have turned it on. */
 export const isAppLockWanted = () => !appLock.isKnown() || appLock.get();
 export const saveAppLockWanted = appLock.set;
-export const useAppLockWanted = appLock.use;
+export const useAppLockWanted = () =>
+  useSyncExternalStore(appLock.subscribe, isAppLockWanted, isAppLockWanted);
 
 const scrollCode = flag("scroll_code");
 export const setScrollCode = scrollCode.set;

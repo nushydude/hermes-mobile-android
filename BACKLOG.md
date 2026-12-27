@@ -86,7 +86,6 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-095 | P3 | arch | protocol | M | open | Sync the vendored protocol files with the current Hermes version | packages/hermes-protocol/src/vendor/provenance.json |
 | BL-099 | P3 | cleanup | voice | S | open | Remove the transcript review from the voice code | Found in BL-049: no control leads to it any more. Voice always starts with startConversation, so the review phase, Record again and the start and send without automatic mode only run in tests. app/src/components/voiceController.ts, app/src/components/VoiceSheet.tsx |
 | BL-102 | P3 | security | app-ui | S | open | Keep a hardware keyboard away from the buttons under the app lock | `app/src/components/AppLockCover.tsx`. Found in BL-046: with a connected keyboard, Tab and Enter can reach controls under the cover |
-| BL-103 | P3 | ux | app-ui | S | open | Show the App lock switch as on while the setting cannot be read | `app/src/screens/SettingsScreen.tsx`, `app/src/preferences.ts`. Found in BL-046: the lock is in force then, but the switch shows off |
 | BL-104 | P3 | cleanup | web-fixture | M | open | Browser journey: Changes and checkpoints | `app/src/components/ChangesSheet.tsx`, `tools/web/`. From BL-041: view a checkpoint, restore it, and commit, with their confirmations |
 | BL-105 | P3 | cleanup | web-fixture | M | open | Browser journey: Ops actions | `app/src/screens/OpsScreen.tsx`, `app/src/screens/HomeScreen.tsx`. From BL-041: scheduled jobs, processes, rooms, and pausing agents on Home, with their confirmations |
 | BL-106 | P3 | cleanup | web-fixture | S | open | Browser journey: find in chat | `app/src/screens/ChatScreen.tsx`. From BL-041: step through the matches and load earlier messages |
@@ -111,6 +110,7 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-103 | P3 | ux | app-ui | S | done | Show the App lock switch as on while the setting cannot be read | `app/src/screens/SettingsScreen.tsx`, `app/src/preferences.ts`. Found in BL-046: the lock is in force then, but the switch shows off; 2026-12-27: The switch follows the same rule as the lock. |
 | BL-079 | P3 | perf | tools | S | done | Add an optional benchmark baseline check to CI | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-18). `tools/bench/`; 2026-12-27: Runs in the existing CI step, where numbers that differ by more than 5% now fail |
 | BL-078 | P3 | cleanup | notifications | S | done | Install the ntfy server with a pinned version and checksum | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-17). `tools/notifications/`; 2026-12-27: Checked with a real download into a scratch checkout; the owner's server was not touched |
 | BL-076 | P3 | feature | tools | S | done | Add a command to rotate the gateway token | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-14). `tools/pc-setup.mjs`; 2026-12-27: Checked on synthetic .env files; the owner's token was not rotated |

@@ -89,12 +89,14 @@ describe("storage that cannot be opened", () => {
     expect(preferences.getSinceYouLeftLastReviewedAt("https://a.test")).toBe(5);
   });
 
-  it("keeps the app lock on until it can read that the owner turned it off", async () => {
+  it("keeps the app lock on, and says so, until it can read that the owner turned it off", async () => {
     const preferences = await import("./preferences");
     expect(preferences.isAppLockWanted()).toBe(true);
+    expect(preferences.useAppLockWanted()).toBe(true);
     disk.fails = false;
     now += 5_000;
     expect(preferences.isAppLockWanted()).toBe(false);
+    expect(preferences.useAppLockWanted()).toBe(false);
     preferences.saveAppLockWanted(true);
     expect(preferences.isAppLockWanted()).toBe(true);
   });

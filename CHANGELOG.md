@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **App lock switch (BL-103):** While the phone cannot read the setting, the app is locked to be safe. The switch in Settings now shows that, instead of off.
 - **Benchmark check (BL-079):** `npm run bench` now fails, also in CI, when the app does clearly more storage or live-text work than the saved baseline. It also fails when it does less, so that the baseline is kept up to date.
 - **Pinned ntfy server (BL-078):** `python tools/notifications/install-ntfy.py` downloads the server for PC alerts and installs it only when its checksums are right. The version is now in one file, and the doctor tells when the installed program is another one.
 - **Rotate the gateway token (BL-076):** `node tools/pc-setup.mjs rotate` puts a new token in the Hermes `.env` without showing it and says what to do next. Until now you had to edit the file by hand.
