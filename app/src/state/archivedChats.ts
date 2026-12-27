@@ -36,7 +36,7 @@ function parse(body: string, offset: number): ArchivedPage {
     );
     chats.set(row.id, {
       id: row.id,
-      title: text ? text.trim().split("\n")[0] : "Untitled session",
+      title: text ? text.trim().split("\n")[0] : "Untitled chat",
       lastActive: [row.last_active, row.started_at].find(Number.isFinite) ?? null,
     });
   }

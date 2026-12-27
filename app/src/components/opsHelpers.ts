@@ -12,7 +12,7 @@ export interface SessionStopConfirmation {
 
 export function formatSessionLabel(sessionId: string, sessionTitle?: string): string {
   const cleanTitle = sessionTitle?.trim();
-  return cleanTitle && cleanTitle !== sessionId ? `${cleanTitle} (${sessionId})` : sessionId;
+  return `${cleanTitle && cleanTitle !== sessionId ? cleanTitle : "Untitled chat"} (${sessionId})`;
 }
 
 export function buildSessionStopConfirmation(
@@ -34,23 +34,23 @@ export function buildSessionStopConfirmation(
   });
 
   const lines = [
-    `Stop all background processes in session ${sessionDisplay}?`,
+    `Stop all background processes in ${sessionDisplay}?`,
     "",
-    `Known commands in this session (${commands.length}):`,
+    `Known commands in this chat (${commands.length}):`,
     ...commands.map((line) => `• ${line}`),
   ];
 
   if (options.inventoryPartial || options.stale) {
     lines.push(
       "",
-      "This list may be incomplete. Processes of this session that are not in it stop too.",
+      "This list may be incomplete. Processes of this chat that are not in it stop too.",
     );
   }
 
   return {
-    title: "Stop session processes?",
+    title: "Stop the processes of this chat?",
     message: lines.join("\n"),
-    confirmLabel: "Stop session processes",
+    confirmLabel: "Stop chat processes",
     sessionDisplay,
     commands,
   };

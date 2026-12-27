@@ -29,7 +29,7 @@ it("reads archived chats page by page", async () => {
     chats: [
       { id: "a", title: "Trip", lastActive: 200 },
       { id: "b", title: "First line", lastActive: 90 },
-      { id: "c", title: "Untitled session", lastActive: null },
+      { id: "c", title: "Untitled chat", lastActive: null },
     ],
     next: 100,
   });

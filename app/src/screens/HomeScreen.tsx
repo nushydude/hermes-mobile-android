@@ -248,12 +248,12 @@ function OlderChats({
         <Pressable
           key={row.id}
           accessibilityRole="button"
-          accessibilityLabel={`Open ${row.title || "Untitled session"}`}
+          accessibilityLabel={`Open ${row.title || "Untitled chat"}`}
           onPress={() => void appManager.openKnownSession(row.id, epoch).catch(() => {})}
           style={{ minHeight: 48, justifyContent: "center" }}
         >
           <Text numberOfLines={2} style={{ color: colors.accent, fontSize: 16 }}>
-            {row.title || "Untitled session"}
+            {row.title || "Untitled chat"}
             {row.pinned ? " · Pinned" : ""}
           </Text>
         </Pressable>
@@ -823,7 +823,7 @@ function HomeContent({
     if (!selected) return;
     const target = selected,
       epoch = endpointEpoch,
-      title = selectedRow?.title || "Untitled session";
+      title = selectedRow?.title || "Untitled chat";
     setSelected(null);
     try {
       const undo = await appManager.archiveSession(target);
@@ -1249,7 +1249,7 @@ function HomeContent({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={chatRowLabel({
-                  title: item.title || "Untitled session",
+                  title: item.title || "Untitled chat",
                   starting,
                   savedOnPhone,
                   withoutUpdates,
@@ -1336,7 +1336,7 @@ function HomeContent({
                           numberOfLines={2}
                           style={[ui.text, { flex: 1, fontSize: 16, fontWeight: "700" }]}
                         >
-                          {item.title || "Untitled session"}
+                          {item.title || "Untitled chat"}
                         </Text>
                         <Text style={[ui.muted, { fontSize: 12 }]}>
                           {age(item.last_active_at).shown}
@@ -1450,7 +1450,7 @@ function HomeContent({
               {!item.local_recovery && (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`Actions for ${item.title || "Untitled session"}`}
+                  accessibilityLabel={`Actions for ${item.title || "Untitled chat"}`}
                   onPress={openActions}
                   style={{
                     position: "absolute",

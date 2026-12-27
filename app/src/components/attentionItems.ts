@@ -46,7 +46,7 @@ export function attentionItems({
   origin?: string;
 }): AttentionItem[] {
   const titles = new Map(sessions.map((row) => [row.id, row.title]));
-  const titleFor = (id: string) => pendingTitles[id] ?? (titles.get(id) || "Session");
+  const titleFor = (id: string) => pendingTitles[id] ?? (titles.get(id) || "Untitled chat");
   const merged = new Map<string, AttentionItem>();
   for (const [sessionId, chat] of Object.entries(chats)) {
     for (const raw of chat?.prompts ?? []) {

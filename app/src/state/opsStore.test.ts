@@ -624,6 +624,7 @@ describe("opsStore", () => {
       verified: true,
       stale: false,
       remainingInSession: 2,
+      message: "Hermes stopped no process in Session S. 2 still run in Session S.",
     });
     expect(m.request).toHaveBeenNthCalledWith(1, "process.stop", { session_id: "S" });
     expect(m.request).toHaveBeenNthCalledWith(2, "process.list", { session_id: "S" });
@@ -658,6 +659,7 @@ describe("opsStore", () => {
       stale: false,
       killed: 1,
       remainingInSession: 1,
+      message: "Hermes stopped 1 of 2 processes. 1 still runs in Session S.",
     });
     expect(opsStore.getSnapshot().processesStale).toBe(false);
     expect(opsStore.getSnapshot().processes.map((p) => `${p.sessionId}:${p.id}`)).toEqual([

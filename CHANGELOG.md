@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Names of chats (BL-132):** A chat without a title is "Untitled chat" everywhere. Ops names the chat of a process, and says in plain words what still runs after you stop it.
 - **Unfinished prompts stay (BL-131):** A saved prompt that you were typing is still there when a notification opens another chat or Home. Open **+** → **Saved prompts** again to go on.
 - **Cancel an upload (BL-130):** While images or a file from **+** go to the PC, the **+** button is **Cancel upload**. When a file or an image fails after you went to another chat, a message says so and names the chat. Before, nothing told you.
 - **Speech while Hermes writes (BL-006):** A trial, off at first: with Settings → Chats → **Start speaking early**, a voice conversation speaks while Hermes is still writing, and you also hear what it says between its steps. You hear nothing twice unless Hermes writes it again, code is not read out, and the app says so when Hermes changes something that it already said. A tap on the orb silences the rest of the turn. In every voice conversation, **Resume** now says when Hermes is still working, and the app waits up to four seconds, not less than one, for the chat to be ready before it pauses.

@@ -652,7 +652,7 @@ function ProcessesTab({
             }
           >
             <View style={styles.metaList}>
-              <Text style={styles.monoMeta}>Session: {sessionDisplay}</Text>
+              <Text style={styles.monoMeta}>Chat: {sessionDisplay}</Text>
               <Text style={styles.monoMeta}>
                 {proc.pid !== null ? `PID ${proc.pid}` : `ID ${proc.id}`}
                 {uptime ? `  •  Up ${uptime}` : ""}
@@ -673,7 +673,7 @@ function ProcessesTab({
               <View style={styles.actionItem}>
                 <Button
                   secondary
-                  label={busy === "stop" ? "Stopping session..." : "Stop session processes"}
+                  label={busy === "stop" ? "Stopping…" : "Stop chat processes"}
                   disabled={Boolean(busy)}
                   onPress={() => {
                     const epoch = appManager.getEndpointEpoch();
@@ -701,7 +701,7 @@ function ProcessesTab({
                           })
                           .catch((err) => {
                             if (appManager.getEndpointEpoch() !== epoch) return;
-                            showError("Could not stop session processes", err);
+                            showError("Could not stop the processes", err);
                           })
                           .finally(() => {
                             setBusyMap((prev) => {
@@ -725,7 +725,7 @@ function ProcessesTab({
                     const epoch = appManager.getEndpointEpoch();
                     confirmAction(
                       "Force kill process?",
-                      `Immediately terminate "${proc.command}"${proc.pid !== null ? ` (PID ${proc.pid})` : ""} in session ${sessionDisplay}?`,
+                      `Immediately terminate "${proc.command}"${proc.pid !== null ? ` (PID ${proc.pid})` : ""} in ${sessionDisplay}?`,
                       "Kill",
                       () => {
                         if (appManager.getEndpointEpoch() !== epoch) return;

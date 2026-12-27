@@ -196,7 +196,7 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
       if (title.trim()) titleById.set(sid, sanitizeSingleLine(title, 60));
     }
   }
-  const titleFor = (sid: string) => titleById.get(sid) || "Session";
+  const titleFor = (sid: string) => titleById.get(sid) || "Untitled chat";
 
   const dedup = new Map<string, SinceYouLeftItem>();
   const addItem = (item: SinceYouLeftItem) => {

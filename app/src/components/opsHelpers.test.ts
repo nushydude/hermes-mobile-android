@@ -44,7 +44,7 @@ describe("opsHelpers", () => {
     };
 
     const full = buildSessionStopConfirmation(p1, [p1, p2, p3]);
-    expect(full.confirmLabel).toBe("Stop session processes");
+    expect(full.confirmLabel).toBe("Stop chat processes");
     expect(full.sessionDisplay).toBe("Build Worker (sess-S)");
     expect(full.commands).toEqual(["npm run dev (PID 101)", "tail -f logs/app.log (PID 102)"]);
     expect(full.message).toContain("Build Worker (sess-S)");
@@ -94,8 +94,8 @@ describe("opsHelpers", () => {
 
   it("formats session labels and honest cron toggle errors", () => {
     expect(formatSessionLabel("s-1", "Main Chat")).toBe("Main Chat (s-1)");
-    expect(formatSessionLabel("s-1", "s-1")).toBe("s-1");
-    expect(formatSessionLabel("s-1")).toBe("s-1");
+    expect(formatSessionLabel("s-1", "s-1")).toBe("Untitled chat (s-1)");
+    expect(formatSessionLabel("s-1")).toBe("Untitled chat (s-1)");
 
     expect(formatCronToggleError(new Error("unavailable"), false)).toBe(
       "Could not pause: unavailable",

@@ -35,7 +35,7 @@ describe("attentionItems", () => {
       "First",
       "First",
       "Renamed",
-      "Session",
+      "Untitled chat",
     ]);
   });
 

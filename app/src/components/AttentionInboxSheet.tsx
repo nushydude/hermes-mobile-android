@@ -122,7 +122,7 @@ function AttentionItemCard({
           ref={headingRef}
           accessible
           accessibilityRole="header"
-          accessibilityLabel={`${isApproval ? "Approval" : "Question"}, ${item.sessionTitle || "Session"}`}
+          accessibilityLabel={`${isApproval ? "Approval" : "Question"}, ${item.sessionTitle || "Untitled chat"}`}
           style={styles.itemHeaderLeft}
         >
           <View
@@ -141,12 +141,12 @@ function AttentionItemCard({
             </Text>
           </View>
           <Text numberOfLines={1} style={styles.sessionTitle}>
-            {item.sessionTitle || "Session"}
+            {item.sessionTitle || "Untitled chat"}
           </Text>
         </View>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Open chat for ${item.sessionTitle || "session"}`}
+          accessibilityLabel={`Open chat for ${item.sessionTitle || "Untitled chat"}`}
           onPress={() => onJumpToSession(item.sessionId)}
           style={({ pressed }) => [styles.openChatLink, pressed && styles.pressed]}
         >

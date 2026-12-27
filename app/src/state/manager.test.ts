@@ -4580,7 +4580,7 @@ it("discards an unsent draft and attachments only after delete succeeds", async 
   mocks.rows = new Map();
   mocks.secure.set("hermes.baseUrl", "https://example.test");
   mocks.secure.set("hermes.token", "fixture");
-  mocks.storedRows = [{ id: "s", title: "Untitled session" }];
+  mocks.storedRows = [{ id: "s", title: "Untitled chat" }];
   const manager = new AppManager();
   try {
     await manager.initialize();

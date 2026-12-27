@@ -914,6 +914,7 @@ export const opsStore = {
     }
 
     const sessionProcesses = state.processes.filter((proc) => proc.sessionId === sessionId);
+    const place = `in ${resolveSessionTitles().get(sessionId) || "Untitled chat"}`;
 
     const reconcileViaProcessList = async (
       action: "stop_session" | "force_kill",
@@ -930,8 +931,8 @@ export const opsStore = {
         const remainingInSession = verifiedForSession.length;
         const notice =
           remainingInSession > 0
-            ? `${baseMessage} Verified ${remainingInSession} still running in session ${sessionId}.`
-            : `${baseMessage} Confirmed no processes remaining in session ${sessionId}.`;
+            ? `${baseMessage} ${remainingInSession} still ${remainingInSession === 1 ? "runs" : "run"} ${place}.`
+            : `${baseMessage} Nothing runs ${place} any more.`;
         setState({
           ...state,
           processes: nextProcesses,
@@ -985,7 +986,7 @@ export const opsStore = {
           return reconcileViaProcessList(
             "force_kill",
             0,
-            "Force kill is unavailable on this gateway.",
+            "This gateway cannot force-kill a process.",
           );
         }
         throw error;
@@ -1026,7 +1027,7 @@ export const opsStore = {
       return reconcileViaProcessList(
         "force_kill",
         0,
-        `Force kill returned status "${optionalString(killResult?.status) ?? "unknown"}".`,
+        `Hermes answered the force kill with "${optionalString(killResult?.status) ?? "unknown"}".`,
       );
     }
 
@@ -1040,7 +1041,7 @@ export const opsStore = {
         return reconcileViaProcessList(
           "stop_session",
           0,
-          "Session stop is unavailable on this gateway.",
+          "This gateway cannot stop the processes of a chat.",
         );
       }
       throw error;
@@ -1066,7 +1067,7 @@ export const opsStore = {
 
     if (fullyVerifiedCount) {
       const nextProcesses = state.processes.filter((proc) => proc.sessionId !== sessionId);
-      const msg = `Stopped ${killedCount} ${killedCount === 1 ? "process" : "processes"} in session ${sessionId}.`;
+      const msg = `Stopped ${killedCount} ${killedCount === 1 ? "process" : "processes"} ${place}.`;
       setState({
         ...state,
         processes: nextProcesses,
@@ -1087,10 +1088,10 @@ export const opsStore = {
 
     const reason =
       killedCount === null
-        ? "Session stop returned an ambiguous response."
+        ? "Hermes did not say how many processes it stopped."
         : killedCount === 0
-          ? `Session stop reported 0 processes stopped in session ${sessionId}.`
-          : `Session stop reported ${killedCount} of ${sessionProcesses.length} known processes stopped.`;
+          ? `Hermes stopped no process ${place}.`
+          : `Hermes stopped ${killedCount} of ${sessionProcesses.length} processes.`;
 
     return reconcileViaProcessList("stop_session", killedCount ?? 0, reason);
   },

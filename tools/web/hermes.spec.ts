@@ -3435,12 +3435,12 @@ test("runs, pauses, stops and approves work in Ops", async ({ page }) => {
   await expect(button("Force kill node watch.js")).toHaveCount(0);
   await expectUsableControls(page);
   await decide(
-    button("Stop session processes").first(),
+    button("Stop chat processes").first(),
     /npm run dev/,
-    "Stop session processes",
-    "Could not stop session processes",
+    "Stop chat processes",
+    "Could not stop the processes",
   );
-  await expect(page.getByText("Stopped 1 process in session design.")).toBeVisible();
+  await expect(page.getByText("Stopped 1 process in Design review.")).toBeVisible();
   await expect(button(/^Force kill/)).toHaveCount(1);
   expect(await asked()).toEqual([
     ["process.kill", { session_id: "design", process_id: "p2" }],
