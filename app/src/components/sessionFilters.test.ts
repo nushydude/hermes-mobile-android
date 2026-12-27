@@ -16,7 +16,7 @@ it("says that the list is empty only when the gateway has answered", () => {
   expect(emptyListText(undefined, false, "all", false)).toMatch(/once Hermes is connected/);
   expect(emptyListText("failed", false, "unread", false)).toMatch(/once Hermes is connected/);
   expect(emptyListText(undefined, false, "running", false)).toMatch(/^Connect to see which/);
-  expect(emptyListText("loaded", false, "all", false)).toMatch(/^No sessions yet/);
+  expect(emptyListText("loaded", false, "all", false)).toMatch(/^No chats yet/);
   expect(emptyListText("loaded", true, "all", true)).toMatch(/^No chats match/);
   expect(emptyListText("loaded", true, "drafts", false)).toMatch(/^No chats match/);
 });

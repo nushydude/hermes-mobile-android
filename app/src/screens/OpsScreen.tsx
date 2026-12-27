@@ -588,7 +588,7 @@ function ProcessesTab({
               {bannerText ??
                 (stale
                   ? "Process inventory may be stale."
-                  : "Process inventory is partial; additional sessions may have running commands.")}
+                  : "This list may be incomplete. Other chats may have running commands.")}
             </Text>
           </View>
         )}
@@ -930,7 +930,7 @@ function McpTab({
             const epoch = appManager.getEndpointEpoch();
             confirmAction(
               "Reload MCP servers?",
-              "This tears down and rediscovers MCP servers for all live sessions and invalidates prompt caches.",
+              "This tears down and rediscovers MCP servers for all live chats and invalidates prompt caches.",
               "Reload",
               () => {
                 if (appManager.getEndpointEpoch() !== epoch) return;

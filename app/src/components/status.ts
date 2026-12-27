@@ -15,14 +15,14 @@ export function connectionMessage(
     case "refused":
       return "Hermes refused the connection. Trying again every minute. If this continues, set up the connection again.";
     case "incompatible":
-      return "Hermes was updated or this endpoint does not support shared sessions. The app may need updating.";
+      return "Hermes was updated or this endpoint does not support shared chats. The app may need updating.";
   }
   if (gatewayUsesTailscale && vpnActive === false)
     return "No VPN detected. Open Tailscale and connect, then return here.";
   if (state === "connecting") return "Connecting to Hermes…";
   return gatewayUsesTailscale === false
-    ? "Connection unavailable. Check that the PC is awake. Showing saved sessions."
-    : "Connection unavailable. Check Tailscale and that the PC is awake. Showing saved sessions.";
+    ? "Connection unavailable. Check that the PC is awake. Showing saved chats."
+    : "Connection unavailable. Check Tailscale and that the PC is awake. Showing saved chats.";
 }
 
 export function localMessageStatusLabel(status: string): string {
@@ -139,7 +139,7 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
           : input.connection === "refused"
             ? "Trying again every minute"
             : input.connection === "incompatible"
-              ? "Shared sessions are unavailable on this gateway"
+              ? "Shared chats are unavailable on this gateway"
               : input.submitting
                 ? "Preparing request…"
                 : input.unsentCount

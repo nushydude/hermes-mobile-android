@@ -159,7 +159,7 @@ export function emptyListText(
   filter: SessionFilter,
   narrowed: boolean,
 ) {
-  if (filter === "running" && !connected) return "Connect to see which sessions are running.";
+  if (filter === "running" && !connected) return "Connect to see which chats are running.";
   if (list !== "loaded") {
     if (!connected) return "Your chats appear here once Hermes is connected.";
     return list === "failed"
@@ -168,7 +168,7 @@ export function emptyListText(
   }
   return narrowed || filter !== "all"
     ? "No chats match this filter."
-    : "No sessions yet. Start a new chat.";
+    : "No chats yet. Start a new chat.";
 }
 
 export function filterSessions<T extends FilterRow>(

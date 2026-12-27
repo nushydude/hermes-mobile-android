@@ -113,7 +113,7 @@ const CHECK_COLORS: Record<CheckSummary["tone"], string> = {
 function policyLabel(policy: EditApprovalPolicy | null): string {
   if (policy === "ask") return "Ask before edits";
   if (policy === "workspace_session") return "Allow workspace edits";
-  if (policy === "session") return "Allow all session edits";
+  if (policy === "session") return "Allow all edits in this chat";
   return "Gateway default";
 }
 
@@ -209,7 +209,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       setDiffUnavailable(true);
       setDiffResult(null);
     } else {
-      setDiffError(describeError(diffSettled.reason, "Could not load session diff."));
+      setDiffError(describeError(diffSettled.reason, "Could not load the changes of this chat."));
     }
 
     setCheck(
@@ -340,7 +340,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       setPolicyNotice(
         enableGuardrail
           ? "Guardrail enabled: Hermes will ask before editing files."
-          : "Guardrail relaxed: workspace edits allowed for this session.",
+          : "Guardrail relaxed: workspace edits allowed for this chat.",
       );
     } catch (error) {
       if (policySeqRef.current !== seq || !isCurrent(targetSession, targetEpoch)) return;
@@ -457,7 +457,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       <View style={styles.tabBar}>
         {(
           [
-            { id: "diff", label: "Session diff" },
+            { id: "diff", label: "Chat changes" },
             { id: "checkpoints", label: "Checkpoints" },
           ] as const
         ).map((item) => {
@@ -502,10 +502,10 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
 
             <Card style={styles.sectionCard}>
               <View style={styles.rowBetween}>
-                <Text style={ui.label}>Session diff</Text>
+                <Text style={ui.label}>Chat changes</Text>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Refresh session diff"
+                  accessibilityLabel="Refresh chat changes"
                   disabled={diffLoading}
                   onPress={() => void loadSessionDiff()}
                   style={({ pressed }) => [
@@ -524,7 +524,9 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                   <Text style={ui.muted}>Loading workspace diff…</Text>
                 </View>
               ) : diffUnavailable ? (
-                <Text style={ui.muted}>Session diff is not supported by this gateway version.</Text>
+                <Text style={ui.muted}>
+                  This gateway version cannot show the changes of a chat.
+                </Text>
               ) : diffError ? (
                 <View style={styles.gap8}>
                   <Text style={[ui.text, { color: colors.danger }]}>{diffError}</Text>
@@ -532,12 +534,12 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                 </View>
               ) : !diffResult || !diffResult.enabled ? (
                 <Text style={ui.muted}>
-                  Checkpoints are disabled for this session, so no session diff is tracked.
+                  Checkpoints are disabled for this chat, so its changes are not tracked.
                 </Text>
               ) : diffResult.error ? (
                 <Text style={[ui.muted, { color: colors.danger }]}>{diffResult.error}</Text>
               ) : diffResult.empty || !diffResult.diff?.trim() ? (
-                <Text style={ui.muted}>No uncommitted workspace changes in this session.</Text>
+                <Text style={ui.muted}>No uncommitted workspace changes in this chat.</Text>
               ) : (
                 <View style={styles.gap10}>
                   {!!diffResult.stat?.trim() && (
@@ -653,9 +655,9 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                   <Button secondary label="Retry" onPress={() => void loadCheckpoints()} />
                 </View>
               ) : !checkpointsEnabled ? (
-                <Text style={ui.muted}>Checkpoints are disabled for this session.</Text>
+                <Text style={ui.muted}>Checkpoints are disabled for this chat.</Text>
               ) : checkpoints.length === 0 ? (
-                <Text style={ui.muted}>No checkpoints recorded for this session yet.</Text>
+                <Text style={ui.muted}>No checkpoints recorded for this chat yet.</Text>
               ) : (
                 <View style={styles.gap10}>
                   {checkpoints.map((cp, index) => {

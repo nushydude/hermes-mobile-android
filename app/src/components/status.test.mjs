@@ -13,7 +13,7 @@ test("accepted and terminal receipts do not claim a message is waiting to send",
   assert.equal(localMessageStatusLabel("pending"), "Waiting to send");
 });
 test("explains incompatible and rejected-token states", () => {
-  assert.match(connectionMessage("incompatible"), /shared sessions/);
+  assert.match(connectionMessage("incompatible"), /shared chats/);
   assert.match(connectionMessage("auth-failed"), /set up the connection again with a new code/);
   assert.match(connectionMessage("offline"), /Tailscale/);
 });

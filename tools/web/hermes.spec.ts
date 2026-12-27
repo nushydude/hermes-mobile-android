@@ -29,12 +29,12 @@ const test = base.extend<{ offlineOnly: void }>({
 
 test("filters text and image drafts and finds failed work", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("radio", { name: "Drafts, 2 sessions" }).click();
+  await page.getByRole("radio", { name: "Drafts, 2 chats" }).click();
   await expect(page.getByRole("button", { name: /Open Design review.*draft: / })).toBeVisible();
   await expect(page.getByRole("button", { name: /Open Travel planning.*draft: / })).toBeVisible();
   await expect(page.getByRole("button", { name: /Open Release notes/ })).toHaveCount(0);
 
-  await page.getByRole("radio", { name: "Needs you, 1 session" }).click();
+  await page.getByRole("radio", { name: "Needs you, 1 chat" }).click();
   await expect(page.getByRole("button", { name: /Open Release notes.*needs you/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /Open Design review/ })).toHaveCount(0);
 });
@@ -45,7 +45,7 @@ test("keeps an edited chat draft when navigating to Home and back", async ({ pag
   const message = page.getByRole("textbox", { name: "Message", exact: true });
   await expect(message).toHaveValue("Review the proposed layout");
   await message.fill("Review the preview on a narrow screen");
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await page.getByRole("button", { name: /Open Design review/ }).click();
   await expect(message).toHaveValue("Review the preview on a narrow screen");
 });
@@ -66,7 +66,7 @@ test("copies a chat into a new one from Context X-Ray", async ({ page }) => {
     page.getByRole("button", { name: /^Chat settings for Design review #2/ }),
   ).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await expect(page.getByRole("button", { name: /^Open Design review/ })).toHaveCount(2);
 });
 
@@ -127,7 +127,7 @@ test("removes earlier history controls after the final page and preserves the re
   await expect(earlier).toHaveCount(0);
   await expect(page.getByTestId("history-header")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await page.getByRole("button", { name: /Open Travel planning/ }).click();
   await expect(page.getByText("Some live text is unavailable after reconnecting.")).toBeVisible();
   await expect(earlier).toHaveCount(0);
@@ -261,7 +261,7 @@ test("keeps the screen on only while a reply is read aloud", async ({ page }) =>
   await expect.poll(held).toBe(0);
 
   // With this setting, Android can turn the screen off and the reading goes on.
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "Chats", exact: true }).click();
   await page.getByRole("switch", { name: "Keep reading when screen locks" }).click();
@@ -328,7 +328,7 @@ test("drops stopped, failed and unowned typed reply audio", async ({ page }) => 
   await expect(strip).toHaveCount(0);
 
   await send();
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await audio("ready");
   await page.getByRole("button", { name: /Open Design review/ }).click();
   await expect(strip).toHaveCount(0);
@@ -355,7 +355,7 @@ test("shows a stored Desktop pin in filtered results and opens the saved turns",
   page,
 }) => {
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Search sessions" }).fill("Design review");
+  await page.getByRole("textbox", { name: "Search chats" }).fill("Design review");
   const pinned = page.getByRole("button", { name: /Open Design review,.* pinned/ });
   await expect(pinned.getByText("Pinned", { exact: true })).toBeVisible();
   await pinned.click();
@@ -366,19 +366,19 @@ test("shows a stored Desktop pin in filtered results and opens the saved turns",
 test("keeps out-of-inventory local work visible and opens it for recovery", async ({ page }) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/?scenario=recovery");
-  await page.getByRole("radio", { name: "Drafts, 4 sessions" }).click();
+  await page.getByRole("radio", { name: "Drafts, 4 chats" }).click();
   const localDrafts = page.getByRole("button", { name: /Open Local work.*draft: / });
   await expect(localDrafts).toHaveCount(2);
   await expect(localDrafts.filter({ hasText: "1 image" })).toHaveCount(1);
   await localDrafts.filter({ hasText: "A saved local draft" }).click();
-  await expect(page.getByText(/its session is not in the loaded gateway list/)).toBeVisible();
+  await expect(page.getByText(/Hermes does not list its chat/)).toBeVisible();
   await page.getByRole("button", { name: "Copy draft" }).click();
   await expect
     .poll(() => page.evaluate(() => navigator.clipboard.readText()))
     .toBe("A saved local draft");
   await expect(page.getByRole("button", { name: "Send message" })).toBeDisabled();
-  await page.getByRole("button", { name: "Back to sessions" }).click();
-  await page.getByRole("radio", { name: "Needs you, 2 sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
+  await page.getByRole("radio", { name: "Needs you, 2 chats" }).click();
   await expect(page.getByRole("button", { name: /Open Local work.*needs you/ })).toBeVisible();
 });
 
@@ -554,7 +554,7 @@ test("gives every control in a chat a role, a label and room for a finger", asyn
   await page.getByRole("button", { name: /^Chat settings for/ }).click();
   await expect(page.getByRole("switch", { name: /^Show reasoning/ })).toBeVisible();
   await expectUsableControls(page);
-  const field = page.getByRole("textbox", { name: "Session title" });
+  const field = page.getByRole("textbox", { name: "Chat title" });
   expect(await drawnContrast(field, "borderTopColor")).toBeGreaterThan(3);
 });
 
@@ -571,14 +571,14 @@ test("keeps a chat that did not start on Home until it is empty and discarded", 
   await expect(page.getByText("Could not start this chat: Gateway busy")).toBeVisible();
   // A message cannot be queued for a chat that the gateway does not know.
   await expect(page.getByRole("button", { name: "Talk in this chat" })).toBeDisabled();
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
 
   await row.click();
   await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("Plan the release");
   // The preview has no native confirmation, which Discard shows while the chat holds text.
   await page.getByRole("textbox", { name: "Message" }).fill("");
   await page.getByRole("button", { name: "Discard chat" }).click();
-  await expect(page.getByRole("textbox", { name: "Search sessions" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Search chats" })).toBeVisible();
   await expect(row).toHaveCount(0);
 });
 
@@ -726,7 +726,7 @@ test("the result of a slash command stays in its chat until it is dismissed", as
   await expect(input).toHaveValue("");
   await run("/status");
   await expect(page.getByRole("button", { name: "Dismiss /status" })).toHaveCount(1);
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await page.getByRole("button", { name: /^Open Design review/ }).click();
   await page.getByRole("button", { name: "Dismiss /status" }).click();
   await expect(page.getByText("Tokens  1,200")).toHaveCount(0);
@@ -893,7 +893,7 @@ test("keeps an unfinished prompt when a notification opens another chat", async 
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await afterDoubleTapTime(page);
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await page.getByRole("button", { name: /Open Travel planning/ }).click();
   await openPrompts();
   await expect(field).toHaveValue("Compare both layouts");
@@ -1119,7 +1119,7 @@ test("opens all Settings tabs at a narrow phone width and returns to chats", asy
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await page.getByRole("button", { name: "Back to chats" }).click();
-  await expect(page.getByRole("textbox", { name: "Search sessions" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Search chats" })).toBeVisible();
 });
 
 test("shows pending automatic readings and clears the recovery state after retry", async ({
@@ -1581,7 +1581,7 @@ test("Home says when the ntfy server on the PC does not answer for a while", asy
   await page.clock.fastForward(200_000);
   await page.getByRole("button", { name: /Open Design review/ }).click();
   await page.getByRole("button", { name: "Retry connection" }).click();
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await expect(notice).toHaveCount(0);
   await page.clock.fastForward(20_000);
   await expect(notice).toHaveCount(0);
@@ -1668,7 +1668,7 @@ test("Back closes one step at a time in Chat, Home, Settings and Ops", async ({ 
     page.getByRole("button", { name }).click({ button: "left", delay: 700 });
 
   await page.goto("/?scenario=approvals");
-  const search = page.getByRole("textbox", { name: "Search sessions" });
+  const search = page.getByRole("textbox", { name: "Search chats" });
   await search.fill("design");
   await back();
   await expect(search).toHaveValue("");
@@ -1712,12 +1712,12 @@ test("Back closes one step at a time in Chat, Home, Settings and Ops", async ({ 
   await expect(sheet).toHaveCount(0);
   await longPress(/Open Travel planning/);
   await sheet.getByRole("button", { name: "Rename" }).click();
-  await sheet.getByRole("textbox", { name: "Session title" }).fill("Trip");
+  await sheet.getByRole("textbox", { name: "Chat title" }).fill("Trip");
   await sheet.getByRole("button", { name: "Save" }).click();
   // The preview refuses it, and the sheet opens again at that step.
   await expect(sheet.getByText("Unavailable in the browser preview")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(sheet.getByRole("heading", { name: "Session options" })).toBeVisible();
+  await expect(sheet.getByRole("heading", { name: "Chat options" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
 
@@ -2290,7 +2290,7 @@ test("renders only the composer while typing, and only the live text while it st
   await page.keyboard.press("Escape");
 
   // Home was mounted all along. It shows what was typed when it is back.
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await expect(page.getByRole("button", { name: /Open Design review/ })).toContainText("hello");
   expect((await renders()).home).toBeGreaterThan(typed.home);
   await page.getByRole("button", { name: /Open Design review/ }).click();
@@ -2339,7 +2339,7 @@ test("says that chats are loading until Hermes has answered", async ({ page }) =
   // Saved chats that a search hides are not still loading.
   await page.goto("/?scenario=no-list&saved=1");
   await expect(page.getByRole("button", { name: /Open Design review/ })).toBeVisible();
-  await page.getByRole("textbox", { name: "Search sessions" }).fill("nothing like this");
+  await page.getByRole("textbox", { name: "Search chats" }).fill("nothing like this");
   await expect(page.getByText("No chats match this filter.")).toBeVisible();
 });
 
@@ -2353,7 +2353,7 @@ test("a chat that cannot be drawn offers a way back, and one bad message stays a
   await page.getByRole("button", { name: "Back to chats" }).click();
   await page.getByRole("button", { name: /Open Travel planning/ }).click();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await open.click();
   await page.evaluate(() => ((globalThis as any).hermesFixtureRepaired = true));
   await page.getByRole("button", { name: "Try again" }).click();
@@ -2364,7 +2364,7 @@ test("a chat that cannot be drawn offers a way back, and one bad message stays a
 test("scrolls to the last of 450 chats and finds one that is not loaded", async ({ page }) => {
   await page.goto("/?scenario=many-chats");
   const last = page.getByRole("button", { name: "Open The very first chat" });
-  const search = page.getByRole("textbox", { name: "Search sessions" });
+  const search = page.getByRole("textbox", { name: "Search chats" });
   await expect(page.getByRole("button", { name: "Open Chat 1", exact: true })).toBeVisible();
   await search.fill("very fir");
   await expect(page.getByText("Also found in Hermes")).toBeVisible();
@@ -2387,7 +2387,7 @@ test("scrolls to the last of 450 chats and finds one that is not loaded", async 
     await page.mouse.wheel(0, 20_000);
     await expect(last).toBeVisible({ timeout: 50 });
   }).toPass({ timeout: 20_000, intervals: [50] });
-  await expect(page.getByRole("radio", { name: "All, 450 sessions" })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "All, 450 chats" })).toBeVisible();
 });
 
 test("offers to undo an archive for ten seconds", async ({ page }) => {
@@ -2454,7 +2454,7 @@ test("shows a label for images that are not saved on the phone", async ({ page }
   await expect(label.first()).toHaveCSS("color", "rgb(26, 55, 41)"); // on the light user bubble
   await expect(label.last()).toHaveCSS("color", "rgb(172, 188, 193)");
   await expect(page.getByLabel("Attached image")).toHaveCount(0);
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await page.getByRole("button", { name: /Open Travel/ }).click();
   await expect(page.getByLabel("Attached image")).toHaveCount(1);
 });
@@ -2497,7 +2497,7 @@ test("renders Since you left briefing at 320px with partial coverage and explici
 
   const sheet = page.getByRole("dialog");
   await expect(sheet.getByRole("heading", { name: "Since you left" })).toBeVisible();
-  await expect(sheet.getByText("First check · 2 of 3 sessions checked")).toBeVisible();
+  await expect(sheet.getByText("First check · 2 of 3 chats checked")).toBeVisible();
   await expect(sheet.getByText("Partial coverage or replay gap")).toBeVisible();
   await expect(sheet.getByText("Needs you", { exact: true })).toBeVisible();
   await expect(sheet.getByText("Finished", { exact: true })).toBeVisible();
@@ -2510,11 +2510,11 @@ test("renders Since you left briefing at 320px with partial coverage and explici
   await sheet.getByRole("button", { name: "Close", exact: true }).last().click();
   await expect(sheet).toHaveCount(0);
   await briefMe.click();
-  await expect(sheet.getByText("First check · 2 of 3 sessions checked")).toBeVisible();
+  await expect(sheet.getByText("First check · 2 of 3 chats checked")).toBeVisible();
 
   // Explicit Mark reviewed persists the marker and enables Clear history.
   await sheet.getByRole("button", { name: "Mark reviewed" }).click();
-  await expect(sheet.getByText(/^Since .+ · 2 of 3 sessions checked$/)).toBeVisible();
+  await expect(sheet.getByText(/^Since .+ · 2 of 3 chats checked$/)).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Clear history" })).toBeEnabled();
 });
 
@@ -3559,7 +3559,7 @@ test("finds an archived chat, and puts it back into the list", async ({ page }) 
   await expect(
     page.getByRole("button", { name: /^Chat settings for Old plan 2, Archived · / }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "Back to chats" }).click();
   await expect(page.getByRole("button", { name: /^Open Old plan 57/ })).toBeVisible();
   await expect(sheet).toHaveCount(0);
 });
@@ -3800,7 +3800,7 @@ test("copies a file of the phone to the PC after a yes, and names it in the draf
   // A failure reaches the owner after they left the chat, and says which file and chat.
   await pick("Copy");
   await expect(button("Cancel upload")).toBeVisible();
-  await button("Back to sessions").click();
+  await button("Back to chats").click();
   await goOn();
   await expect(failure).toContainText("Trip to Zürich.pdf is not in Design review.");
   await expect(failure).toContainText("Hermes is not reachable");
@@ -3816,7 +3816,7 @@ test("copies a file of the phone to the PC after a yes, and names it in the draf
   const buffer = await page.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 } });
   await (await chooser).setFiles({ name: "plan.png", mimeType: "image/png", buffer });
   await expect(button("Cancel upload")).toBeVisible();
-  await button("Back to sessions").click();
+  await button("Back to chats").click();
   await goOn();
   await expect(
     page.getByRole("dialog").filter({ hasText: "The images were not added" }),

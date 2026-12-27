@@ -334,12 +334,12 @@ export function AttentionInboxSheet({
 
   const coverageSummary =
     approvalDiscoverySupported === false
-      ? "Cross-session prompt discovery is not supported by this gateway."
+      ? "This gateway cannot list the requests of all chats."
       : !connected
         ? "Offline — showing locally observed prompts only."
         : hasCoverageIssue
-          ? `${checkedCount} of ${totalEligibleCount} sessions checked · ${missingCount} could not be checked`
-          : `${checkedCount} of ${totalEligibleCount} sessions checked`;
+          ? `${checkedCount} of ${totalEligibleCount} chats checked · ${missingCount} could not be checked`
+          : `${checkedCount} of ${totalEligibleCount} chats checked`;
 
   return (
     <Sheet visible={visible} title={title} onClose={onClose}>
@@ -375,14 +375,14 @@ export function AttentionInboxSheet({
                 <Text style={styles.emptyTitle}>Inbox coverage incomplete</Text>
                 <Text style={[ui.muted, styles.centeredMuted]}>
                   {approvalDiscoverySupported === false
-                    ? "This gateway does not support cross-session prompt discovery. Open a chat to inspect active prompts."
-                    : `${checkedCount} of ${totalEligibleCount} sessions checked · ${missingCount} could not be checked. Some sessions may still need your attention.`}
+                    ? "This gateway cannot list the requests of all chats. Open a chat to see its requests."
+                    : `${checkedCount} of ${totalEligibleCount} chats checked · ${missingCount} could not be checked. Some chats may still need your attention.`}
                 </Text>
                 {onRetrySessions &&
                 failedSessionIds.length > 0 &&
                 approvalDiscoverySupported !== false ? (
                   <Button
-                    label={refreshing ? "Retrying…" : "Retry failed sessions"}
+                    label={refreshing ? "Retrying…" : "Check the missing chats"}
                     secondary
                     disabled={refreshing}
                     onPress={() => void onRetrySessions(failedSessionIds)}

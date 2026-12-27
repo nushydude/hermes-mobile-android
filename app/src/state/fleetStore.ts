@@ -385,7 +385,7 @@ function reconcileApprovalResults(params: {
         nextCoverage[sid] = {
           lastCheckedAt: priorEntry?.lastCheckedAt ?? null,
           status: "unchecked",
-          error: "Cross-session prompt discovery is not supported by this gateway",
+          error: "This gateway cannot list the requests of all chats",
           pendingCount: staleItems.length,
         };
       } else if (priorEntry) {
@@ -418,7 +418,7 @@ function reconcileApprovalResults(params: {
       nextCoverage[sid] = {
         lastCheckedAt: priorEntry?.lastCheckedAt ?? null,
         status: "unchecked",
-        error: "Cross-session prompt discovery is not supported by this gateway",
+        error: "This gateway cannot list the requests of all chats",
         pendingCount: staleItems.length,
       };
     } else {
@@ -630,7 +630,7 @@ export const fleetStore = {
       reconciled.errors[0] ??
       (summary.failedSessionIds.length > 0
         ? (reconciled.nextCoverage[summary.failedSessionIds[0]]?.error ??
-          "Unable to check fleet sessions")
+          "Could not check the chats")
         : null);
 
     activeRefresh = null;

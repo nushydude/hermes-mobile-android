@@ -125,7 +125,7 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
         keyboardShouldPersistTaps="handled"
       >
         <Text style={ui.label}>HERMES MOBILE</Text>
-        <Text style={ui.heading}>Bring your sessions with you.</Text>
+        <Text style={ui.heading}>Bring your chats with you.</Text>
         <Text style={[ui.text, { color: colors.muted, lineHeight: 23 }]}>
           Connect securely to your Hermes gateway over Tailscale. Scan the setup code from your PC
           to get started.

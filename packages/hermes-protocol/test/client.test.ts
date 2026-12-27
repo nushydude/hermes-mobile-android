@@ -492,7 +492,7 @@ describe("sessions and durable events", () => {
     for (const result of results) {
       if (result.status === "rejected") {
         expect(result.reason).toBeInstanceOf(SessionUnavailableError);
-        expect(result.reason.message).toBe("Session is unavailable");
+        expect(result.reason.message).toBe("This chat is unavailable");
       }
     }
     expect(unavailable).toEqual([["bad", { reason: "not_found", code }]]);

@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Chats, not sessions (BL-137):** The app calls a chat "chat" everywhere, also in the Inbox, Changes, Context, Ops and error messages. Before, many texts said "session".
 - **Shared images upload once (BL-136):** When one image of a share fails, the next try uploads only the images that are missing.
 - **Erase takes the pictures too (BL-135):** **Disconnect and erase** now also deletes the pictures and lists that Android kept so that it need not load them again.
 - **Private files stay private (BL-134):** A share from another app can no longer name a file of Hermes Mobile itself. A chat that you shared as a file still works.

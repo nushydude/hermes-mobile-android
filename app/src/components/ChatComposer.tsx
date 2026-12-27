@@ -404,7 +404,7 @@ export function ChatComposer({
   async function submit(captured: ReturnType<typeof appManager.captureDraft>) {
     assertEndpoint();
     if (chat?.sessionUnavailable || chat?.localRecovery)
-      throw new Error("Copy your saved text into an available session to send it.");
+      throw new Error("Copy your saved text into an available chat to send it.");
     if (!captured.text.trim() && !attachments.length) return;
     const releaseDraftOperation = appManager.beginDraftOperation(id, captured, "send");
     try {

@@ -1816,7 +1816,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       >
         <View style={ui.row}>
           <Pressable
-            accessibilityLabel="Back to sessions"
+            accessibilityLabel="Back to chats"
             accessibilityRole="button"
             onPress={() => appManager.goHome()}
             hitSlop={6}
@@ -2036,8 +2036,8 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
             <Text style={{ color: colors.warning }}>
               {chat?.localRecovery
-                ? "This work is saved on this phone; its session is not in the loaded gateway list."
-                : "This session is no longer available on the gateway. Your saved text is kept on this phone."}
+                ? "This work is saved on this phone, but Hermes does not list its chat."
+                : "This chat is no longer available on the gateway. Your saved text is kept on this phone."}
             </Text>
             <Button label="Copy draft" secondary onPress={copyDraft} />
           </Card>
@@ -2049,7 +2049,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           !connectionGrace && (
             <Card>
               <Text style={ui.muted}>
-                This session's history isn't cached on this phone. Reconnect to Hermes to load it.
+                This chat's history isn't cached on this phone. Reconnect to Hermes to load it.
               </Text>
             </Card>
           )}
@@ -2393,7 +2393,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           )}
           {(chat?.draftAlternatives ?? []).map((aliasId) => (
             <Card key={aliasId}>
-              <Text style={ui.text}>Another saved draft for this session</Text>
+              <Text style={ui.text}>Another saved draft for this chat</Text>
               <Text selectable style={ui.muted}>
                 {aliasDrafts[aliasId] ?? ""}
               </Text>
@@ -2432,7 +2432,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             />
           </View>
           <TextInput
-            accessibilityLabel="Session title"
+            accessibilityLabel="Chat title"
             value={title}
             onChangeText={setTitle}
             placeholder="Title"
@@ -2448,7 +2448,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               closeSettings();
               void appManager.mutate(id, "rename", { title: title.trim() }).catch((error) => {
                 if (appManager.getEndpointEpoch() === endpointEpoch)
-                  showError("Could not rename session", error);
+                  showError("Could not rename chat", error);
               });
             }}
           />

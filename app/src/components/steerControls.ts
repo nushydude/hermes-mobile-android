@@ -88,8 +88,8 @@ const STEER_REASON_MESSAGES: Record<string, string> = {
   steer_unavailable:
     "The running turn cannot accept a steer right now. Your message stayed queued.",
   admission_started: "That queued message has already started.",
-  not_found: "This session or queued message is no longer available.",
-  permission_denied: "You do not have permission to steer this session.",
+  not_found: "This chat or queued message is no longer available.",
+  permission_denied: "You do not have permission to steer this chat.",
 };
 
 /** Format gateway and transport steer failures into concise user-facing text. */

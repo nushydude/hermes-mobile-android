@@ -393,7 +393,7 @@ export function ContextXRaySheet({
                 )}
               </View>
               {formatted.contextFiles.length === 0 ? (
-                <Text style={ui.muted}>No workspace context files loaded for this session.</Text>
+                <Text style={ui.muted}>No workspace context files loaded for this chat.</Text>
               ) : (
                 <View style={styles.listGap}>
                   {formatted.contextFiles.map((file, idx) => (
@@ -421,7 +421,7 @@ export function ContextXRaySheet({
               {confirmCompress ? (
                 <View style={styles.confirmBox}>
                   <Text style={[ui.text, { color: colors.warning }]}>
-                    Compress this session's context now?
+                    Compress this chat's context now?
                   </Text>
                   <View style={styles.confirmActions}>
                     <View style={styles.flexText}>
@@ -466,7 +466,7 @@ export function ContextXRaySheet({
           </>
         ) : (
           <Card style={styles.sectionCard}>
-            <Text style={ui.muted}>No context data available for this session.</Text>
+            <Text style={ui.muted}>No context data available for this chat.</Text>
           </Card>
         )}
         <BranchCard

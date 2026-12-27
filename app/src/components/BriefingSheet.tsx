@@ -36,7 +36,7 @@ interface LlmOneshotResponse {
 }
 
 const BRIEFING_INSTRUCTIONS =
-  "You are Hermes Mission Control. Write a concise 3-bullet executive catch-up briefing for a mobile operator returning to their desk. Start each line with '• '. Prioritize waiting approvals/questions first, then running sessions/background work, then suggested next action. Keep each bullet under 20 words with no preamble.";
+  "You are Hermes Mission Control. Write a concise 3-bullet executive catch-up briefing for a mobile operator returning to their desk. Start each line with '• '. Prioritize waiting approvals/questions first, then running chats/background work, then suggested next action. Keep each bullet under 20 words with no preamble.";
 
 function isMethodNotFound(error: unknown): boolean {
   if (error instanceof JsonRpcGatewayError && error.code === -32601) return true;
@@ -70,16 +70,16 @@ function buildBriefingInput(params: {
   recentTitles: string[];
 }): string {
   const lines = [
-    `Running sessions: ${params.runningCount}`,
+    `Running chats: ${params.runningCount}`,
     `Waiting approvals/questions: ${params.attentionCount}`,
     `Active subagents: ${params.subagentCount}`,
     `Background processes: ${params.processCount}`,
     `Scheduled cron jobs: ${params.cronCount}`,
   ];
   if (params.recentTitles.length > 0) {
-    lines.push(`Recent active sessions: ${params.recentTitles.join(" | ")}`);
+    lines.push(`Recent active chats: ${params.recentTitles.join(" | ")}`);
   } else {
-    lines.push("Recent active sessions: none");
+    lines.push("Recent active chats: none");
   }
   return lines.join("\n");
 }
@@ -180,7 +180,7 @@ export function BriefingSheet({
   const summaryLine = useMemo(() => {
     const parts: string[] = [];
     if (runningCount > 0) {
-      parts.push(`${runningCount} running ${runningCount === 1 ? "session" : "sessions"}`);
+      parts.push(`${runningCount} running ${runningCount === 1 ? "chat" : "chats"}`);
     }
     if (attentionCount > 0) {
       parts.push(`${attentionCount} waiting ${attentionCount === 1 ? "approval" : "approvals"}`);
@@ -196,7 +196,7 @@ export function BriefingSheet({
     }
     if (parts.length === 0) {
       return sinceYouLeft.hasGap
-        ? "No active local turns, but some sessions could not be checked."
+        ? "No active local turns, but some chats could not be checked."
         : "No active turns, pending approvals, or background jobs right now.";
     }
     return `${parts.join(" · ")}.`;
@@ -324,7 +324,7 @@ export function BriefingSheet({
               ))}
               {onRetryAllFailed ? (
                 <Button
-                  label={refreshing ? "Retrying…" : "Retry unchecked sessions"}
+                  label={refreshing ? "Retrying…" : "Check the missing chats"}
                   secondary
                   disabled={refreshing}
                   onPress={onRetryAllFailed}

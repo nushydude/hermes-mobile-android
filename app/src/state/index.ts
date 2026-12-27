@@ -1623,7 +1623,9 @@ export class AppManager {
         if (this.client === client && active) {
           void this.forgetSession(sessionId, true).catch(() => {
             if (this.client === client && active)
-              this.update({ error: "Could not save session recovery." });
+              this.update({
+                error: "Could not save the unsent work of a chat that Hermes no longer has.",
+              });
           });
           if (this.inventoryFlight?.client === client) this.inventoryFlight.again = true;
         }
@@ -2835,7 +2837,7 @@ export class AppManager {
     this.assertEndpointEpoch(expectedEpoch);
     if (this.state.sessions.some((row) => row.id === sessionId)) return this.openSession(sessionId);
     if (Object.values(this.state.chats).some((chat) => chat.draftAlternatives?.includes(sessionId)))
-      throw new Error("This draft moved to another session.");
+      throw new Error("This draft moved to another chat.");
     const chat = this.state.chats[sessionId] ?? emptyChat();
     if (
       !(this.state.drafts[sessionId] ?? "").trim() &&
@@ -3219,7 +3221,7 @@ export class AppManager {
       }
       const chat = this.state.chats[sessionId] ?? emptyChat();
       if (chat.sessionUnavailable || chat.localRecovery)
-        throw new Error("This session is unavailable.");
+        throw new Error("This chat is unavailable.");
       const attachments = [...(chat.draftAttachments ?? []), ...images];
       if (attachments.length > 10)
         throw new Error("This draft already has images. A prompt can include up to 10.");
@@ -3318,7 +3320,7 @@ export class AppManager {
       this.state.chats[sessionId]?.sessionUnavailable ||
       this.state.chats[sessionId]?.localRecovery
     )
-      throw new Error("This session is unavailable.");
+      throw new Error("This chat is unavailable.");
     // The gateway does not know a temporary ID, so a message queued under one could never leave.
     if (isProvisionalSessionId(sessionId)) throw new Error("This chat has not started yet.");
     if (!text.trim() && !attachments?.length) return;
@@ -3495,8 +3497,7 @@ export class AppManager {
               x.session_id === sessionId
                 ? {
                     ...x,
-                    error:
-                      "This session is unavailable. Copy this message to a draft or discard it.",
+                    error: "This chat is unavailable. Copy this message to a draft or discard it.",
                   }
                 : x,
             ),
@@ -3504,7 +3505,7 @@ export class AppManager {
               x.session_id === sessionId
                 ? {
                     ...x,
-                    error: "This session is unavailable. Copy this edit to a draft or discard it.",
+                    error: "This chat is unavailable. Copy this edit to a draft or discard it.",
                   }
                 : x,
             ),
@@ -3524,7 +3525,7 @@ export class AppManager {
     options?: { discardDraft?: boolean },
   ) => {
     if (this.state.chats[sessionId]?.localRecovery)
-      throw new Error("This local work is not in the loaded gateway sessions.");
+      throw new Error("This work is only on this phone, because Hermes does not list its chat.");
     if (operation === "rename") return this.renameSession(sessionId, payload.title);
     if (operation === "sidebar" && typeof payload.pinned === "boolean")
       return this.setPinned(sessionId, payload.pinned);
@@ -3537,12 +3538,12 @@ export class AppManager {
     const alternatives = this.state.chats[sessionId]?.draftAlternatives;
     if (deleting) {
       if (hasQueuedWork(sessionId))
-        throw new Error("Resolve queued messages and edits before deleting this session.");
+        throw new Error("Resolve queued messages and edits before deleting this chat.");
       if (
         !draft &&
         ((this.state.drafts[sessionId] ?? "").length || attachments?.length || alternatives?.length)
       )
-        throw new Error("Confirm discarding the unsent draft before deleting this session.");
+        throw new Error("Confirm discarding the unsent draft before deleting this chat.");
       if (draft && this.state.chats[sessionId]?.sessionUnavailable) {
         await this.forgetSession(sessionId, false, true);
         return { deleted: true };
@@ -3552,7 +3553,7 @@ export class AppManager {
     const snapshot = await client.openSession(sessionId);
     if (this.client !== client) throw new Error("Gateway changed");
     if (deleting && (hasQueuedWork(sessionId) || hasQueuedWork(snapshot.session_id)))
-      throw new Error("Resolve queued messages and edits before deleting this session.");
+      throw new Error("Resolve queued messages and edits before deleting this chat.");
     const result = await client.mutate(sessionId, operation, payload);
     if (this.client !== client) return result;
     if (operation === "delete") {
@@ -3706,7 +3707,7 @@ export class AppManager {
   }
   private async renameSession(sessionId: string, value: unknown) {
     const title = typeof value === "string" ? value.trim() : "";
-    if (!title) throw new Error("Enter a session title.");
+    if (!title) throw new Error("Enter a title.");
     const client = this.requireClient();
     const epoch = this.endpointEpoch;
     if (this.state.pendingSessionTitles[sessionId] !== undefined)
@@ -3780,7 +3781,7 @@ export class AppManager {
         chat.localRecovery ||
         isProvisionalSessionId(sessionId)
       )
-        throw new Error("This session is unavailable.");
+        throw new Error("This chat is unavailable.");
       const waits = (item: { session_id: string }) => item.session_id === sessionId;
       if (this.state.outbox.some(waits) || this.state.queuedEdits.some(waits))
         throw new Error("Send or discard the waiting messages of this chat first.");
@@ -3854,7 +3855,7 @@ export class AppManager {
     });
   request = async <T = any>(method: string, params: Record<string, unknown> = {}) => {
     if (typeof params.session_id === "string" && this.state.chats[params.session_id]?.localRecovery)
-      throw new Error("This local work is not in the loaded gateway sessions.");
+      throw new Error("This work is only on this phone, because Hermes does not list its chat.");
     const client = this.requireClient();
     const epoch = this.endpointEpoch;
     const result = await client.request<T>(method, params);
@@ -3934,9 +3935,9 @@ export class AppManager {
     prompt: Record<string, any>;
   }> {
     if (this.state.chats[sessionId]?.localRecovery)
-      throw new Error("This local work is not in the loaded gateway sessions.");
+      throw new Error("This work is only on this phone, because Hermes does not list its chat.");
     if (this.state.chats[sessionId]?.sessionUnavailable)
-      throw new Error("This session is unavailable.");
+      throw new Error("This chat is unavailable.");
     const client = this.requireClient();
     const epoch = this.endpointEpoch;
     if (options?.expectedOrigin !== undefined && options.expectedOrigin !== this.baseUrl)
@@ -3989,7 +3990,7 @@ export class AppManager {
         typeof snapshot?.execution_generation !== "number" ||
         !Number.isInteger(snapshot.execution_generation)
       ) {
-        throw new Error("Session execution generation is missing.");
+        throw new Error("This chat is still loading. Try again in a moment.");
       }
       const matched = Array.isArray(snapshot.prompts)
         ? snapshot.prompts.find((p) => {
@@ -4039,7 +4040,7 @@ export class AppManager {
     const { client, epoch, canonicalSessionId, executionGeneration, prompt } =
       await this.resolveAuthoritativePrompt(sessionId, promptId, "approval", options);
     if (typeof executionGeneration !== "number" || !Number.isInteger(executionGeneration)) {
-      throw new Error("Session execution generation is missing.");
+      throw new Error("This chat is still loading. Try again in a moment.");
     }
     const permitted = extractPromptChoices(prompt.choices);
     if (permitted.length > 0 && !permitted.includes(choice)) {
@@ -4072,7 +4073,7 @@ export class AppManager {
     const { client, epoch, canonicalSessionId, executionGeneration, prompt } =
       await this.resolveAuthoritativePrompt(sessionId, promptId, "clarify", options);
     if (typeof executionGeneration !== "number" || !Number.isInteger(executionGeneration)) {
-      throw new Error("Session execution generation is missing.");
+      throw new Error("This chat is still loading. Try again in a moment.");
     }
     const authoritativePromptId =
       typeof prompt.prompt_id === "string" && prompt.prompt_id.trim()
@@ -4258,14 +4259,14 @@ export class AppManager {
       this.state.chats[sessionId]?.sessionUnavailable ||
       this.state.chats[sessionId]?.localRecovery
     ) {
-      throw new Error("This session is unavailable.");
+      throw new Error("This chat is unavailable.");
     }
     const release = captured ? this.beginDraftOperation(sessionId, captured, "steer") : undefined;
     try {
       const epoch = this.endpointEpoch;
       const generation = this.generation(sessionId);
       if (typeof generation !== "number" || !Number.isInteger(generation)) {
-        throw new Error("Session is still syncing. Wait a moment and try steering again.");
+        throw new Error("This chat is still loading. Wait a moment and try steering again.");
       }
       // Nothing repeats a steer, because Hermes cannot tell the second one from the first.
       const steerId = id();
@@ -4469,7 +4470,7 @@ export class AppManager {
       this.state.chats[sessionId]?.sessionUnavailable ||
       this.state.chats[sessionId]?.localRecovery
     )
-      throw new Error("This session is unavailable.");
+      throw new Error("This chat is unavailable.");
     if (!text.trim()) throw new Error("Enter a message, or cancel the edit.");
     const images = this.state.chats[sessionId]?.localMessages?.find(
       (x) => x.admission_id === admissionId,
@@ -4613,7 +4614,7 @@ export class AppManager {
       this.state.chats[old.session_id]?.sessionUnavailable ||
       this.state.chats[old.session_id]?.localRecovery
     )
-      throw new Error("This session is unavailable.");
+      throw new Error("This chat is unavailable.");
     const { error: _error, ...pending } = old;
     const oldChat = this.state.chats[old.session_id];
     const hasFailedLocal = oldChat?.localMessages.some(
@@ -4706,7 +4707,7 @@ export class AppManager {
       this.state.chats[old.session_id]?.sessionUnavailable ||
       this.state.chats[old.session_id]?.localRecovery
     )
-      throw new Error("This session is unavailable.");
+      throw new Error("This chat is unavailable.");
     const { error: _error, reason: _reason, ...pending } = old;
     this.update({
       queuedEdits: this.state.queuedEdits.map((x) =>
@@ -4853,7 +4854,7 @@ export class AppManager {
   loadEarlier = async (sessionId: string) => {
     const chat = this.state.chats[sessionId];
     if (chat?.localRecovery)
-      throw new Error("This local work is not in the loaded gateway sessions.");
+      throw new Error("This work is only on this phone, because Hermes does not list its chat.");
     if (
       !chat ||
       chat.sessionUnavailable ||
@@ -4915,7 +4916,7 @@ export class AppManager {
   loadOlder = (sessionId: string) => this.loadEarlier(sessionId);
   readImage = async (sessionId: string, path: string, signal?: AbortSignal) => {
     if (this.state.chats[sessionId]?.localRecovery)
-      throw new Error("This local work is not in the loaded gateway sessions.");
+      throw new Error("This work is only on this phone, because Hermes does not list its chat.");
     const credentials = this.credentials;
     if (!credentials) throw new Error("Configure the gateway first");
     const epoch = this.endpointEpoch;

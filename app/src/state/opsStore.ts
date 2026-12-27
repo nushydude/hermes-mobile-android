@@ -638,7 +638,7 @@ export const opsStore = {
       nextProcessesStale = false;
       nextProcessesInventoryPartial = truncated || processSourceFailed;
       nextProcessesNotice = nextProcessesInventoryPartial
-        ? "Process inventory is partial; additional sessions or processes may exist."
+        ? "This list may be incomplete. Other chats may have running processes."
         : null;
     } else if (processSourceFailed) {
       nextProcessesStale = state.processes.length > 0;
@@ -902,7 +902,7 @@ export const opsStore = {
       throw new Error("Target process is no longer in the process list. Refresh and try again.");
     }
     if (options?.expectedSessionId !== undefined && match.sessionId !== options.expectedSessionId) {
-      throw new Error("Target process session changed before confirmation. Refresh and try again.");
+      throw new Error("The process now belongs to another chat. Refresh and try again.");
     }
     if (options?.expectedCommand !== undefined && match.command !== options.expectedCommand) {
       throw new Error("Target process changed before confirmation. Refresh and try again.");
@@ -910,7 +910,9 @@ export const opsStore = {
 
     const sessionId = match.sessionId;
     if (!isRealSessionId(sessionId)) {
-      throw new Error("Target process has no valid session ID. Refresh and try again.");
+      throw new Error(
+        "Hermes did not say which chat the process belongs to. Refresh and try again.",
+      );
     }
 
     const sessionProcesses = state.processes.filter((proc) => proc.sessionId === sessionId);

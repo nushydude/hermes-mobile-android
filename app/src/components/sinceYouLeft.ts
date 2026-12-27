@@ -480,21 +480,21 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
   }
   if (input.fleet.approvalDiscoverySupported === false) {
     coverageGaps.push(
-      "This gateway does not support cross-session prompt discovery; unattached sessions may have pending prompts.",
+      "This gateway cannot list the requests of all chats, so a chat that is not open here may have one.",
     );
   } else if (input.fleet.failedSessionIds.length > 0) {
     const n = input.fleet.failedSessionIds.length;
     coverageGaps.push(
-      `${n} ${n === 1 ? "session" : "sessions"} could not be checked${input.fleet.error ? ` (${sanitizeSingleLine(input.fleet.error, 70)})` : ""}.`,
+      `${n} ${n === 1 ? "chat" : "chats"} could not be checked${input.fleet.error ? ` (${sanitizeSingleLine(input.fleet.error, 70)})` : ""}.`,
     );
   }
   if (uncheckedCount > 0 && input.fleet.approvalDiscoverySupported !== false) {
     coverageGaps.push(
-      `${uncheckedCount} ${uncheckedCount === 1 ? "session awaits" : "sessions await"} rotation check.`,
+      `${uncheckedCount} ${uncheckedCount === 1 ? "chat was" : "chats were"} not checked yet.`,
     );
   }
   if (input.historyTruncated) {
-    coverageGaps.push("Session list is bounded to the most recent 200 stored sessions.");
+    coverageGaps.push("Only the 200 chats used last are in this list.");
   }
   const hasTranscriptGap = Object.values(input.chats).some(
     (chat) =>
@@ -514,7 +514,7 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
 
   const sinceLabel =
     input.lastReviewedAt !== null ? `Since ${formatTime(input.lastReviewedAt)}` : "First check";
-  const coverageLabel = `${input.fleet.checkedCount} of ${input.fleet.totalEligibleCount} sessions checked`;
+  const coverageLabel = `${input.fleet.checkedCount} of ${input.fleet.totalEligibleCount} chats checked`;
   const headerText = `${sinceLabel} · ${coverageLabel}`;
   const totalCount = dedup.size;
   const canShowAllClear = !hasGap && input.connected && totalCount === 0;

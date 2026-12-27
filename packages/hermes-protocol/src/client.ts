@@ -143,7 +143,7 @@ class SessionMergedError extends Error {
 /** An initial acquisition was refused because the requested session is unavailable. */
 export class SessionUnavailableError extends Error {
   constructor() {
-    super("Session is unavailable");
+    super("This chat is unavailable");
   }
 }
 const bridge =
@@ -657,7 +657,7 @@ export class CanonicalClient {
     id = this.aliases.get(id) ?? id;
     const session = this.sessions.get(id);
     if (!session || session.cancelled || generation !== this.generation || this.state !== "ready")
-      throw new Error("Session is unavailable");
+      throw new Error("This chat is unavailable");
     if (session.opening) return session.opening;
     if (session.rebuilding) await session.rebuilding;
     if (
@@ -666,7 +666,7 @@ export class CanonicalClient {
       this.state !== "ready" ||
       this.sessions.get(session.id) !== session
     )
-      throw new Error("Session is unavailable");
+      throw new Error("This chat is unavailable");
     if (session.opening) return session.opening;
     session.hold = [];
     const work = this.finishOpen(session);

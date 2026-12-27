@@ -677,7 +677,7 @@ describe("opsStore", () => {
     // Changed session/command expectation rejects without issuing RPC
     await expect(
       opsStore.stopProcess("p2", false, m.epoch, { expectedSessionId: "T" }),
-    ).rejects.toThrow("session changed");
+    ).rejects.toThrow("belongs to another chat");
     expect(m.request).not.toHaveBeenCalled();
 
     // 5. Force kill on p2 uses process.kill and preserves T:p3

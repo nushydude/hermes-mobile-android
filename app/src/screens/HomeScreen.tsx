@@ -816,7 +816,7 @@ function HomeContent({
         setSelected(null);
     } catch (e) {
       if (appManager.getEndpointEpoch() !== epoch || selectedRef.current !== target) return;
-      showError("Could not update session", e);
+      showError("Could not update chat", e);
     }
   }
   async function archive() {
@@ -830,7 +830,7 @@ function HomeContent({
       if (appManager.getEndpointEpoch() === epoch)
         setArchived({ text: `Archived “${title}”`, undo });
     } catch (e) {
-      if (appManager.getEndpointEpoch() === epoch) showError("Could not archive session", e);
+      if (appManager.getEndpointEpoch() === epoch) showError("Could not archive chat", e);
     }
   }
   return (
@@ -916,7 +916,7 @@ function HomeContent({
             onChangeText={changeSearch}
             placeholder="Find a chat"
             placeholderTextColor={colors.muted}
-            accessibilityLabel="Search sessions"
+            accessibilityLabel="Search chats"
             style={{
               flex: 1,
               minWidth: 0,
@@ -948,7 +948,7 @@ function HomeContent({
               accessibilityLabel={
                 value === "running" && state.connection !== "ready"
                   ? "Running, connect to check"
-                  : `${label}, ${counted(inventory.counts[value], "session")}`
+                  : `${label}, ${counted(inventory.counts[value], "chat")}`
               }
               onPress={() => {
                 actionHaptic();
@@ -1036,8 +1036,8 @@ function HomeContent({
               {found.length
                 ? filter === "all"
                   ? "Exact title results"
-                  : "Exact title results · all sessions"
-                : "No session found with that exact title."}
+                  : "Exact title results · all chats"
+                : "No chat found with that exact title."}
             </Text>
             {found.map((item) => (
               <Pressable
@@ -1270,7 +1270,7 @@ function HomeContent({
                         : appManager.openLocalRecovery(item.id, endpointEpoch)
                     ).catch((e) => {
                       if (appManager.getEndpointEpoch() === endpointEpoch)
-                        showError("Could not open session", e);
+                        showError("Could not open chat", e);
                     });
                   else void appManager.openSession(item.id).catch(() => {});
                 }}
@@ -1761,7 +1761,7 @@ function HomeContent({
       </Sheet>
       <Sheet
         visible={visible && !!selected}
-        title={renaming ? "Rename session" : "Session options"}
+        title={renaming ? "Rename chat" : "Chat options"}
         closeDisabled={renameBusy}
         onBack={renaming ? cancelRename : undefined}
         onClose={() => {
@@ -1789,7 +1789,7 @@ function HomeContent({
               >
                 <TextInput
                   ref={renameInput}
-                  accessibilityLabel="Session title"
+                  accessibilityLabel="Chat title"
                   autoFocus
                   editable={!renameBusy}
                   value={rename}
@@ -1808,7 +1808,7 @@ function HomeContent({
                 />
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Clear session title"
+                  accessibilityLabel="Clear chat title"
                   accessibilityState={{ disabled: renameBusy || !rename }}
                   disabled={renameBusy || !rename}
                   onPress={() => {
@@ -1852,7 +1852,7 @@ function HomeContent({
                       setRenaming(true);
                       setRename(title);
                       setRenameError(message);
-                    } else Alert.alert("Could not rename session", message);
+                    } else Alert.alert("Could not rename chat", message);
                   });
                 }}
               />
@@ -1883,7 +1883,7 @@ function HomeContent({
                   setSelected(null);
                   void work.catch((error) => {
                     if (appManager.getEndpointEpoch() === epoch)
-                      showError("Could not update session", error);
+                      showError("Could not update chat", error);
                   });
                 }}
               />
@@ -1901,8 +1901,8 @@ function HomeContent({
                   const generation = selectionGeneration.current,
                     epoch = endpointEpoch;
                   Alert.alert(
-                    "Delete session?",
-                    "This deletes the session and discards its unsent draft and attachments.",
+                    "Delete chat?",
+                    "This deletes the chat and discards its unsent draft and attachments.",
                     [
                       { text: "Cancel", style: "cancel" },
                       {

@@ -3260,10 +3260,12 @@ it("opens unlisted local work without gateway actions and accepts later exact lo
   expect(open).not.toHaveBeenCalled();
   expect(manager.getState().chats.orphan.localRecovery).toBe(true);
   expect(manager.getState().chats.orphan.sessionUnavailable).not.toBe(true);
-  await expect(manager.mutate("orphan", "rename", { title: "New" })).rejects.toThrow("local work");
+  await expect(manager.mutate("orphan", "rename", { title: "New" })).rejects.toThrow(
+    "only on this phone",
+  );
   await expect(manager.send("orphan", "Saved draft")).rejects.toThrow("unavailable");
   await expect(manager.request("session.interrupt", { session_id: "orphan" })).rejects.toThrow(
-    "local work",
+    "only on this phone",
   );
   expect(open).not.toHaveBeenCalled();
   expect(manager.getState().drafts.orphan).toBe("Saved draft");
@@ -4027,7 +4029,7 @@ describe("steer delivery", () => {
     const { manager, client } = await setup();
     const request = vi.spyOn(client, "request");
     client.getSession = () => undefined;
-    await expect(manager.steer("s", "steer text")).rejects.toThrow("Session is still syncing");
+    await expect(manager.steer("s", "steer text")).rejects.toThrow("This chat is still loading");
     expect(request).not.toHaveBeenCalled();
     manager.dispose();
   });
@@ -4069,12 +4071,12 @@ describe("steer delivery", () => {
     await manager.openSession("s");
     client.opts.onSessionUnavailable("s", { reason: "not_found", code: 4004 });
     await flush();
-    await expect(manager.steer("s", "steer text")).rejects.toThrow("This session is unavailable.");
+    await expect(manager.steer("s", "steer text")).rejects.toThrow("This chat is unavailable.");
     expect(request).not.toHaveBeenCalled();
     manager.setDraft("orphan", "Saved draft");
     await manager.openLocalRecovery("orphan", manager.getEndpointEpoch());
     await expect(manager.steer("orphan", "steer text")).rejects.toThrow(
-      "This session is unavailable.",
+      "This chat is unavailable.",
     );
     expect(request).not.toHaveBeenCalled();
     manager.dispose();
@@ -5922,7 +5924,7 @@ describe("AUD-601 authoritative cross-session approval and clarify", () => {
     };
     await expect(
       manager.respondApproval("s-unattached", "p1", "once", { revalidate: true }),
-    ).rejects.toThrow("execution generation");
+    ).rejects.toThrow("This chat is still loading");
     expect(sent).toHaveLength(0);
 
     // Resolved / missing prompt
