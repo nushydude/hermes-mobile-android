@@ -2,7 +2,7 @@
   "expo": {
     "name": "Hermes Mobile",
     "slug": "hermes-mobile",
-    "version": "0.4.3",
+    "version": "0.5.0",
     "scheme": "hermesmobile",
     "platforms": ["android", "web"],
     "orientation": "portrait",
@@ -10,7 +10,7 @@
     "userInterfaceStyle": "dark",
     "android": {
       "package": "net.taild39a23.hermesmobile",
-      "versionCode": 29,
+      "versionCode": 30,
       "adaptiveIcon": {
         "backgroundColor": "#141B1F",
         "foregroundImage": "./assets/android-icon-foreground.png",
