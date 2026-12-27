@@ -8,6 +8,7 @@ import {
 } from "../components/conversationModes";
 import { Sheet } from "../components/Sheet";
 import { ChatComposer, type Attachment, type ShownChat } from "../components/ChatComposer";
+import { DeliverySheet } from "../components/DeliverySheet";
 import { MessageActionSheet, type MessageActionTarget } from "../components/MessageActionSheet";
 import { lastOwnTurn, turnOf, type OwnTurn } from "../components/lastTurn";
 import {
@@ -538,16 +539,20 @@ function LocalMessage({
   value,
   sessionId,
   onActions,
+  onStatus,
   searchQuery = "",
   focused = false,
 }: {
   value: unknown;
   sessionId: string;
   onActions?: (target: MessageActionTarget) => void;
+  /** Shows what happened to the messages of this chat. */
+  onStatus?: () => void;
   searchQuery?: string;
   focused?: boolean;
 }) {
   const item = obj(value);
+  const status = localMessageStatusLabel(String(item.status));
   return (
     <Pressable
       {...(onActions &&
@@ -567,9 +572,18 @@ function LocalMessage({
         ...(focused ? { borderColor: colors.accent, borderWidth: 2 } : {}),
       }}
     >
-      <Text style={{ color: colors.ink, fontSize: 12, fontWeight: "700" }}>
-        {localMessageStatusLabel(String(item.status))}
-      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${status}. Delivery history`}
+        disabled={!onStatus}
+        hitSlop={{ top: 16, bottom: 14, left: 16, right: 16 }}
+        onPress={onStatus}
+      >
+        <Text style={{ color: colors.ink, fontSize: 12, fontWeight: "700" }}>
+          {status}
+          {onStatus ? " ›" : ""}
+        </Text>
+      </Pressable>
       {!!item.text && (
         <Text selectable={!onActions} style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>
           {highlightParts(String(item.text), searchQuery).map((part, index) => (
@@ -719,6 +733,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   const uploading = useIsUploading(visit);
   const [bottom, setBottom] = useState(true),
     [settings, setSettings] = useState(false),
+    [deliveriesOpen, setDeliveriesOpen] = useState(false),
     [changesOpen, setChangesOpen] = useState(false),
     [contextOpen, setContextOpen] = useState(false),
     [voice, setVoice] = useState<{
@@ -1018,6 +1033,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     setVoice(null);
     closeSettings();
     setChangesOpen(false);
+    setDeliveriesOpen(false);
     setContextOpen(false);
     setActionTarget(null);
     setFindOpen(false);
@@ -1382,6 +1398,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     findJump.cancel();
     follow.jump();
   };
+  const showDeliveries = useCallback(() => setDeliveriesOpen(true), []);
   const renderTimelineItem = useCallback(
     ({ item }: { item: TimelineItem | ActivityRow }) => {
       conversationDiagnostics.countRender("timeline_item");
@@ -1409,6 +1426,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             value={item.value}
             sessionId={id}
             onActions={onActions}
+            onStatus={showDeliveries}
             searchQuery={findOpen ? findQuery : ""}
             focused={findOpen && !!findQuery.trim() && item.key === findKey}
           />
@@ -1433,6 +1451,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
       showActivity,
       openVoice,
       onActions,
+      showDeliveries,
       onAnswered,
       findOpen,
       findQuery,
@@ -2244,6 +2263,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
         endpointEpoch={endpointEpoch}
         onClose={() => setContextOpen(false)}
       />
+      {deliveriesOpen && <DeliverySheet sessionId={id} onClose={() => setDeliveriesOpen(false)} />}
       <Sheet
         visible={settings}
         title="Chat settings"
@@ -2257,6 +2277,14 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
           {!!chat?.usage && !!formatUsage(chat.usage) && (
             <Text style={ui.muted}>{formatUsage(chat.usage)}</Text>
           )}
+          <Button
+            label="Delivery history"
+            secondary
+            onPress={() => {
+              closeSettings();
+              setDeliveriesOpen(true);
+            }}
+          />
           {(chat?.localMessages ?? []).some((message) => message.status === "completed") && (
             <>
               <Button

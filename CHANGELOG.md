@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Delivery history (BL-002):** Chat settings → **Delivery history**, or a tap on the state of a message, shows when each message from this phone was saved, sent and confirmed, and which one is safe to send again. When the connection drops at the wrong moment, the app says that the message may have arrived instead of guessing. A queued message that is cancelled no longer clears the answer that is still being written.
 - **Faster sending with long chats (BL-003):** Each small change wrote every chat on the phone to storage again. Now only the chat that changed is written, so the time to send a message no longer grows with the length of your chats.
 - **Proposal for a private signing key (BL-080):** The key of the Preview builds is the public debug key of Expo, so Android cannot tell an update by someone else from a real one. ADR 0016 proposes a private key and a change to it that keeps the data on the phone. Nothing changes until the owner decides.
 - **Skills with images (BL-129):** A skill or another `/command` now also works while images are attached. The images go with a skill or a command that sends a message, and stay in the draft for the others. Before, Hermes got the command as plain text and did nothing with it.

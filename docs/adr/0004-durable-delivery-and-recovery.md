@@ -30,6 +30,13 @@ chat list and the messages, activity and snapshot of each chat have rows of thei
 written in the same SQL statement as the main row, but only when they changed. Both saves before a
 submission stay.
 
+Each chat keeps what happened to the last 20 messages from this phone (**Delivery history**): saved,
+sent, sent again, no answer, confirmed, finished. A message or an edit counts as sent just before it
+leaves, and that is saved first, so that after a crash the phone never says that a message which may
+have arrived did not leave. A steer does not wait for that save, because the answer goes on; its text
+stays in the draft until Hermes has it. The app repeats a message only with its own ID. It never repeats a steer, which has
+no ID that Hermes could recognise, and it never repeats a message that Hermes itself lost track of.
+
 ## Alternatives
 
 An in-memory-only composer would lose work on process death. Retrying an ambiguous submission with a

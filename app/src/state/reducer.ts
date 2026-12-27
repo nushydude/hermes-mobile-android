@@ -1,5 +1,6 @@
 import type { GatewayEvent, Snapshot } from "@hermes-mobile/protocol";
 import type { ChatState, SessionRow } from "../types";
+import { FAILED, noteDelivery, STOPPED } from "./deliveries";
 import { modelNotice } from "./modelNotice";
 import { withDeadlines } from "./promptDeadline";
 
@@ -206,6 +207,11 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
             }
           : x,
       );
+    for (const id of new Set([receipt.submission_id, event.admission_id]))
+      if (typeof id === "string")
+        next = noteDelivery(next, id, "finished", {
+          detail: p.status === "interrupted" ? STOPPED : p.status === "error" ? FAILED : undefined,
+        });
   } else if (type === "session.replay_gap")
     next = { ...next, liveText: "", blocks: [], partialUnavailable: true, moaStatus: null };
   else if (type === "session.info") {

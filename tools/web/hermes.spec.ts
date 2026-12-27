@@ -3781,3 +3781,46 @@ test("holds a conversation by voice, with pauses, a refusal and an interruption"
     "Review the proposed layout",
   );
 });
+
+test("shows what became of each sent message and what is safe to do", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/?scenario=deliveries&offline");
+  await openDesign(page);
+  await page.getByRole("button", { name: "Waiting to send. Delivery history" }).click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByText("Delivery history", { exact: true })).toBeVisible();
+  const labels = [
+    "Waiting to be sent",
+    "Delivery unknown",
+    "Delivery unknown",
+    "Confirmed by Hermes",
+    "Hermes lost track of it",
+    "Finished",
+  ];
+  await expect(sheet.getByText(new RegExp(`^(${labels.join("|")})$`))).toHaveText(labels);
+  await expect(sheet.getByText("Saved on this phone")).toHaveCount(5);
+  await expect(sheet.getByText("Sent again, as the same message")).toHaveCount(1);
+  // Only the message that Hermes can recognise by its ID can be sent again.
+  await expect(sheet.getByRole("button", { name: /^Retry/ })).toHaveCount(1);
+  await expect(sheet.getByText(/The app does not repeat a steer/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+
+  await sheet.getByRole("button", { name: "Retry. Order the paper" }).click();
+  await expect(sheet.getByRole("button", { name: /^Retry/ })).toHaveCount(0);
+  await expect(sheet.getByText("Confirmed by Hermes", { exact: true })).toHaveCount(2);
+
+  const ask = sheet.getByRole("button", { name: "Ask Hermes about it. Book the room" });
+  await afterDoubleTapTime(page);
+  await ask.click();
+  const failed = page.getByRole("dialog").filter({ hasText: "Could not check this message" });
+  await failed.getByRole("button", { name: "OK" }).click();
+  await afterDoubleTapTime(page);
+  await ask.click();
+  await expect(ask).toHaveCount(0);
+  await expect(sheet.getByText("Finished", { exact: true })).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Close" }).last().click();
+  await page.getByRole("button", { name: /^Chat settings for/ }).click();
+  await page.getByRole("button", { name: "Delivery history", exact: true }).click();
+  await expect(page.getByRole("dialog").getByText("Finished", { exact: true })).toHaveCount(2);
+});

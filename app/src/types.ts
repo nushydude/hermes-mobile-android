@@ -16,6 +16,35 @@ export type SessionRow = Record<string, unknown> & {
   cwd?: string | null;
   last_active_at?: string | number | null;
 };
+export type DeliveryStep =
+  | "saved"
+  | "sent"
+  /** No answer came, so it may have arrived. */
+  | "unanswered"
+  | "confirmed"
+  /** Hermes said no. */
+  | "refused"
+  /** Stays on the phone because of another problem. */
+  | "held"
+  | "steered"
+  /** Hermes could not steer with it, so it went as a message. */
+  | "resent"
+  | "discarded"
+  | "withdrawn"
+  /** Hermes no longer knows whether it ran. */
+  | "lost"
+  | "finished";
+/** What happened to a message that this phone sent. */
+export interface Delivery {
+  /** The submission ID. A steer has none, so it gets an ID that only the phone knows. */
+  id: string;
+  kind: "message" | "edit" | "steer";
+  /** The beginning of the text. */
+  text: string;
+  images?: number;
+  admission_id?: string;
+  steps: Array<{ step: DeliveryStep; at: number; detail?: string }>;
+}
 export interface ChatState {
   draftAttachments?: Array<{ uri: string; path: string; mime: string }>;
   importedShareIds?: string[];
@@ -70,6 +99,8 @@ export interface ChatState {
     redacted: boolean;
   }>;
   reviewSummaries?: Array<{ id: string; text: string }>;
+  /** The last messages from this phone, oldest first. */
+  deliveries?: Delivery[];
   btwReplies?: Array<{
     id: string;
     text: string;

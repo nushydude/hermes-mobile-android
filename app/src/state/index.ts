@@ -15,6 +15,7 @@ import {
 import type {
   AppState,
   ChatState,
+  DeliveryStep,
   QueuedDraft,
   QueuedEdit,
   SecureRequest,
@@ -36,6 +37,15 @@ import { ImageReads } from "./imageReads";
 import { modelNotice, type ModelNotice } from "./modelNotice";
 import { savedChats } from "./savedChats";
 import { chatRowOrigin, chatRowRange, joinChats, splitChats } from "./chatRows";
+import {
+  endWithoutAnswer,
+  joinDeliveries,
+  mayHaveArrived,
+  noteDelivery,
+  receiptStep,
+  startDelivery,
+  withoutDelivery,
+} from "./deliveries";
 import { queuedEditRefusal, savedQueuedDrafts, withAcceptedEdit } from "./queuedEdits";
 import { unsentWork, type UnsentWork } from "./unsentWork";
 import { alertSecureRequest, notifyEvent, reconcileSnapshot } from "../notifications";
@@ -207,6 +217,8 @@ function restorePosition<T extends { submission_id: string; enqueue_order: numbe
 const id = randomUUID;
 
 export const IMAGE_TOO_LARGE = "Image too large";
+const PARTLY_REFUSED =
+  "Hermes refused it now, but it may have arrived before. Retry does not send it twice.";
 /** The waits before another try of a chat that the gateway refused, or did not answer for. */
 const LATER_TRIES_MS = [5_000, 30_000, 120_000, 300_000];
 /** How long to wait for Hermes to say what the last turn is, and to take it back. */
@@ -1482,6 +1494,8 @@ export class AppManager {
   private makeClient(credentials: Credentials) {
     let active = false;
     let dialTimer: DiagnosticTimer | null = null;
+    /** Submissions that were saved as sent and are about to leave. */
+    const handedOver = new Set<string>();
     const client = new CanonicalClient({
       clientIdentity: { name: "hermes-mobile", version: buildVersion },
       baseUrl: credentials.origin,
@@ -1539,6 +1553,16 @@ export class AppManager {
       onEvent: (event) => {
         if (this.client !== client || !active) return;
         if (this.isCoveredBySnapshot(event)) return;
+        const end = endWithoutAnswer(event);
+        if (end && event.session_id && event.admission_id) {
+          this.note(event.session_id, event.admission_id, end);
+          for (const listener of this.voiceListeners) {
+            try {
+              listener(event);
+            } catch {}
+          }
+          return;
+        }
         if (event.type === "message.complete" && event.session_id) {
           const submission =
             asObject(asObject(event.payload).persisted_turn).submission_id ??
@@ -1607,10 +1631,16 @@ export class AppManager {
         if (this.client !== client || !active) throw new Error("Gateway changed");
         if (!this.state.outbox.some((x) => x.submission_id === submission.submission_id))
           throw new Error("Submission is no longer queued");
+        // Saved before it leaves: after a crash the phone must not say that it never left.
+        this.note(submission.session_id, submission.submission_id, "sent");
+        handedOver.add(submission.submission_id);
         await this.persist();
       },
       onSubmitSent: (submission) => {
         if (this.client !== client || !active) return;
+        // The client sends again when no answer comes.
+        if (!handedOver.delete(submission.submission_id))
+          this.note(submission.session_id, submission.submission_id, "sent");
         const trace = this.diagnosticSubmissions.get(submission.submission_id);
         if (trace) conversationDiagnostics.mark(trace.trace, "submit_sent");
       },
@@ -1626,18 +1656,23 @@ export class AppManager {
         this.update({
           chats: {
             ...this.state.chats,
-            [submission.session_id]: {
-              ...chat,
-              localMessages: (chat.localMessages ?? []).map((x) =>
-                x.submission_id === submission.submission_id
-                  ? {
-                      ...x,
-                      status: "accepted",
-                      ...(typeof admission === "string" ? { admission_id: admission } : {}),
-                    }
-                  : x,
-              ),
-            },
+            [submission.session_id]: noteDelivery(
+              {
+                ...chat,
+                localMessages: (chat.localMessages ?? []).map((x) =>
+                  x.submission_id === submission.submission_id
+                    ? {
+                        ...x,
+                        status: "accepted",
+                        ...(typeof admission === "string" ? { admission_id: admission } : {}),
+                      }
+                    : x,
+                ),
+              },
+              submission.submission_id,
+              "confirmed",
+              { admission_id: admission },
+            ),
           },
           outbox: this.state.outbox.filter((x) => x.submission_id !== submission.submission_id),
         });
@@ -1833,6 +1868,7 @@ export class AppManager {
           ...(source &&
             source !== target && {
               btwReplies: joinReplies(source.btwReplies, target.btwReplies),
+              deliveries: joinDeliveries(source.deliveries, target.deliveries),
               riskAlerts: joinEntries(source.riskAlerts, target.riskAlerts).slice(-20),
               reviewSummaries: joinEntries(source.reviewSummaries, target.reviewSummaries).slice(
                 -10,
@@ -1938,6 +1974,20 @@ export class AppManager {
   }
   private unsent = () =>
     [...this.state.outbox, ...this.state.queuedEdits].filter((item) => !item.error);
+  /** Adds to the delivery history of a message, by its submission or admission ID. */
+  private note(
+    sessionId: string,
+    messageId: string,
+    step: DeliveryStep,
+    more?: { detail?: string; admission_id?: unknown },
+  ) {
+    const chat = this.state.chats[sessionId];
+    if (!chat) return;
+    const noted = noteDelivery(chat, messageId, step, more);
+    if (noted === chat) return;
+    this.update({ chats: { ...this.state.chats, [sessionId]: noted } });
+    this.scheduleCache();
+  }
   private hasUnsent = (sessionId: string) =>
     this.unsent().some((item) => item.session_id === sessionId);
   private async settleMutations() {
@@ -1951,15 +2001,25 @@ export class AppManager {
   private async markUnsent(
     which: (item: { session_id: string; submission_id: string }) => boolean,
     refusal: { error: string; reason?: string },
+    step: DeliveryStep,
   ) {
-    const failed = new Set(
+    const failed = new Map(
       this.unsent()
         .filter(which)
-        .map((item) => item.submission_id),
+        .map((item) => [item.submission_id, refusal]),
     );
     const mark = <T extends { submission_id: string }>(items: T[]) =>
-      items.map((item) => (failed.has(item.submission_id) ? { ...item, ...refusal } : item));
+      items.map((item) => ({ ...item, ...failed.get(item.submission_id) }));
     const chats = { ...this.state.chats };
+    for (const { session_id, submission_id } of this.unsent()) {
+      if (!failed.has(submission_id) || !chats[session_id]) continue;
+      const noted = noteDelivery(chats[session_id], submission_id, step, { detail: refusal.error });
+      chats[session_id] = noted;
+      const delivery = noted.deliveries?.find((entry) => entry.id === submission_id);
+      // Hermes can refuse the second copy after a restart without a look for the first.
+      if (step === "refused" && delivery && mayHaveArrived(delivery))
+        failed.set(submission_id, { error: PARTLY_REFUSED });
+    }
     for (const { session_id, submission_id } of this.state.outbox) {
       if (!failed.has(submission_id)) continue;
       this.version(`outbox:${submission_id}`);
@@ -2088,9 +2148,11 @@ export class AppManager {
             this.reportHistoryOpenFailure(client, session_id, revision);
             this.markWithoutUpdates(session_id, true);
             if (!this.tryChatLater(session_id))
-              await this.markUnsent((item) => item.session_id === session_id, {
-                error: "Hermes could not open this chat.",
-              });
+              await this.markUnsent(
+                (item) => item.session_id === session_id,
+                { error: "Hermes could not open this chat." },
+                "held",
+              );
             continue;
           }
           if (snapshot.session_id !== selected.item.session_id) {
@@ -2113,6 +2175,11 @@ export class AppManager {
             this.answered(session_id);
           } else {
             const { session_id, submission_id, admission_id, text, attachments } = current.item;
+            // Saved before it leaves, as a message is.
+            this.note(session_id, submission_id, "sent");
+            await this.persist();
+            if (this.client !== client || this.endpointEpoch !== epoch) return;
+            if (!this.state.queuedEdits.includes(current.item)) continue;
             const receipt = await client.request("prompt.replace_queued", {
               session_id,
               submission_id,
@@ -2131,7 +2198,17 @@ export class AppManager {
                 ? {
                     chats: {
                       ...this.state.chats,
-                      [session_id]: withAcceptedEdit(chat, current.item, receipt),
+                      [session_id]: noteDelivery(
+                        noteDelivery(
+                          withAcceptedEdit(chat, current.item, receipt),
+                          admission_id,
+                          "withdrawn",
+                          { detail: "Your edit took its place." },
+                        ),
+                        submission_id,
+                        "confirmed",
+                        { admission_id: asObject(receipt).admission_id },
+                      ),
                     },
                   }
                 : {}),
@@ -2165,13 +2242,19 @@ export class AppManager {
               this.unsent().some((item) => item.submission_id === submission_id) &&
               !this.tryChatLater(session_id)
             ) {
-              await this.markUnsent((item) => item.submission_id === submission_id, {
-                error:
-                  "The gateway did not confirm it, so it may have arrived. Retry does not send it twice.",
-              });
-              await this.markUnsent((item) => item.session_id === session_id, {
-                error: "The message before it was not confirmed, so this one was not sent.",
-              });
+              await this.markUnsent(
+                (item) => item.submission_id === submission_id,
+                {
+                  error:
+                    "The gateway did not confirm it, so it may have arrived. Retry does not send it twice.",
+                },
+                "unanswered",
+              );
+              await this.markUnsent(
+                (item) => item.session_id === session_id,
+                { error: "The message before it was not confirmed, so this one was not sent." },
+                "held",
+              );
             }
             continue;
           }
@@ -2185,6 +2268,7 @@ export class AppManager {
             selected.kind === "submit"
               ? { error: "The gateway rejected this message. Copy it to the draft or discard it." }
               : queuedEditRefusal(error),
+            "refused",
           );
         }
       }
@@ -2458,12 +2542,21 @@ export class AppManager {
         if (this.client !== client) return;
         if (receipt.status === "terminal") {
           const chat = this.state.chats[sessionId] ?? emptyChat();
-          this.setChat(sessionId, {
-            ...chat,
-            localMessages: chat.localMessages.map((x) =>
-              x.submission_id === local.submission_id ? { ...x, status: "completed" } : x,
+          const { step, detail } = receiptStep(receipt);
+          this.setChat(
+            sessionId,
+            noteDelivery(
+              {
+                ...chat,
+                localMessages: chat.localMessages.map((x) =>
+                  x.submission_id === local.submission_id ? { ...x, status: "completed" } : x,
+                ),
+              },
+              local.submission_id,
+              step,
+              { detail },
             ),
-          });
+          );
         }
       } catch {
         /* Keep the accepted copy when receipt evidence is unavailable. */
@@ -3242,14 +3335,20 @@ export class AppManager {
           captured.version === draftVersion &&
           captured.text === (previousDraft ?? "")
         : previousDraft === text);
-    const chat = {
-      ...previousChat,
-      draftAttachments: (previousChat.draftAttachments ?? []).filter((a) => !sentPaths.has(a.path)),
-      localMessages: [
-        ...(previousChat.localMessages ?? []),
-        { ...submission, status: "pending" as const },
-      ],
-    };
+    const chat = startDelivery(
+      {
+        ...previousChat,
+        draftAttachments: (previousChat.draftAttachments ?? []).filter(
+          (a) => !sentPaths.has(a.path),
+        ),
+        localMessages: [
+          ...(previousChat.localMessages ?? []),
+          { ...submission, status: "pending" as const },
+        ],
+      },
+      { id: submission.submission_id, kind: "message", text, images: attachments?.length },
+      "saved",
+    );
     this.update({
       chats: { ...this.state.chats, [sessionId]: chat },
       outbox: [...this.state.outbox, submission],
@@ -3268,7 +3367,10 @@ export class AppManager {
         chats: {
           ...this.state.chats,
           [sessionId]: {
-            ...(this.state.chats[sessionId] ?? previousChat),
+            ...withoutDelivery(
+              this.state.chats[sessionId] ?? previousChat,
+              submission.submission_id,
+            ),
             localMessages: (this.state.chats[sessionId]?.localMessages ?? []).filter(
               (x) => x.submission_id !== submission.submission_id,
             ),
@@ -4142,6 +4244,19 @@ export class AppManager {
       if (typeof generation !== "number" || !Number.isInteger(generation)) {
         throw new Error("Session is still syncing. Wait a moment and try steering again.");
       }
+      // Nothing repeats a steer, because Hermes cannot tell the second one from the first.
+      const steerId = id();
+      const chat = this.state.chats[sessionId];
+      if (chat)
+        this.setChat(
+          sessionId,
+          startDelivery(chat, { id: steerId, kind: "steer", text: trimmed }, "sent"),
+        );
+      // The answer goes on, so the steer does not wait for this.
+      void this.persist().catch(() => {});
+      const note = (step: DeliveryStep, detail?: string) => {
+        if (epoch === this.endpointEpoch) this.note(sessionId, steerId, step, { detail });
+      };
       let result: Record<string, unknown> | null;
       try {
         result = await this.request<Record<string, unknown> | null>("session.steer", {
@@ -4152,6 +4267,7 @@ export class AppManager {
       } catch (error) {
         this.assertEndpointEpoch(epoch);
         if (isUndeliveredCorrectionRefusal(error)) {
+          note("resent");
           await this.send(
             sessionId,
             trimmed,
@@ -4161,14 +4277,18 @@ export class AppManager {
           if (captured) this.replaceCapturedDraft(sessionId, captured, "");
           return { status: "rejected", delivered: false };
         }
+        if (error instanceof JsonRpcGatewayError) note("refused");
+        else note("unanswered");
         throw error;
       }
       this.assertEndpointEpoch(epoch);
       if (result?.status === "queued" || result?.status === "redirected") {
+        note("steered");
         if (captured) this.replaceCapturedDraft(sessionId, captured, "");
         return result;
       }
       if (result?.status === "rejected" && result.delivered === false) {
+        note("resent");
         await this.send(
           sessionId,
           trimmed,
@@ -4178,6 +4298,7 @@ export class AppManager {
         if (captured) this.replaceCapturedDraft(sessionId, captured, "");
         return result;
       }
+      note("unanswered");
       throw new Error("Steer delivery is uncertain. Your draft was kept.");
     } finally {
       release?.();
@@ -4190,10 +4311,39 @@ export class AppManager {
       admission_id: admissionId,
     });
     const { status, outcome } = asObject(receipt);
-    return status === "started" || outcome === "interrupted";
+    const started = status === "started" || outcome === "interrupted";
+    // The end of an answer that had started comes with an event.
+    if (!started) this.note(sessionId, admissionId, "withdrawn");
+    return started;
   };
-  steerQueued = (sessionId: string, admissionId: string) =>
-    this.request("prompt.steer_queued", { session_id: sessionId, admission_id: admissionId });
+  steerQueued = async (sessionId: string, admissionId: string) => {
+    const receipt = await this.request("prompt.steer_queued", {
+      session_id: sessionId,
+      admission_id: admissionId,
+    });
+    this.note(sessionId, admissionId, "steered");
+    return receipt;
+  };
+  /** Lets the queue go on after a message that Hermes lost track of. The message does not run again. */
+  discardUnknown = async (sessionId: string, admissionId: string, generation: unknown) => {
+    await this.request("prompt.resolve_unknown", {
+      session_id: sessionId,
+      admission_id: admissionId,
+      execution_generation: generation,
+    });
+    this.note(sessionId, admissionId, "discarded", {
+      detail: "It may have run in part before that. It does not run again.",
+    });
+  };
+  /** Asks Hermes what became of a message that it confirmed. */
+  checkDelivery = async (sessionId: string, admissionId: string) => {
+    const receipt = await this.request("prompt.receipt", {
+      session_id: sessionId,
+      admission_id: admissionId,
+    });
+    const { step, detail } = receiptStep(asObject(receipt));
+    this.note(sessionId, admissionId, step, { detail });
+  };
   replaceQueued = (sessionId: string, admissionId: string, text: string) =>
     this.queueForEndpoint(() => this.replaceQueuedWork(sessionId, admissionId, text));
   /** Open a queued message in the composer. An edit that is already open is kept. */
@@ -4269,10 +4419,14 @@ export class AppManager {
       this.update({
         queuedEdits: this.state.queuedEdits.filter((x) => x.submission_id !== submissionId),
       });
+      this.note(old.session_id, submissionId, "discarded", {
+        detail: "You sent it as a new message instead.",
+      });
       try {
         await this.sendWork(old.session_id, old.text, undefined, true);
       } catch (error) {
         this.update({ queuedEdits: restorePosition(this.state.queuedEdits, old) });
+        this.note(old.session_id, submissionId, "held", { detail: old.error });
         try {
           await this.persist();
         } catch {}
@@ -4310,12 +4464,30 @@ export class AppManager {
       (x) => x.error && x.session_id === sessionId && x.admission_id === admissionId,
     );
     for (const old of superseded) this.version(`edit:${old.submission_id}`);
+    const before = this.state.chats[sessionId];
     this.update({
       queuedEdits: [...this.state.queuedEdits.filter((x) => !superseded.includes(x)), edit],
+      ...(before && {
+        chats: {
+          ...this.state.chats,
+          [sessionId]: startDelivery(
+            before,
+            { id: edit.submission_id, kind: "edit", text, images: images?.length },
+            "saved",
+          ),
+        },
+      }),
     });
+    for (const old of superseded)
+      this.note(sessionId, old.submission_id, "discarded", {
+        detail: "A newer edit took its place.",
+      });
     try {
       await this.persist();
     } catch (error) {
+      this.note(sessionId, edit.submission_id, "discarded", {
+        detail: "The phone could not save it.",
+      });
       this.update({
         queuedEdits: superseded.reduce(
           (list, old) => restorePosition(list, old),
@@ -4359,12 +4531,16 @@ export class AppManager {
         ? {
             chats: {
               ...this.state.chats,
-              [item.session_id]: {
-                ...chat,
-                localMessages: (chat.localMessages ?? []).filter(
-                  (x) => x.submission_id !== submissionId,
-                ),
-              },
+              [item.session_id]: noteDelivery(
+                {
+                  ...chat,
+                  localMessages: (chat.localMessages ?? []).filter(
+                    (x) => x.submission_id !== submissionId,
+                  ),
+                },
+                submissionId,
+                "discarded",
+              ),
             },
           }
         : {}),
@@ -4378,10 +4554,15 @@ export class AppManager {
           ? {
               chats: {
                 ...this.state.chats,
-                [item.session_id]: {
-                  ...current,
-                  localMessages: restorePosition(current.localMessages ?? [], local),
-                },
+                [item.session_id]: noteDelivery(
+                  {
+                    ...current,
+                    localMessages: restorePosition(current.localMessages ?? [], local),
+                  },
+                  submissionId,
+                  item.error ? "held" : "saved",
+                  { detail: item.error },
+                ),
               },
             }
           : {}),
@@ -4432,6 +4613,7 @@ export class AppManager {
       chats: nextChats,
       outbox: this.state.outbox.map((x) => (x.submission_id === submissionId ? pending : x)),
     });
+    this.note(old.session_id, submissionId, "saved");
     try {
       await this.persist();
     } catch (error) {
@@ -4470,9 +4652,11 @@ export class AppManager {
     this.update({
       queuedEdits: this.state.queuedEdits.filter((x) => x.submission_id !== submissionId),
     });
+    this.note(old.session_id, submissionId, "discarded");
     const restore = () => {
       this.version(key);
       this.update({ queuedEdits: restorePosition(this.state.queuedEdits, old) });
+      this.note(old.session_id, submissionId, old.error ? "held" : "saved", { detail: old.error });
     };
     try {
       await this.persist();
@@ -4506,6 +4690,7 @@ export class AppManager {
         x.submission_id === submissionId ? pending : x,
       ),
     });
+    this.note(old.session_id, submissionId, "saved");
     try {
       await this.persist();
     } catch (error) {

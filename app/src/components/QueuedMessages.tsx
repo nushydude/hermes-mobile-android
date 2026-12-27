@@ -205,13 +205,11 @@ export function QueuedMessages({
                           style: "destructive",
                           onPress: () =>
                             void appManager
-                              .request("prompt.resolve_unknown", {
-                                session_id: sessionId,
-                                admission_id: admission,
-                                execution_generation:
-                                  prompt.execution_generation ??
-                                  chat?.snapshot?.execution_generation,
-                              })
+                              .discardUnknown(
+                                sessionId,
+                                admission,
+                                prompt.execution_generation ?? chat?.snapshot?.execution_generation,
+                              )
                               .catch(report("Could not resolve prompt")),
                         },
                       ],

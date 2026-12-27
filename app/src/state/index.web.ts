@@ -1,11 +1,12 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
-import type { AppState, ChatState, SecureRequest } from "../types";
+import type { AppState, ChatState, Delivery, DeliveryStep, SecureRequest } from "../types";
 import type { AnswerOutcome } from "../components/agentRequest";
 import type { CompletionEvent } from "../components/voiceCorrelation";
 import { SEARCH_LIMIT } from "../components/chatRow";
 import { withCommandResult } from "../components/commandResult";
 import { lastOwnTurn, MOVED_ON, sameTurn, withoutTurn, type OwnTurn } from "../components/lastTurn";
 import type { GatewayEvent } from "@hermes-mobile/protocol";
+import { noteDelivery } from "./deliveries";
 import { modelNotice, type ModelNotice } from "./modelNotice";
 import { appendActivity, emptyChat, reduceEvent } from "./reducer";
 import { savedChats } from "./savedChats";
@@ -314,6 +315,57 @@ if (scenario === "queued-edit") {
           ...(options.has("unknown")
             ? [{ ...queued("q9", "Tell the team"), status: "unknown" }]
             : []),
+        ],
+      },
+    },
+  };
+}
+if (scenario === "deliveries") {
+  const at = new Date();
+  const steps = (...names: DeliveryStep[]) =>
+    names.map((step, n) => ({ step, at: at.setHours(9, n) }));
+  const message = (id: string, text: string, ...names: DeliveryStep[]): Delivery => ({
+    id,
+    kind: "message",
+    text,
+    admission_id: `admission-${id}`,
+    steps: steps(...names),
+  });
+  const outbox = [
+    {
+      session_id: "design",
+      submission_id: "unsure",
+      text: "Order the paper",
+      error:
+        "The gateway did not confirm it, so it may have arrived. Retry does not send it twice.",
+      enqueue_order: 1,
+    },
+    { session_id: "design", submission_id: "waiting", text: "Print the plan", enqueue_order: 2 },
+  ];
+  state = {
+    ...state,
+    connection: options.has("away") ? "offline" : "ready",
+    outbox,
+    chats: {
+      ...state.chats,
+      design: {
+        ...emptyChat(),
+        messages: [{ role: "user", text: "Let's review the design.", row_id: 1 }],
+        pending: [{ admission_id: "admission-lost", status: "unknown", text: "Tell the team" }],
+        localMessages: [
+          { ...outbox[0], status: "failed" as const },
+          { ...outbox[1], status: "pending" as const },
+        ],
+        deliveries: [
+          message("done", "Draft the agenda", "saved", "sent", "confirmed", "finished"),
+          message("lost", "Tell the team", "saved", "sent", "confirmed"),
+          message("running", "Book the room", "saved", "sent", "sent", "confirmed"),
+          { id: "steer", kind: "steer", text: "Use blue", steps: steps("sent", "unanswered") },
+          {
+            ...message("unsure", "Order the paper", "saved", "sent", "unanswered"),
+            admission_id: undefined,
+          },
+          { ...message("waiting", "Print the plan", "saved"), admission_id: undefined },
         ],
       },
     },
@@ -1075,11 +1127,6 @@ export const appManager = {
   request: async <T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> => {
     const answer = gateway?.request(method, params);
     if (answer !== undefined) return answer as T;
-    if (scenario === "queued-edit" && method === "prompt.resolve_unknown") {
-      globalThis.dispatchEvent(new CustomEvent("hermes-fixture-resolve", { detail: params }));
-      setQueue((pending) => pending.filter((row) => row.admission_id !== params?.admission_id));
-      return {} as T;
-    }
     if (scenario === "since-you-left") {
       if (method === "subagent.roster") {
         return {
@@ -1609,7 +1656,36 @@ export const appManager = {
     setQueue((pending) => [...pending, queued(`new-${++nextSubmission}`, draft.text)]);
   },
   sendQueuedEditAsNew: unavailable,
-  retryOutbox: unavailable,
+  retryOutbox: async (id: string) => {
+    if (scenario !== "deliveries") return unavailable();
+    // The gateway knows the message, so it only confirms it.
+    const item = state.outbox.find((row) => row.submission_id === id)!;
+    const chat = state.chats[item.session_id];
+    const localMessages = chat.localMessages.map((row) =>
+      row.submission_id === id ? { ...row, status: "accepted" as const } : row,
+    );
+    let noted = noteDelivery({ ...chat, localMessages }, id, "saved");
+    for (const step of ["sent", "confirmed"] as const) noted = noteDelivery(noted, id, step);
+    update({
+      outbox: state.outbox.filter((row) => row !== item),
+      chats: { ...state.chats, [item.session_id]: noted },
+    });
+  },
+  checkDelivery: async (sessionId: string, admissionId: string): Promise<void> => {
+    if (scenario !== "deliveries" || unreachable()) return unavailable();
+    const chat = noteDelivery(state.chats[sessionId], admissionId, "finished");
+    update({ chats: { ...state.chats, [sessionId]: chat } });
+  },
+  discardUnknown: async (
+    session_id: string,
+    admission_id: string,
+    execution_generation: unknown,
+  ): Promise<void> => {
+    if (scenario !== "queued-edit") return unavailable();
+    const detail = { session_id, admission_id, execution_generation };
+    globalThis.dispatchEvent(new CustomEvent("hermes-fixture-resolve", { detail }));
+    setQueue((pending) => pending.filter((row) => row.admission_id !== admission_id));
+  },
   retryQueuedEdit: unavailable,
   steer: async (sessionId: string, text: string, captured?: CapturedDraft) => {
     if (scenario !== "steer") return unavailable();
