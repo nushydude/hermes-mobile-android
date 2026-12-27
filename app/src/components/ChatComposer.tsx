@@ -512,6 +512,17 @@ export function ChatComposer({
     }
   }
   const canStop = !!chat?.running && connection === "ready";
+  const stop = async () => {
+    try {
+      if ((await appManager.stop(id))?.hold_stored === false)
+        Alert.alert(
+          "The queue is paused for now",
+          "Hermes could not save the pause. If it restarts on the PC, the queued messages run.",
+        );
+    } catch (error) {
+      showError("Could not stop", error);
+    }
+  };
   // What was added last, and what belongs to the input, is at the end. Only the result of a command
   // is read from its first line, so it stays there until the owner types again.
   const showNewest = () =>
@@ -835,9 +846,7 @@ export function ChatComposer({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Stop turn"
-                onPress={singleTap(
-                  () => void appManager.stop(id).catch((e) => showError("Could not stop", e)),
-                )}
+                onPress={singleTap(() => void stop())}
                 style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
               >
                 <Ionicons name="stop-circle-outline" size={28} color={colors.danger} />

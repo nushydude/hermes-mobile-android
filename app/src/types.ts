@@ -24,6 +24,8 @@ export interface ChatState {
   blocks: GatewayEvent[];
   prompts: unknown[];
   pending: unknown[];
+  /** A Stop holds the queued messages back. Absent when the gateway cannot do that. */
+  queueHeld?: boolean;
   usage: unknown;
   running: boolean;
   localMessages: Array<{

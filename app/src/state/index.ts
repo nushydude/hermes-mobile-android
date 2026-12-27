@@ -3985,11 +3985,30 @@ export class AppManager {
       this.setDraft(sessionId, replacement);
     }
   };
-  stop = (sessionId: string) =>
-    this.request("session.interrupt", {
+  /**
+   * Stops the turn. `hold_queue` says that a person asked for it, so Hermes also pauses the goal and the
+   * queued messages. A gateway that cannot hold them refuses the field.
+   */
+  stop = async (sessionId: string): Promise<{ hold_stored?: boolean } | null> => {
+    const params = {
       session_id: sessionId,
       execution_generation: this.generation(sessionId),
-    });
+    };
+    const plain = () => this.request<{ hold_stored?: boolean } | null>("session.interrupt", params);
+    if (this.state.chats[sessionId]?.queueHeld === undefined) return plain();
+    const epoch = this.endpointEpoch;
+    try {
+      return await this.request("session.interrupt", { ...params, hold_queue: true });
+    } catch (error) {
+      // What the chat says about the queue can be from before Hermes went back to an older version.
+      if (asObject(asObject(error).data).reason !== "invalid_params") throw error;
+      this.assertEndpointEpoch(epoch);
+      return plain();
+    }
+  };
+  /** Lets the queued messages run that a Stop holds back. */
+  resumeQueue = (sessionId: string) =>
+    this.request("prompt.resume_queue", { session_id: sessionId });
   steer = async (sessionId: string, text: string, captured?: CapturedDraft) => {
     const trimmed = text.trim();
     if (!trimmed) throw new Error("Enter a message before steering.");

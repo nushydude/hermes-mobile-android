@@ -6870,6 +6870,55 @@ describe("taking back the last turn", () => {
     await expect(manager.undoLastTurn("s", turn)).rejects.toThrow("has just changed");
     expect(client.mutate).not.toHaveBeenCalled();
   });
+  it("holds the queue with a Stop, and only on a gateway that can do that", async () => {
+    const { manager, client, chat } = await opened();
+    const sent: unknown[] = [];
+    manager.request = vi.fn(async (method: string, params: unknown) => {
+      sent.push([method, params]);
+    }) as any;
+    const held = () => manager.getState().chats.s.queueHeld;
+    const info = (payload: object) => {
+      client.opts.onEvent({ type: "session.info", session_id: "s", payload });
+      (manager as any).flushEvents();
+    };
+    const stopped = { session_id: "s", execution_generation: 1 };
+
+    expect(held()).toBeUndefined();
+    await manager.stop("s");
+    expect(sent.pop()).toEqual(["session.interrupt", stopped]);
+
+    chat.more = { queue_held: false };
+    await client.openSession("s");
+    await manager.stop("s");
+    expect(sent.pop()).toEqual(["session.interrupt", { ...stopped, hold_queue: true }]);
+
+    // The phone still has the answer of a newer Hermes.
+    const refuse = (reason: string) =>
+      vi.mocked(manager.request).mockImplementationOnce(async () => {
+        throw Object.assign(new Error(reason), { data: { reason } });
+      });
+    refuse("invalid_params");
+    await manager.stop("s");
+    expect(sent.splice(0)).toEqual([["session.interrupt", stopped]]);
+    refuse("stale_generation");
+    await expect(manager.stop("s")).rejects.toThrow("stale_generation");
+    expect(sent).toEqual([]);
+
+    info({ queue_held: true });
+    expect(held()).toBe(true);
+    info({ title: "Renamed" });
+    expect(held()).toBe(true);
+    await manager.resumeQueue("s");
+    expect(sent.pop()).toEqual(["prompt.resume_queue", { session_id: "s" }]);
+    info({ queue_held: false });
+    expect(held()).toBe(false);
+
+    // An older Hermes after a downgrade.
+    chat.more = {};
+    await client.openSession("s");
+    expect(held()).toBeUndefined();
+    manager.dispose();
+  });
   it("says whether a cancelled message had started", async () => {
     const { manager } = await opened();
     const cancel = (receipt: object) => {

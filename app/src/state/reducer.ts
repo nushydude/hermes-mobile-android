@@ -131,6 +131,7 @@ export function snapshotChat(
     snapshot: leanSnapshot as Snapshot,
     messages: rows,
     pending: Array.isArray(s.pending) ? s.pending : [],
+    queueHeld: typeof s.queue_held === "boolean" ? s.queue_held : undefined,
     prompts: Array.isArray(s.prompts) ? withDeadlines(s.prompts, previous.prompts ?? []) : [],
     running: !!s.running,
     usage: obj(s.info).usage ?? previous.usage,
@@ -208,6 +209,7 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
       next.snapshot = { ...next.snapshot, info: { ...obj(next.snapshot.info), ...p } };
     if (typeof p.running === "boolean") next.running = p.running;
     if (Array.isArray(p.pending)) next.pending = p.pending;
+    if (typeof p.queue_held === "boolean") next.queueHeld = p.queue_held;
     if (Array.isArray(p.prompts)) next.prompts = withDeadlines(p.prompts, next.prompts);
   } else if (type === "session.usage") next.usage = p;
   else if (type === "approval.request" || type === "clarify.request")

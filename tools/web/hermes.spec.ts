@@ -1843,6 +1843,31 @@ test("editing a queued message replaces it and keeps the draft", async ({ page }
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
+test("Stop pauses the queue, and one tap resumes it", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/?scenario=queued-edit&offline&unsaved");
+  await openDesign(page);
+  const resume = page.getByRole("button", { name: "Resume queue" });
+  const dialog = page.getByRole("dialog");
+  await expect(page.getByText("Queued: Draft the agenda")).toBeVisible();
+  await expect(resume).toHaveCount(0);
+  await page.getByRole("button", { name: "Stop turn" }).click();
+  await expect(dialog).toContainText("If it restarts on the PC, the queued messages run.");
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await expect(page.getByText(/^The queue is paused after a Stop\. These messages/)).toBeVisible();
+  await expect(page.getByText("Queued: Draft the agenda")).toBeVisible();
+
+  await afterDoubleTapTime(page);
+  await resume.click();
+  await expect(dialog.getByRole("heading", { name: "Could not resume" })).toBeVisible();
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await afterDoubleTapTime(page);
+  await resume.click();
+  await expect(resume).toHaveCount(0);
+  await expect(page.getByText("Queued: Draft the agenda")).toHaveCount(0);
+  await expect(page.getByText("Queued: Book the room")).toBeVisible();
+});
+
 test("cancels, steers and discards queued messages", async ({ page }) => {
   const resolved: unknown[] = [];
   await page.exposeFunction("recordResolve", (detail: unknown) => resolved.push(detail));

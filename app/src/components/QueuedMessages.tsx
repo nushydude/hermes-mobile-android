@@ -19,7 +19,10 @@ const promptText = (value: Record<string, any>) =>
   typeof value.text === "string" ? value.text : "";
 const report = (title: string) => (error: unknown) => showError(title, error);
 
-type QueueChat = Pick<ChatState, "pending" | "snapshot" | "sessionUnavailable" | "localRecovery">;
+type QueueChat = Pick<
+  ChatState,
+  "pending" | "queueHeld" | "snapshot" | "sessionUnavailable" | "localRecovery"
+>;
 
 /** Whether the message being edited is still waiting, has left the queue, or is not known yet. */
 export function queuedDraftStatus(
@@ -133,6 +136,23 @@ export function QueuedMessages({
             </View>
           </Card>
         ))}
+      {chat?.queueHeld && waiting.length > 0 && (
+        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+          <Text accessibilityLiveRegion="polite" style={ui.text}>
+            The queue is paused after a Stop.{" "}
+            {waiting.length === 1 ? "This message" : "These messages"} will run when you resume it
+            or send another message.
+          </Text>
+          <Button
+            label="Resume queue"
+            secondary
+            disabled={unavailable}
+            onPress={singleTap(
+              () => void appManager.resumeQueue(sessionId).catch(report("Could not resume")),
+            )}
+          />
+        </Card>
+      )}
       {many && (
         <Pressable
           accessibilityRole="button"

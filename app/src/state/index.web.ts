@@ -1353,9 +1353,20 @@ export const appManager = {
   dismissReviewSummary: (sessionId: string, id?: string): void => {
     dismissWebChatEntry(sessionId, "reviewSummaries", id);
   },
-  stop: async (sessionId: string) => {
+  stop: async (sessionId: string): Promise<{ hold_stored?: boolean } | null> => {
     const chat = state.chats[sessionId];
-    if (chat) update({ chats: { ...state.chats, [sessionId]: { ...chat, running: false } } });
+    const queueHeld = chat?.pending.some((row: any) => row.status === "queued");
+    if (chat)
+      update({ chats: { ...state.chats, [sessionId]: { ...chat, running: false, queueHeld } } });
+    return { hold_stored: !options.has("unsaved") };
+  },
+  resumeQueue: async (sessionId: string) => {
+    if (unreachable()) throw new Error("Hermes is not reachable");
+    const chat = state.chats[sessionId];
+    update({
+      chats: { ...state.chats, [sessionId]: { ...chat, running: true, queueHeld: false } },
+    });
+    setQueue(([first, ...rest]) => [{ ...first, status: "started" }, ...rest]);
   },
   setConversationMode: unavailable,
   respondApproval: async (
