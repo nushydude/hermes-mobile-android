@@ -147,7 +147,14 @@ async function use(origin: string, draft: string) {
     session_id: "chat",
     payload: { subagent_id: "child", status: "completed", goal: "Count", summary: "Done" },
   });
+  m.clients.at(-1).opts.onEvent({
+    type: "message.complete",
+    session_id: "chat",
+    payload: { text: `Answer from ${origin}` },
+  });
   app.preferences.markSinceYouLeftReviewed(origin, 1000);
+  await vi.waitFor(() => expect(app.manager.getState().chats.chat.messages).toHaveLength(1));
+  await (app.manager as any).persist();
   await settle();
 }
 /** The lists of the connected gateway that exist in memory only. */
@@ -159,6 +166,7 @@ const watchLists = async () =>
   ].map((store) => vi.spyOn(store, "reset"));
 const stores = [
   "hermes-mobile.db app_cache",
+  'hermes-mobile.db app_cache {"key":"chat:',
   "hermes-tasks.db task_cache",
   "hermes-notifications.db seen",
   "hermes-preferences.db preferences",
@@ -398,6 +406,102 @@ describe("erasing a gateway", () => {
     m.failDelete = "";
     await app.eraseGateway(A);
     expect(about(A)).toEqual([]);
+  });
+});
+
+describe("the chats of a gateway while the owner changes it", () => {
+  const said = (text: string) => ({ row_id: text.length, role: "user", text });
+  const setChats = async (chats: Record<string, string[]>) => {
+    const { emptyChat } = await import("./state/reducer");
+    (app.manager as any).update({
+      chats: Object.fromEntries(
+        Object.entries(chats).map(([id, texts]) => [
+          id,
+          { ...emptyChat(), messages: texts.map(said) },
+        ]),
+      ),
+    });
+  };
+  const save = () => (app.manager as any).persist() as Promise<void>;
+  const texts = () =>
+    Object.fromEntries(
+      Object.entries(app.manager.getState().chats).map(([id, chat]) => [
+        id,
+        chat.messages.map((row: any) => row.text),
+      ]),
+    );
+  const go = (baseUrl: string) => app.manager.configure({ baseUrl, token: "t" });
+  const chatRows = () => stored().filter((row) => row.includes('{"key":"chat:'));
+  const restart = async () => {
+    app.manager.dispose();
+    vi.resetModules();
+    app.manager = (await import("./state")).appManager;
+    await app.manager.initialize();
+  };
+
+  it.each([false, true])(
+    "removes a chat that is deleted during the change (the save fails first: %s)",
+    async (fails) => {
+      await go(A);
+      await setChats({ a: ["Stays"], gone: ["Secret words"] });
+      await save();
+      let saved: Promise<unknown> = Promise.resolve();
+      m.whileSavingToken = () => {
+        m.whileSavingToken = null;
+        const { gone: _, ...chats } = app.manager.getState().chats;
+        (app.manager as any).update({ chats });
+        m.failInsert = fails;
+        saved = save().catch(() => {
+          m.failInsert = false;
+        });
+      };
+      await go(B);
+      await saved;
+      expect(stored().join("\n")).not.toContain("Secret words");
+      await go(A);
+      expect(texts()).toEqual({ a: ["Stays"] });
+      await restart();
+      expect(texts()).toEqual({ a: ["Stays"] });
+    },
+  );
+
+  it("saves what changes during the change, also when the first try fails", async () => {
+    await go(A);
+    await setChats({ a: ["One"] });
+    await save();
+    let saved: Promise<unknown> = Promise.resolve();
+    m.whileSavingToken = () => {
+      m.whileSavingToken = null;
+      const { a } = app.manager.getState().chats;
+      const chats = { a: { ...a, messages: [...a.messages, said("Later")] }, n: { ...a } };
+      (app.manager as any).update({ chats });
+      m.failInsert = true;
+      saved = save().catch(() => {
+        m.failInsert = false;
+      });
+    };
+    await go(B);
+    await saved;
+    await go(A);
+    expect(texts()).toEqual({ a: ["One", "Later"], n: ["One"] });
+    await save();
+    await restart();
+    expect(texts()).toEqual({ a: ["One", "Later"], n: ["One"] });
+  });
+
+  it("removes the rows of chats that it no longer keeps on return", async () => {
+    await go(A);
+    await setChats(
+      Object.fromEntries(Array.from({ length: 12 }, (_, n) => [`c${n}`, [`Chat ${n}`]])),
+    );
+    await save();
+    expect(chatRows()).toHaveLength(12);
+    await go(B);
+    await go(A);
+    await save();
+    const kept = Object.keys(app.manager.getState().chats).length;
+    expect(kept).toBeLessThan(12);
+    expect(chatRows()).toHaveLength(kept);
   });
 });
 

@@ -85,7 +85,7 @@ the app shows the full address first. Links of any other kind can be copied but 
 ## Storage
 
 - SecureStore: versioned gateway origin/token credential pair.
-- Origin-scoped SQLite: session cache, text/image drafts, outbox, local saved text and recovery state. One row holds everything. The chat list and the draft text also have rows of their own, for changes that do not need the chats rewritten; at start the newer copy counts.
+- Origin-scoped SQLite: session cache, text/image drafts, outbox, local saved text and recovery state. One main row holds what exists only on the phone. The chat list, the draft text and the large parts of each chat (messages, activity and snapshot) have rows of their own and are written only when they change ([ADR 0004](adr/0004-durable-delivery-and-recovery.md)).
 - Preferences SQLite: local activity visibility, monitor mode, model favourites and saved prompts.
 - Notification SQLite: bounded replay/display deduplication ledger.
 - Task SQLite: bounded parent-scoped observations with an in-memory fallback.

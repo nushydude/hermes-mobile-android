@@ -38,6 +38,7 @@ export function appendActivity(blocks: GatewayEvent[], event: GatewayEvent): Gat
   }
   return [...blocks, event];
 }
+/** The same list when there is nothing to put together, so that it is not saved again. */
 export function compactActivity(events: GatewayEvent[]): GatewayEvent[] {
   const result: GatewayEvent[] = [];
   const positions = new Map<string, number>();
@@ -57,7 +58,7 @@ export function compactActivity(events: GatewayEvent[]): GatewayEvent[] {
     }
     result.push(event);
   }
-  return result;
+  return result.length === events.length ? events : result;
 }
 export const emptyChat = (): ChatState => ({
   snapshot: null,

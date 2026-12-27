@@ -1,7 +1,7 @@
 # ADR 0004: Persist drafts and outbox by gateway origin
 
 - **Status:** Accepted
-- **Decision date:** 15–16 November 2026; refined through 17 November 2026
+- **Decision date:** 15–16 November 2026; refined through 17 November 2026, storage by chat on 27 December 2026
 - **Recorded:** 17 November 2026
 - **Decision makers:** Owner and implementer
 
@@ -24,10 +24,18 @@ sessions, requests and local work. Queue controls apply only to genuinely queued
 unknown delivery has an explicit recovery path. Home keeps local work reachable when a session falls
 outside the loaded gateway inventory. A missing row in that inventory does not establish deletion.
 
+One main row per gateway holds what exists only on the phone: drafts, outbox, queued edits and local
+messages. It is written as a whole, so a message and its place in the queue cannot come apart. The
+chat list and the messages, activity and snapshot of each chat have rows of their own. They are
+written in the same SQL statement as the main row, but only when they changed. Both saves before a
+submission stay.
+
 ## Alternatives
 
 An in-memory-only composer would lose work on process death. Retrying an ambiguous submission with a
 new ID could duplicate work. Treating every pending admission as queued misrepresented running turns.
+Until December 2026 one row held everything, so each send wrote every cached message twice. A row for
+each submission would save little more than the split by chat, and could disagree with the queue.
 
 ## Consequences
 
@@ -41,6 +49,24 @@ searches all stored sessions when the gateway offers it. Transcript paging is a 
 in a chat searches its currently loaded visible messages.
 
 ## Evidence
+
+Time from Send until `prompt.submit` leaves the app manager, with eight cached chats, a SQLite file
+on the development PC and synthetic messages of about 1,000 characters (median of 15 sends, 27
+December 2026):
+
+| Messages in each chat | One row for everything | Rows by chat |
+| --- | --- | --- |
+| 50 | 26 ms | 9 ms |
+| 200 | 48 ms | 10 ms |
+| 1,000 | 259 ms | 10 ms |
+
+The script for this table is not in the repository. It ran the real app manager on a SQLite file, and
+`npm run bench` keeps count of the characters that each send writes. A phone is slower. Its own
+numbers need a [performance capture](../verification.md#performance-capture), which was not made.
+
+While the owner changes the gateway, one row holds everything again, because that save can fail and is
+then kept in memory. Each such save also removes the rows of the chats, so that a chat deleted during
+the change leaves no text behind.
 
 [PROTOCOL_CONTRACT.md](../../PROTOCOL_CONTRACT.md) records replay, queue and inventory observations;
 [the client](../../packages/hermes-protocol/src/client.ts) and [app manager](../../app/src/state/index.ts)

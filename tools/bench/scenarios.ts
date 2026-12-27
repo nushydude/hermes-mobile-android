@@ -41,9 +41,15 @@ vi.mock("expo-sqlite", () => ({
       const value = h.rows.get(key);
       return value ? { value } : null;
     },
-    runAsync: async (_sql: string, key: string, value: string) => {
-      h.log.push({ kind: "write", key, chars: value.length });
-      h.rows.set(key, value);
+    getAllAsync: async (_sql: string, from: string, to: string) =>
+      [...h.rows]
+        .filter(([key]) => key >= from && key < to)
+        .map(([key, value]) => ({ key, value })),
+    runAsync: async (sql: string, ...args: string[]) => {
+      if (sql.startsWith("DELETE")) return args.forEach((key) => h.rows.delete(key));
+      const values = args.filter((_, n) => n % 2);
+      h.log.push({ kind: "write", key: args[0], chars: values.join("").length });
+      values.forEach((value, n) => h.rows.set(args[2 * n], value));
     },
   }),
 }));
@@ -256,16 +262,14 @@ it("fixture", async () => {
   vi.useFakeTimers();
   const { manager } = await setup();
   active = manager;
-  const start = h.log.length;
   await manager.openSession(sid(0));
   await settle();
-  const full = since(start).find((e) => e.kind === "write") as any;
   results.fixture = {
     cachedChats: CACHED_CHATS,
     rowsPerChat: ROWS_PER_CHAT,
     rowChars: ROW_CHARS,
     inventorySessions: INVENTORY_SESSIONS,
-    fullWriteChars: full.chars,
+    storedChars: [...h.rows.values()].reduce((sum, value) => sum + value.length, 0),
   };
 });
 

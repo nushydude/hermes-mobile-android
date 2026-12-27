@@ -15,10 +15,12 @@ const mocks = vi.hoisted(() => ({
   listCalls: [] as any[],
   storedRows: [] as any[],
   blockWrite: null as null | (() => Promise<void>),
-  writeHook: null as null | ((value: string) => Promise<void>),
+  writeHook: null as null | ((value: string, statement: string[]) => Promise<void>),
   openHook: null as null | (() => Promise<void>),
   wire: [] as any[],
   rows: null as null | Map<string, string>,
+  /** The large parts of the chats, while a test looks only at the main row. */
+  chatRows: new Map<string, string>(),
   connectHook: null as null | ((client: any) => Promise<void>),
   secureHook: null as null | ((key: string, value: string) => Promise<void>),
   listHook: null as null | ((params: any) => Promise<any>),
@@ -74,16 +76,34 @@ vi.mock("expo-sqlite", () => ({
       const value = mocks.rows ? mocks.rows.get(key) : mocks.saved;
       return value ? { value } : null;
     },
-    runAsync: async (_sql: string, _key: string, value: string) => {
-      if (mocks.writeHook) await mocks.writeHook(value);
+    getAllAsync: async (_sql: string, from: string, to: string) =>
+      [...(mocks.rows ?? mocks.chatRows)]
+        .filter(([key]) => key >= from && key < to)
+        .map(([key, value]) => ({ key, value })),
+    runAsync: async (sql: string, ...args: string[]) => {
+      if (sql.startsWith("DELETE") && sql.includes("key >= ?")) {
+        const all = mocks.rows ?? mocks.chatRows;
+        for (const key of [...all.keys()]) if (key >= args[0] && key < args[1]) all.delete(key);
+        return;
+      }
+      if (sql.startsWith("DELETE")) {
+        for (const key of args) (mocks.rows ?? mocks.chatRows).delete(key);
+        return;
+      }
+      // One statement writes the main row first, then the rows that changed with it.
+      if (mocks.writeHook) await mocks.writeHook(args[1], args);
       if (mocks.blockWrite) {
         const block = mocks.blockWrite;
         mocks.blockWrite = null;
         await block();
       }
       if (mocks.fail) throw Error("disk full");
-      if (!_key.startsWith("sessions:")) mocks.saved = value;
-      mocks.rows?.set(_key, value);
+      for (let n = 0; n < args.length; n += 2) {
+        const [key, value] = [args[n], args[n + 1]];
+        if (key.startsWith("chat:")) (mocks.rows ?? mocks.chatRows).set(key, value);
+        else if (!key.startsWith("sessions:")) mocks.saved = value;
+        mocks.rows?.set(key, value);
+      }
     },
   }),
 }));
@@ -371,6 +391,7 @@ beforeEach(() => {
   mocks.openHook = null;
   mocks.wire = [];
   mocks.rows = null;
+  mocks.chatRows.clear();
   mocks.connectHook = null;
   mocks.secureHook = null;
   mocks.listHook = null;
@@ -6563,7 +6584,7 @@ it("keeps image bytes out of the saved chats and shows them again after a reload
   await flush();
   mocks.clients[0].opts.onSnapshot("photos", snapshot, "resume");
   const sizes: number[] = [];
-  mocks.writeHook = async (value) => void sizes.push(value.length);
+  mocks.writeHook = async (_, row) => void sizes.push(row.join("").length);
   await first.send("other", "ok");
   await flush();
   expect(Math.max(...sizes)).toBeLessThan(10_000);
@@ -6717,9 +6738,14 @@ describe("chat list changes", () => {
     mocks.rows = new Map();
     mocks.storedRows = [{ id: "s", title: "Private title" }];
     const { manager } = await connected();
+    const { emptyChat } = await import("./reducer");
+    const messages = [{ row_id: 1, role: "user", text: "Private words" }];
+    (manager as any).update({ chats: { s: { ...emptyChat(), messages } } });
+    await (manager as any).persist();
     expect(JSON.stringify([...mocks.rows])).toContain("Private title");
+    expect(JSON.stringify([...mocks.rows])).toContain("Private words");
     await manager.forgetSession("s", false, true);
-    expect(JSON.stringify([...mocks.rows])).not.toContain("Private title");
+    expect(JSON.stringify([...mocks.rows])).not.toContain("Private");
     manager.dispose();
   });
 
@@ -6800,7 +6826,7 @@ describe("chat list changes", () => {
 
     mocks.rows.set("sessions:https://example.test", "not JSON");
     const fourth = await offline();
-    expect(fourth.title).toBe("From a full save");
+    expect(fourth.title).toBeUndefined(); // until the gateway sends the list
     expect(fourth.manager.getState().error).toBeNull();
     fourth.manager.dispose();
   });
@@ -7304,5 +7330,134 @@ describe("taking back the last turn", () => {
     await flush();
     expect(said()).toEqual(["First", "One"]);
     manager.dispose();
+  });
+});
+
+describe("saving chats one by one", () => {
+  const origin = "https://example.test";
+  const main = `state:${origin}`;
+  const said = (text: string) => ({ row_id: text.length, role: "user", text });
+  /** The keys of each statement that wrote, in order. */
+  let writes: string[][];
+  beforeEach(() => {
+    mocks.rows = new Map();
+    mocks.listHook = () => new Promise(() => {});
+    writes = [];
+    mocks.writeHook = async (_, row) => void writes.push(row.filter((_, n) => n % 2 === 0));
+    mocks.secure.set("hermes.config.v1", JSON.stringify({ version: 1, origin, token: "t" }));
+  });
+  const opened = async () => {
+    const manager = new AppManager();
+    await manager.initialize();
+    await flush();
+    writes.length = 0;
+    const { emptyChat } = await import("./reducer");
+    const update = (chats: Record<string, object>) =>
+      (manager as any).update({
+        chats: Object.fromEntries(
+          Object.entries(chats).map(([id, chat]) => [
+            id,
+            { ...emptyChat(), ...manager.getState().chats[id], ...chat },
+          ]),
+        ),
+      });
+    const save = () => (manager as any).persist() as Promise<void>;
+    const texts = () =>
+      Object.fromEntries(
+        Object.entries(manager.getState().chats).map(([id, chat]) => [
+          id,
+          chat.messages.map((row: any) => row.text),
+        ]),
+      );
+    return { manager, update, save, texts };
+  };
+
+  it("writes the history of a chat only when it changed, and has all of it after a restart", async () => {
+    const { manager, update, save } = await opened();
+    update({ a: { messages: [said("One")] }, b: { messages: [said("Two!")] } });
+    await save();
+    expect(writes).toEqual([
+      [main, `sessions:${origin}`, `chat:${origin}/messages/a`, `chat:${origin}/messages/b`],
+    ]);
+    writes.length = 0;
+    manager.setDraft("a", "typed");
+    await save();
+    update({ a: {}, b: { messages: [said("Two!"), said("Three")] } });
+    await save();
+    expect(writes.filter(([key]) => key === main)).toEqual([
+      [main],
+      [main, `chat:${origin}/messages/b`],
+    ]);
+    expect(mocks.rows!.get(main)).not.toContain("Two!");
+    manager.dispose();
+
+    const next = await opened();
+    expect(next.texts()).toEqual({ a: ["One"], b: ["Two!", "Three"] });
+    expect(next.manager.getState().drafts.a).toBe("typed");
+    await next.save();
+    expect(writes).toEqual([[main, `sessions:${origin}`]]);
+    next.manager.dispose();
+  });
+
+  it("takes over a save of an earlier version", async () => {
+    const { emptyChat } = await import("./reducer");
+    const chats = { a: { ...emptyChat(), messages: [said("Old")] } };
+    const sessions = [{ id: "a", title: "Old list" }];
+    const payload = { chats, sessions, listRevision: 4, drafts: { a: "typed" }, recent: ["a"] };
+    mocks.rows!.set(main, JSON.stringify({ version: 1, origin, payload }));
+    mocks.rows!.set(
+      `sessions:${origin}`,
+      JSON.stringify({ version: 1, origin, revision: 4, sessions: [], historyTruncated: false }),
+    );
+    for (let restart = 0; restart < 2; restart++) {
+      const { manager, texts, save } = await opened();
+      expect(texts()).toEqual({ a: ["Old"] });
+      expect(manager.getState().sessions[0].title).toBe("Old list");
+      expect(manager.getState().drafts.a).toBe("typed");
+      await save();
+      expect(mocks.rows!.get(main)).not.toContain("Old");
+      manager.dispose();
+    }
+  });
+
+  it("writes again what a failed save left out, and removes chats that it no longer keeps", async () => {
+    const { manager, update, save, texts } = await opened();
+    update({ a: { messages: [said("One")] } });
+    mocks.fail = true;
+    const failed = expect(save()).rejects.toThrow("disk full");
+    const second = expect(save()).rejects.toThrow("disk full");
+    await Promise.all([failed, second]);
+    mocks.fail = false;
+    await save();
+    expect(mocks.rows!.get(`chat:${origin}/messages/a`)).toContain("One");
+    (manager as any).update({ chats: {} });
+    await save();
+    expect([...mocks.rows!.keys()].filter((key) => key.startsWith("chat:"))).toEqual([]);
+    expect(texts()).toEqual({});
+    manager.dispose();
+  });
+
+  it("keeps the rows of each gateway apart when the owner goes from one to the other", async () => {
+    vi.stubGlobal("fetch", async () => ({ ok: true }));
+    const { manager, update, save, texts } = await opened();
+    update({ a: { messages: [said("On A")] } });
+    // This save is still on its way when the other gateway opens.
+    let release!: () => void;
+    mocks.blockWrite = () => new Promise((resolve) => (release = resolve));
+    void save();
+    await flush();
+    const going = manager.configure({ baseUrl: "https://b.test", token: "b" });
+    await flush();
+    release();
+    await going;
+    expect(texts()).toEqual({});
+    update({ a: { messages: [said("On B")] } });
+    await save();
+    await manager.configure({ baseUrl: origin, token: "t" });
+    expect(texts()).toEqual({ a: ["On A"] });
+    await manager.configure({ baseUrl: "https://b.test", token: "b" });
+    expect(texts()).toEqual({ a: ["On B"] });
+    manager.dispose();
+    vi.unstubAllGlobals();
   });
 });

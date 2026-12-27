@@ -64,7 +64,7 @@ add("5. Typing 80 characters", "emissions changing drafts", r.typing.draftChange
 const f = r.fixture;
 console.log(
   `Fixture: ${f.cachedChats} cached chats x ${f.rowsPerChat} rows of ${n(f.rowChars)} chars, ` +
-    `${f.inventorySessions} inventory rows. One full cache write: ${n(f.fullWriteChars)} chars.`,
+    `${f.inventorySessions} inventory rows. All of it in storage: ${n(f.storedChars)} chars.`,
 );
 console.log(
   `Reply: ${n(r.stream100.replyChars)} chars in ${r.stream100.deltas} deltas. ` +

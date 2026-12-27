@@ -35,6 +35,7 @@ import {
 import { ImageReads } from "./imageReads";
 import { modelNotice, type ModelNotice } from "./modelNotice";
 import { savedChats } from "./savedChats";
+import { chatRowOrigin, chatRowRange, joinChats, splitChats } from "./chatRows";
 import { queuedEditRefusal, savedQueuedDrafts, withAcceptedEdit } from "./queuedEdits";
 import { unsentWork, type UnsentWork } from "./unsentWork";
 import { alertSecureRequest, notifyEvent, reconcileSnapshot } from "../notifications";
@@ -245,7 +246,7 @@ export class AppManager {
   private commitSource: string | null = null;
   private commitTarget: string | null = null;
   private commitTargetPayload: any = null;
-  private pendingCaches = new Map<string, { key: string; data: string }>();
+  private pendingCaches = new Map<string, { key: string; data: string; origin: string }>();
   private disposed = false;
   getEndpointEpoch = () => this.endpointEpoch;
   getNavigationRevision = () => this.navigationRevision;
@@ -260,8 +261,15 @@ export class AppManager {
   private draftRevision = 0;
   /** Counts saved chat lists, as draftRevision counts saved drafts. */
   private listRevision = 0;
-  /** The latest save, while it holds the newest list. */
-  private listSave: { list: string; write: Promise<void> } | null = null;
+  /** The list as it was last prepared for storage. */
+  private listData: {
+    sessions: unknown;
+    historyTruncated: boolean;
+    list: string;
+    data: string;
+  } | null = null;
+  /** What storage holds of the connected gateway besides its main row, by row. */
+  private stored = new Map<string, unknown>();
   private imageReads = new ImageReads();
   private queueMutation<T>(work: () => Promise<T>): Promise<T> {
     const result = this.mutations.catch(() => {}).then(work);
@@ -393,16 +401,24 @@ export class AppManager {
       : this.state.sessions,
     historyTruncated: this.state.historyTruncated,
   });
+  /**
+   * Saves everything. What exists only on this phone is in the main row. The list and the large parts
+   * of each chat have rows of their own, and are written with it when they changed.
+   */
   private persist(): Promise<void> {
     const timer = conversationDiagnostics.startTimer();
-    // This one saves the list too, in another place.
-    this.listSave = null;
     const key = this.baseUrl ? cacheKey(this.baseUrl) : "state";
     const work = withoutEmptyUnstarted(this.state);
+    const chats = savedChats(work.chats);
+    // While the gateway changes, and until that is saved, one row holds all of it.
+    const split =
+      this.baseUrl && this.commitSource === null && !this.pendingCaches.has(key)
+        ? splitChats(this.baseUrl, chats)
+        : null;
+    const rows = split && new Map([this.listRow(), ...split.rows]);
     const payload = {
-      ...this.savedList(),
-      listRevision: this.listRevision,
-      chats: savedChats(work.chats),
+      ...(split ? {} : { ...this.savedList(), listRevision: this.listRevision }),
+      chats: split?.chats ?? chats,
       drafts: work.drafts,
       draftRevision: ++this.draftRevision,
       outbox: this.state.outbox,
@@ -414,13 +430,15 @@ export class AppManager {
     const data = JSON.stringify(
       this.baseUrl ? { version: 1, origin: this.baseUrl, payload } : payload,
     );
-    const epoch = this.endpointEpoch,
+    const origin = this.baseUrl,
+      epoch = this.endpointEpoch,
       revision = payload.draftRevision;
-    if (this.commitSource !== null && this.baseUrl === this.commitSource) {
+    if (this.commitSource !== null && origin === this.commitSource) {
       const stash =
         this.commitSource === "" && this.commitTarget
           ? {
               key: cacheKey(this.commitTarget),
+              origin: this.commitTarget,
               data: JSON.stringify({
                 version: 1,
                 origin: this.commitTarget,
@@ -429,27 +447,73 @@ export class AppManager {
                   : payload,
               }),
             }
-          : { key, data };
+          : { key, data, origin };
       this.pendingCaches.set(stash.key, stash);
     }
-    if (this.pendingCaches.has(key)) this.pendingCaches.set(key, { key, data });
+    if (this.pendingCaches.has(key)) this.pendingCaches.set(key, { key, data, origin });
+    const stored = this.stored;
     const write = this.writes
       .catch(() => {})
       .then(async () => {
         if (!this.db) throw new Error("Local storage is unavailable");
         const pending = this.pendingCaches.get(key);
-        await this.db.runAsync(
-          "INSERT OR REPLACE INTO app_cache (key, value) VALUES (?, ?)",
-          key,
-          data,
-        );
-        conversationDiagnostics.sample("persist_ms", timer, data.length);
+        const chars = await this.writeRows(stored, rows ?? new Map(), [key, data]);
+        conversationDiagnostics.sample("persist_ms", timer, chars);
+        if (rows) await this.dropRows(stored, rows);
+        else await this.dropChatRows(stored, origin);
         if (pending && pending.data === data && this.pendingCaches.get(key) === pending)
           this.pendingCaches.delete(key);
         this.clearCoveredWarning("full", revision, epoch);
       });
     this.writes = write;
     return write;
+  }
+  /** Writes the main row, if given, and the rows that changed: all of them or none. */
+  private async writeRows(
+    stored: Map<string, unknown>,
+    rows: Map<string, unknown>,
+    main?: [string, string],
+  ): Promise<number> {
+    const changed = [...rows].filter(([key, value]) => stored.get(key) !== value);
+    const values = changed.map(([key, value]): [string, string] => [
+      key,
+      typeof value === "string" ? value : JSON.stringify(value),
+    ]);
+    if (main) values.unshift(main);
+    if (!values.length) return 0;
+    await this.db!.runAsync(
+      `INSERT OR REPLACE INTO app_cache (key, value) VALUES ${values.map(() => "(?, ?)").join(", ")}`,
+      ...values.flat(),
+    );
+    for (const [key, value] of changed) stored.set(key, value);
+    return values.reduce((sum, [, value]) => sum + value.length, 0);
+  }
+  /** Removes the rows of chats that this phone no longer keeps. */
+  private async dropRows(stored: Map<string, unknown>, rows: Map<string, unknown>) {
+    const old = [...stored.keys()].filter((key) => !rows.has(key));
+    if (!old.length) return;
+    try {
+      await this.db!.runAsync(
+        `DELETE FROM app_cache WHERE key IN (${old.map(() => "?").join(", ")})`,
+        ...old,
+      );
+      for (const key of old) stored.delete(key);
+    } catch {
+      // Nothing reads them, and the next save tries again.
+    }
+  }
+  /**
+   * Removes the rows of a gateway's chats, whose main row now holds all of them. A chat that was
+   * deleted since they were written must not stay in them.
+   */
+  private async dropChatRows(stored: Map<string, unknown>, origin: string) {
+    const [first, end] = chatRowRange(origin);
+    try {
+      await this.db!.runAsync("DELETE FROM app_cache WHERE key >= ? AND key < ?", first, end);
+      for (const key of [...stored.keys()]) if (key >= first && key < end) stored.delete(key);
+    } catch {
+      // The main row counts, and a later save tries again.
+    }
   }
   /** Until a sent edit is queued, storage keeps it as an open edit. */
   private savedQueuedDrafts = () => ({
@@ -487,39 +551,54 @@ export class AppManager {
   // The chat list changes far more often than the chats, so it is saved without them.
   private persistList(): Promise<void> {
     if (this.commitSource !== null) return this.persist();
-    const origin = this.baseUrl;
-    // Most refreshes bring the same list.
-    const list = JSON.stringify({ version: 1, origin, ...this.savedList() });
-    if (this.listSave?.list === list) return this.listSave.write;
-    const data = `{"revision":${++this.listRevision},${list.slice(1)}`;
+    const rows = new Map([this.listRow()]);
+    const stored = this.stored;
     const write = this.writes
       .catch(() => {})
       .then(async () => {
         if (!this.db) throw new Error("Local storage is unavailable");
-        await this.db.runAsync(
-          "INSERT OR REPLACE INTO app_cache (key, value) VALUES (?, ?)",
-          `sessions:${origin}`,
-          data,
-        );
+        await this.writeRows(stored, rows);
       });
-    const save = { list, write };
-    this.listSave = save;
-    write.catch(() => {
-      if (this.listSave === save) this.listSave = null;
-    });
     this.writes = write;
     return write;
   }
-  /** Adds the list and the drafts that were saved after the last full save. */
+  private listRow(): [string, string] {
+    const key = `sessions:${this.baseUrl}`;
+    const { sessions, historyTruncated } = this.savedList();
+    if (
+      this.listData?.sessions !== sessions ||
+      this.listData.historyTruncated !== historyTruncated
+    ) {
+      const list = JSON.stringify({
+        version: 1,
+        origin: this.baseUrl,
+        sessions,
+        historyTruncated,
+      });
+      // Most refreshes bring the same list.
+      const data =
+        this.listData?.list === list
+          ? this.listData.data
+          : `{"revision":${++this.listRevision},${list.slice(1)}`;
+      this.listData = { sessions, historyTruncated, list, data };
+    }
+    return [key, this.listData.data];
+  }
+  /** Adds what is not in the main row of a gateway, and remembers what storage holds. */
   private async withCheckpoints(saved: any, origin: string) {
     const payload = await this.readCheckpoints(saved, origin, () =>
       this.update({ error: "A saved draft checkpoint could not be read." }),
     );
     this.draftRevision = Math.max(this.draftRevision, Number(payload.draftRevision) || 0);
     this.listRevision = Math.max(this.listRevision, Number(payload.listRevision) || 0);
-    return payload;
+    const rows = await this.db!.getAllAsync<{ key: string; value: string }>(
+      "SELECT key, value FROM app_cache WHERE key >= ? AND key < ?",
+      ...chatRowRange(origin),
+    );
+    const { chats, stored } = joinChats(origin, payload.chats ?? {}, rows);
+    return { saved: { ...payload, chats }, stored };
   }
-  /** A gateway's full save with the later saves of its chat list and drafts. */
+  /** A gateway's main row with the later saves of its chat list and drafts. */
   private async readCheckpoints(payload: any, origin: string, onDamagedDrafts?: () => void) {
     const list = await this.db!.getFirstAsync<{ value: string }>(
       "SELECT value FROM app_cache WHERE key = ?",
@@ -542,7 +621,7 @@ export class AppManager {
             listRevision: saved.revision,
           };
       } catch {
-        // The full save has an earlier list, and the gateway sends the current one.
+        // The gateway sends the list. Until then, it is empty, or the one in an older main row.
       }
     }
     const row = await this.db!.getFirstAsync<{ value: string }>(
@@ -694,7 +773,9 @@ export class AppManager {
         this.update({ error: "Local cache could not be read." });
       }
       // A failed read stops here: starting without the saved work would write over it.
-      saved = await this.withCheckpoints(saved, credentials?.origin ?? "");
+      const found = await this.withCheckpoints(saved, credentials?.origin ?? "");
+      saved = found.saved;
+      this.stored = found.stored;
       try {
         this.restoreCache(saved);
         conversationDiagnostics.sample("cache_restore_ms", restoreTimer);
@@ -1064,7 +1145,9 @@ export class AppManager {
     await this.writes.catch(() => {});
     const rows = await this.db!.getAllAsync<{ key: string }>("SELECT key FROM app_cache");
     const origins = new Set(
-      rows.map(({ key }) => /^(?:state|drafts|sessions):(.+)$/s.exec(key)?.[1] ?? ""),
+      rows.map(
+        ({ key }) => /^(?:state|drafts|sessions):(.+)$/s.exec(key)?.[1] ?? chatRowOrigin(key) ?? "",
+      ),
     );
     origins.delete("");
     origins.delete(this.baseUrl);
@@ -1117,12 +1200,13 @@ export class AppManager {
         .then(async () => {
           if (!this.db) throw new Error("Local storage is unavailable");
           // Rows without an address are older copies of a gateway's data.
-          this.listSave = null;
+          this.stored.delete("sessions:");
           await this.db.runAsync(
-            "DELETE FROM app_cache WHERE key IN (?, ?, ?, 'state', 'drafts:', 'sessions:')",
+            "DELETE FROM app_cache WHERE key IN (?, ?, ?, 'state', 'drafts:', 'sessions:') OR (key >= ? AND key < ?)",
             cacheKey(origin),
             `drafts:${origin}`,
             `sessions:${origin}`,
+            ...chatRowRange(origin),
           );
           // Versions without SECURE_DELETE left deleted text in the file.
           await this.db.execAsync("VACUUM").catch(() => {});
@@ -1197,8 +1281,10 @@ export class AppManager {
     this.rejectSecrets("Gateway changed");
   }
   /** Shows what was saved for a gateway in place of the previous one's data. */
-  private openGateway(saved: any) {
+  private openGateway(saved: any, stored = new Map<string, unknown>()) {
     this.closingDrafts.clear();
+    this.stored = stored;
+    this.listData = null;
     this.restoreCache(saved);
     this.pastFirstPage = false;
     this.pageFlight = null;
@@ -1265,6 +1351,7 @@ export class AppManager {
           throw new Error("Resolve drafts and pending messages before changing gateways.");
         if (mustKeep) await this.persist();
         let target: any = {};
+        let stored = new Map<string, unknown>();
         const binding = !this.baseUrl;
         if (changing || binding) {
           const row = this.pendingCaches.get(cacheKey(origin))
@@ -1279,7 +1366,7 @@ export class AppManager {
               throw new Error("Gateway cache is invalid.");
             target = parsed.payload;
           }
-          target = await this.withCheckpoints(target, origin);
+          ({ saved: target, stored } = await this.withCheckpoints(target, origin));
           target = { ...target, chats: savedChats(target.chats ?? {}) };
         }
         if (binding) {
@@ -1326,7 +1413,7 @@ export class AppManager {
         this.endConnection();
         if (changing || binding) {
           const pending = this.pendingCaches.get(cacheKey(origin));
-          this.openGateway(pending && binding ? JSON.parse(pending.data).payload : target);
+          this.openGateway(pending && binding ? JSON.parse(pending.data).payload : target, stored);
         }
         this.update({
           // The owner may have opened setup from a new chat that did not start, and returns to it.
@@ -1364,6 +1451,7 @@ export class AppManager {
                 key,
                 stash.data,
               );
+              await this.dropChatRows(this.stored, stash.origin);
               if (this.pendingCaches.get(key) === stash) this.pendingCaches.delete(key);
             });
           this.writes = write;

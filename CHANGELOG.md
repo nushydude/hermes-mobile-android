@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Faster sending with long chats (BL-003):** Each small change wrote every chat on the phone to storage again. Now only the chat that changed is written, so the time to send a message no longer grows with the length of your chats.
 - **Proposal for a private signing key (BL-080):** The key of the Preview builds is the public debug key of Expo, so Android cannot tell an update by someone else from a real one. ADR 0016 proposes a private key and a change to it that keeps the data on the phone. Nothing changes until the owner decides.
 - **Skills with images (BL-129):** A skill or another `/command` now also works while images are attached. The images go with a skill or a command that sends a message, and stay in the draft for the others. Before, Hermes got the command as plain text and did nothing with it.
 - **Plainer words (BL-128):** Requests in the Inbox and in rooms of Ops say in plain words what happened to an answer and what to do next. A search on Home says when there are more matches than the 50 chats that it reads.

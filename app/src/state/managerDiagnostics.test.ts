@@ -25,9 +25,15 @@ vi.mock("expo-sqlite", () => ({
       const value = h.rows.get(key);
       return value ? { value } : null;
     },
-    runAsync: async (_sql: string, key: string, value: string) => {
-      if (!key.startsWith("sessions:")) h.writes.push(value.length); // the full saves
-      h.rows.set(key, value);
+    getAllAsync: async (_sql: string, from: string, to: string) =>
+      [...h.rows]
+        .filter(([key]) => key >= from && key < to)
+        .map(([key, value]) => ({ key, value })),
+    runAsync: async (sql: string, ...args: string[]) => {
+      if (sql.startsWith("DELETE")) return args.forEach((key) => h.rows.delete(key));
+      const values = args.filter((_, n) => n % 2);
+      if (args[0].startsWith("state:")) h.writes.push(values.join("").length); // the full saves
+      values.forEach((value, n) => h.rows.set(args[2 * n], value));
     },
   }),
 }));

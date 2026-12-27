@@ -2,13 +2,15 @@ import { gatewayOrigin, readDeploymentToken } from '../config.mjs';
 // Explicit live integration check. Native adapters are memory mocks; transport is real.
 import { writeFileSync } from 'node:fs';
 import { afterAll, expect, it, vi } from 'vitest';
-vi.mock('../../app/src/notifications', () => ({notifyEvent:async()=>{},reconcileSnapshot:async()=>{}}));
+vi.mock('../../app/src/notifications', () => ({notifyEvent:async()=>{},reconcileSnapshot:async()=>{},alertSecureRequest:()=>()=>{}}));
+vi.mock('../../app/src/components/placeVisitsNative', () => ({placeVisitsNative:null}));
+vi.mock('../../app/src/state/vpnStatus', () => ({vpnStatus:null}));
 
 const local = vi.hoisted(() => ({ secure: new Map<string, string>(), saved: '' }));
 vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove() {} }) } }));
 vi.mock('@react-native-community/netinfo', () => ({ default: { addEventListener: () => () => {} } }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async (key: string) => local.secure.get(key) ?? null, setItemAsync: async (key: string, value: string) => { local.secure.set(key, value); } }));
-vi.mock('expo-sqlite', () => ({ openDatabaseAsync: async () => ({ execAsync: async () => {}, getFirstAsync: async () => local.saved ? { value: local.saved } : null, runAsync: async (_sql: string, _key: string, value: string) => { local.saved = value; } }) }));
+vi.mock('expo-sqlite', () => ({ openDatabaseAsync: async () => ({ execAsync: async () => {}, getFirstAsync: async () => local.saved ? { value: local.saved } : null, getAllAsync: async () => [], runAsync: async (sql: string, _key: string, value: string) => { if (sql.startsWith('INSERT')) local.saved = value; } }) }));
 import { AppManager } from '../../app/src/state/index';
 import { CanonicalClient } from '@hermes-mobile/protocol';
 const manager = new AppManager();

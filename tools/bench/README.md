@@ -31,8 +31,9 @@ only for a session it has not attached; `submit` calls `persistSubmission`, then
 `prompt.submit`, then calls `acknowledgeSubmission`.
 
 "Chars" are JavaScript string lengths of the values written to the `app_cache` table. The fixture
-is ASCII, so this equals UTF-8 bytes. "One full cache write" in the header is the size of a single
-`persist()` of this fixture, for scale.
+is ASCII, so this equals UTF-8 bytes. "All of it in storage" in the header is what the
+manager keeps of this fixture, for scale. A save writes the main row and only those parts of a chat
+that changed ([ADR 0004](../../docs/adr/0004-durable-delivery-and-recovery.md)).
 
 ## What each number means
 
@@ -40,8 +41,8 @@ is ASCII, so this equals UTF-8 bytes. "One full cache write" in the header is th
    events and `message.complete` in the open chat. Cache writes and characters serialized from the
    first event until everything settles, including the transcript refresh after completion. Shown
    at two delta spacings: 100 ms (every delta lands in its own 50 ms event flush) and 20 ms (several
-   deltas share a flush). Most writes come from `scheduleCache`, which persists the whole state at
-   most every 500 ms while events arrive.
+   deltas share a flush). Most writes come from `scheduleCache`, which saves at most
+   every two seconds while events arrive.
 2. **Send.** One `send()` in the open chat until the gateway acknowledgement has been saved, split
    at the moment `prompt.submit` goes out. "Before" is what delays the request leaving the phone.
 3. **Open a chat.** Characters written between calling `openSession()` and the client asking the
