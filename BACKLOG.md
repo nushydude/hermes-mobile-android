@@ -75,6 +75,7 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-133 | P2 | bug | notifications | S | done | Send no PC alert for the turns of child agents | `tools/notifications/plugin/phone-notify/__init__.py`; 2026-12-27: Checked with the tests of the hook and against the Hermes source. The installed hook is a copy, so copy the phone-notify folder again. |
 | BL-132 | P3 | ux | app-ui | S | done | Name chats the same way everywhere, also in the results of Ops | `app/src/screens/HomeScreen.tsx`, `app/src/state/opsStore.ts`; 2026-12-27: Checked with unit tests and the browser preview, not on a phone. |
 | BL-131 | P3 | bug | app-ui | S | done | Keep an unfinished saved prompt when another chat opens | `app/src/components/ComposerMenu.tsx`; 2026-12-27: Checked with unit tests and the browser preview, not on a phone. |
 | BL-130 | P3 | ux | sharing | S | done | Cancel an upload, and say when one fails after the chat was left | Found while closing BL-004. `app/src/components/imageUpload.ts`, `app/src/screens/ChatScreen.tsx`; 2026-12-27: Checked with unit tests and the browser preview, not on a phone. |

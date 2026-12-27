@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Fewer PC alerts (BL-133):** When Hermes gives parts of the work to other agents, the PC no longer sends an alert each time one of them finishes. You get one when the answer is ready, and one when a part fails. Copy the `phone-notify` folder to your Hermes home again to get this.
 - **Names of chats (BL-132):** A chat without a title is "Untitled chat" everywhere. Ops names the chat of a process, and says in plain words what still runs after you stop it.
 - **Unfinished prompts stay (BL-131):** A saved prompt that you were typing is still there when a notification opens another chat or Home. Open **+** → **Saved prompts** again to go on.
 - **Cancel an upload (BL-130):** While images or a file from **+** go to the PC, the **+** button is **Cancel upload**. When a file or an image fails after you went to another chat, a message says so and names the chat. Before, nothing told you.

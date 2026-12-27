@@ -51,6 +51,17 @@ class Tests(unittest.TestCase):
         n.human_resolved(session_id="s", request_id="r")
         self.assertTrue(n.queue.empty())
 
+    def test_the_turn_of_a_child_agent_is_silent(self):
+        n = plugin.Notifier(start=False)
+        n.post_llm(session_id="child", turn_id="t", user_message="Read the docs", platform="subagent")
+        n.session_end(session_id="child", turn_id="t", completed=True, platform="subagent")
+        n.session_end(session_id="child", turn_id="t2", failed=True, platform="subagent")
+        self.assertTrue(n.queue.empty())
+        self.assertFalse(n.pending)
+        n.post_llm(session_id="s", turn_id="t", user_message="hello", platform="tui")
+        n.session_end(session_id="s", turn_id="t", completed=True, platform="tui")
+        self.assertEqual(n.queue.get_nowait()[1], "s")
+
     def test_final_turn_filter_and_dedup(self):
         n = plugin.Notifier(start=False)
         n.session_end(session_id="s", turn_id="t", completed=True)

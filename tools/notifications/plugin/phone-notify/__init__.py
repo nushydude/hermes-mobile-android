@@ -135,8 +135,11 @@ class Notifier:
         if not self._identity(sid) or not self._identity(tid):
             return
         message = kw.get("user_message")
-        # These explicit slash forms are the only origin signals present in this hook.
+        # Hermes marks the turn of a child agent in `platform`. These explicit slash forms are the only
+        # other origin signals present in this hook.
         auto = isinstance(message, str) and bool(re.match(r"^\s*/(?:loop|heartbeat)(?:\s|$)", message, re.I))
+        if kw.get("platform") == "subagent":
+            return
         with self.lock:
             self._remember(self.pending, ("turn", sid, tid), not auto)
 
@@ -144,6 +147,8 @@ class Notifier:
         sid, tid = kw.get("session_id"), kw.get("turn_id")
         if not self._identity(sid) or not self._identity(tid):
             return
+        if kw.get("platform") == "subagent":
+            return  # a part of the turn that the owner waits for; subagent_stop reports a failed one
         with self.lock:
             # None means post_llm_call was never fired (e.g. an interrupted turn).
             eligible = self.pending.pop(("turn", sid, tid), None)
