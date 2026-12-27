@@ -90,12 +90,12 @@ test("replaces the files, keeps local ones and records the upstream commit", asy
 test("changes nothing when an upstream file is missing", async (t) => {
   const { home, target, upstream, snapshot, commit } = fixture(t);
   const before = snapshot();
-  rmSync(upstream("json-rpc-gateway.ts"));
+  rmSync(upstream("user-device.ts"));
   await assert.rejects(syncContract(home, target), /ENOENT/);
   assert.deepEqual(snapshot(), before);
 
   // Without Git the files can still be copied.
-  writeFileSync(upstream("json-rpc-gateway.ts"), "new");
+  writeFileSync(upstream("user-device.ts"), "new");
   assert.equal(await syncContract(home, target), null);
   assert.equal(commit(), null);
 });

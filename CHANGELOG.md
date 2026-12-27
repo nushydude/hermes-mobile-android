@@ -5,6 +5,7 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+- **Current Hermes protocol files (BL-095):** The app uses the protocol files of the Hermes version of 27 December 2026. Nothing changes in the app by itself. A vendored file that the app never used is gone.
 - **Recent chats outside the app (BL-075):** Turn on **Show chat names** in Settings to open a recent chat by holding the app icon, or to share from another app straight to a chat. The same switch shows chat names in the widget. It is off at first, and app lock does not hide these names.
 - **Archived chats on the phone (BL-093):** **Archived**, next to the filters above the chat list, shows the chats that are archived in Hermes. You can search them by title, open one, or put it back into the chat list.
 - **See what uses the most (BL-074):** Ops → **Usage** now lists the chats and projects that used the most tokens, with their cost where Hermes knows it. It looks at the 200 chats that you used last, and a tap opens the chat. For a chat that Hermes compressed it says "at least", because Hermes then reports only the first part.

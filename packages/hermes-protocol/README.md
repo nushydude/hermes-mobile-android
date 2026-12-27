@@ -1,7 +1,7 @@
 # Hermes protocol client
 
 The private `@hermes-mobile/protocol` workspace provides the transport-independent canonical
-gateway client. It vendors seven TypeScript modules under `src/vendor/` with their original
+gateway client. It vendors nine TypeScript modules under `src/vendor/` with their original
 [MIT license](LICENSE.hermes).
 
 `npm run check:contract` compares the vendored modules and license byte-for-byte with a local

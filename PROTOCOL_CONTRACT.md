@@ -330,6 +330,11 @@ How far `always` reaches and where it is undone are not recorded in the contract
 that it is permanent, is not limited to the chat and cannot be undone from the phone. An empty
 `clarify.respond` answer means skipped.
 
+The vendored files are from the Hermes source of 27 December 2026 (`704896596e`). For the methods that the app
+uses, the contract since `062877be89` only has additions. The app does not opt in to the new parts of the channel:
+the hello handshake, the device name and the count of working sessions stay off. **None of this has run against a
+live gateway.**
+
 From the Hermes Agent source of 24 December 2026 (`062877be89`), **not from a live gateway**:
 
 - `approval.respond` and `clarify.respond` return `status`, `resolved` or `already_resolved`. The second

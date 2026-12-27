@@ -6,7 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermesHome } from './config.mjs';
 
-const names = ['gateway-contract.generated.ts', 'gateway-events.ts', 'gateway-canonical.ts', 'gateway-text.ts', 'reconnect-backoff.ts', 'json-rpc-channel.ts', 'json-rpc-gateway.ts'];
+// json-rpc-channel.ts and what it needs. Hermes's json-rpc-gateway.ts is not here: client.ts takes its place.
+const names = ['gateway-contract.generated.ts', 'gateway-events.ts', 'gateway-canonical.ts', 'gateway-text.ts', 'reconnect-backoff.ts', 'json-rpc-channel.ts', 'gateway-failure.ts', 'gateway-liveness-policy.ts', 'user-device.ts'];
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const exists = path => stat(path).then(() => true, () => false);
 const places = packageRoot => {
