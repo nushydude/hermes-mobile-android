@@ -84,7 +84,7 @@ the app shows the full address first. Links of any other kind can be copied but 
 
 - SecureStore: versioned gateway origin/token credential pair.
 - Origin-scoped SQLite: session cache, text/image drafts, outbox, local saved text and recovery state. One row holds everything. The chat list and the draft text also have rows of their own, for changes that do not need the chats rewritten; at start the newer copy counts.
-- Preferences SQLite: local activity visibility, monitor mode and model favourites.
+- Preferences SQLite: local activity visibility, monitor mode, model favourites and saved prompts.
 - Notification SQLite: bounded replay/display deduplication ledger.
 - Task SQLite: bounded parent-scoped observations with an in-memory fallback.
 - Native `noBackupFilesDir`: pending incoming shares and owned copies, excluded from automatic backup.

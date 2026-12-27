@@ -14,6 +14,7 @@ import * as Clipboard from "expo-clipboard";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { appManager, isProvisionalSessionId, useAppStore } from "../state";
 import { useRenderCounter } from "../state/conversationDiagnostics";
+import { withPrompt } from "../savedPrompts";
 import { colors } from "../theme";
 import type { ChatState } from "../types";
 import { BtwReplyDrawer } from "./ChatSupervisionBanners";
@@ -935,6 +936,7 @@ export function ChatComposer({
           void attach(camera).catch((e) => showError("Could not attach image", e))
         }
         onCommand={(name) => fillDraft((draft) => withCommand(draft, name))}
+        onPrompt={(prompt) => fillDraft((draft) => withPrompt(draft, prompt))}
         onFile={isProvisionalSessionId(id) ? undefined : startMention}
       />
     </>

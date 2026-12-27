@@ -74,7 +74,6 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 | BL-005 | P3 | feature | place-visits | M | open | Wire opt-in **Commute brief** arrival/departure briefing triggers (`placeTriggers.ts`, currently `Helper-only`, switch hidden under AUD-624) with local counts and renewed opt-in | `docs/audits/2026-12-14-hermes-mobile-audit.md` (Roadmap #5, AUD-624), `docs/STATUS.md`, `app/src/components/placeTriggers.ts` |
 | BL-006 | P3 | feature | voice | M | open | Evaluate or pilot streaming sentence-boundary TTS chunking (`streamingTts.ts`, currently `Helper-only`) with cancellation, edit, code-block, and final-reply reconciliation guards | `docs/audits/2026-12-14-hermes-mobile-audit.md` (AUD-625), `docs/STATUS.md`, `app/src/components/streamingTts.ts` |
 | BL-066 | P3 | security | app-ui | S | open | Show the host and ask before connecting from a setup QR | `docs/audits/2026-12-24-hermes-mobile-audit.md` (AUD-754). `app/src/screens/SetupScreen.tsx` |
-| BL-071 | P3 | feature | app-ui | M | open | Add saved prompts | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-06) |
 | BL-074 | P3 | feature | app-ui | M | open | Show usage by chat or agent in Ops | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-09). Confirm gateway support for `insights.get` |
 | BL-075 | P3 | feature | android-native | M | open | Offer recent chats as launcher shortcuts and direct share targets | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-12). After AUD-728 |
 | BL-076 | P3 | feature | tools | S | open | Add a command to rotate the gateway token | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-14). `tools/pc-setup.mjs` |
@@ -115,6 +114,7 @@ Follow this lifecycle whenever asked to work one or more `BL-###` items (from an
 
 | ID | Priority | Category | Area | Effort | Status | Title | Closed / Notes |
 |---|---|---|---|---|---|---|---|
+| BL-071 | P3 | feature | app-ui | M | done | Add saved prompts | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-06); 2026-12-27: Checked in the browser preview; not on a phone |
 | BL-070 | P3 | feature | app-ui | M | done | Mention project files with `@` in the composer | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-05). Confirm gateway support for `complete.path`; 2026-12-27: Follows the Hermes source; not run against a live gateway or on a phone |
 | BL-069 | P3 | feature | app-ui | M | done | Add a command browser with descriptions | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-04). Confirm gateway support for `commands.catalog`; 2026-12-27: Follows the Hermes source; not run against a live gateway or on a phone. Check on a phone that the keyboard returns after the menu closes |
 | BL-073 | P3 | feature | app-ui | S | done | Export a whole conversation with redaction | `docs/audits/2026-12-24-hermes-mobile-audit.md` (FEAT-08). Confirm gateway support for `session.export`; 2026-12-25: Share this chat in the chat settings gives a text file, with secrets replaced unless the owner turns that off. The export request and its answer come from the Hermes source. Not run against a live gateway, and the share sheet not checked on a phone. |

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { useNtfyState } from "../ntfyClient";
+import { useSavedPrompts } from "../savedPrompts";
 import type { UnsentWork } from "../state/unsentWork";
 import { colors } from "../theme";
 import { placeVisitsNative } from "./placeVisitsNative";
@@ -44,6 +45,7 @@ export function EraseGatewaySheet({
   const [error, setError] = useState("");
   const [places, setPlaces] = useState(false);
   const alerts = useNtfyState().configured;
+  const prompts = useSavedPrompts();
   const host = gatewayHost(origin);
   useEffect(() => {
     let live = true;
@@ -96,6 +98,12 @@ export function EraseGatewaySheet({
         {connected && alerts && (
           <Text style={ui.text}>
             It also removes your PC alerts subscription. You can add that again in Settings.
+          </Text>
+        )}
+        {prompts.length > 0 && (
+          <Text style={ui.text}>
+            Your saved prompts stay, because they belong to the phone. Delete them in a chat: +,
+            Saved prompt.
           </Text>
         )}
         {connected && !replacement && places && (

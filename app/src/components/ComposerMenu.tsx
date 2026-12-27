@@ -1,15 +1,17 @@
-import type { ComponentProps } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useEffect, useState, type ComponentProps } from "react";
+import { Alert, Pressable, Text, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { appManager } from "../state";
 import { colors } from "../theme";
 import { CommandBrowser } from "./CommandBrowser";
+import { SavedPrompts, type PromptEdit } from "./SavedPrompts";
 import { Sheet } from "./Sheet";
 import { singleTap } from "./tapGuard";
 import { ui } from "./UI";
 
 /** "commands" can also be opened without the menu. */
-export type ComposerPage = "menu" | "commands";
-const TITLE = { menu: "Add to message", commands: "Commands" };
+export type ComposerPage = "menu" | "commands" | "prompts";
+const TITLE = { menu: "Add to message", commands: "Commands", prompts: "Saved prompts" };
 
 function Choice({
   icon,
@@ -46,6 +48,7 @@ export function ComposerMenu({
   onPhoto,
   onCommand,
   onFile,
+  onPrompt,
 }: {
   sessionId: string;
   page: ComposerPage | null;
@@ -55,20 +58,54 @@ export function ComposerMenu({
   onCommand: (name: string) => void;
   /** Missing while Hermes does not know the chat yet, and so not its folder. */
   onFile?: () => void;
+  onPrompt: (prompt: string) => void;
 }) {
+  const [edit, setEdit] = useState<PromptEdit | null>(null);
+  useEffect(() => {
+    // Another chat closes the menu from outside.
+    if (!page) setEdit(null);
+  }, [page]);
   const close = () => onPage(null);
+  const leaveEdit = (then: () => void) => () => {
+    const leave = () => {
+      setEdit(null);
+      then();
+    };
+    if (!edit || edit.text.trim() === (edit.saved ?? "")) return leave();
+    Alert.alert("Discard this text?", "It is not saved.", [
+      { text: "Keep editing", style: "cancel" },
+      { text: "Discard", style: "destructive", onPress: leave },
+    ]);
+  };
   const photo = (camera: boolean) => () => {
     close();
     onPhoto(camera);
   };
   return (
-    <Sheet visible={!!page} title={TITLE[page ?? "menu"]} onClose={close}>
+    <Sheet
+      visible={!!page}
+      title={
+        edit ? (edit.saved === undefined ? "New prompt" : "Edit prompt") : TITLE[page ?? "menu"]
+      }
+      onClose={leaveEdit(close)}
+      onBack={edit ? leaveEdit(() => {}) : undefined}
+    >
       {page === "commands" ? (
         <CommandBrowser
           sessionId={sessionId}
           onChoose={(name) => {
             close();
             onCommand(name);
+          }}
+        />
+      ) : page === "prompts" ? (
+        <SavedPrompts
+          draft={appManager.captureDraft(sessionId).text}
+          edit={edit}
+          onEdit={setEdit}
+          onUse={(prompt) => {
+            close();
+            onPrompt(prompt);
           }}
         />
       ) : (
@@ -80,6 +117,12 @@ export function ComposerMenu({
             label="Command or skill"
             about="Everything that starts with /"
             onPress={() => onPage("commands")}
+          />
+          <Choice
+            icon="bookmark-outline"
+            label="Saved prompt"
+            about="What you often ask"
+            onPress={() => onPage("prompts")}
           />
           {onFile && (
             <Choice

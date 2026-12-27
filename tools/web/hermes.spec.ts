@@ -810,6 +810,58 @@ test("adds a file of the chat's folder with @", async ({ page }) => {
   await expect(input).toHaveValue("Read @file:src/docs.ts first");
 });
 
+test("saves a prompt, changes it, uses it and deletes it", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/");
+  await openDesign(page);
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const sheet = page.getByRole("dialog");
+  const openPrompts = async () => {
+    await afterDoubleTapTime(page);
+    await page.getByRole("button", { name: "Add to message" }).click();
+    await afterDoubleTapTime(page);
+    await sheet.getByRole("button", { name: /^Saved prompt/ }).click();
+    await expect(sheet.getByRole("heading", { name: "Saved prompts" })).toBeVisible();
+    await afterDoubleTapTime(page);
+  };
+  await input.fill("Summarize my mail");
+  await openPrompts();
+  await expect(sheet.getByText(/^Save here what you often ask/)).toBeVisible();
+  await expectUsableControls(page);
+  await sheet.getByRole("button", { name: "Save what is typed now" }).click();
+  const field = sheet.getByRole("textbox", { name: "Prompt" });
+  await expect(field).toHaveValue("Summarize my mail");
+  await sheet.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(sheet.getByRole("button", { name: "Save what is typed now" })).toHaveCount(0);
+
+  // Leaving a changed text asks first.
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: "Edit: Summarize my mail" }).click();
+  await field.fill("Summarize my mail in five lines");
+  await page.keyboard.press("Escape");
+  const ask = page.getByRole("dialog").filter({ hasText: "Discard this text?" });
+  await ask.getByRole("button", { name: "Keep editing" }).click();
+  await expect(field).toHaveValue("Summarize my mail in five lines");
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: "Save", exact: true }).click();
+  await expectUsableControls(page);
+  await afterDoubleTapTime(page);
+  await sheet.getByRole("button", { name: "Summarize my mail in five lines", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(input).toHaveValue("Summarize my mail\nSummarize my mail in five lines");
+  await expect(input).toBeFocused();
+
+  await openPrompts();
+  await sheet.getByRole("button", { name: /^Edit: / }).click();
+  await sheet.getByRole("button", { name: "Delete" }).click();
+  await page
+    .getByRole("dialog")
+    .filter({ hasText: "Delete this prompt?" })
+    .getByRole("button", { name: "Delete" })
+    .click();
+  await expect(sheet.getByText(/^Save here what you often ask/)).toBeVisible();
+});
+
 test("Home marks a chat that gets no updates", async ({ page }) => {
   await page.goto("/?scenario=no-updates");
   await expect(

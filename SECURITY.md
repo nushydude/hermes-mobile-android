@@ -29,7 +29,7 @@ Only the current development line receives fixes.
 - **Disconnect and erase** in connection setup removes a gateway's token, chats, drafts, task results
   and alerts from the phone. The same screen erases what an earlier gateway left. This does not revoke
   the token: rotate it on the PC if the phone was lost or shared. Place Visits is paired separately and
-  is not affected.
+  is not affected. Saved prompts belong to no gateway and stay until you delete them.
 - **Share this chat** in the chat settings gives a file with the messages and command output to an app
   that you choose. Hermes replaces the passwords and keys that it recognizes, unless you turn that off. It
   cannot recognize every secret or private detail. The app deletes its own copy the next time you leave it after an hour.
