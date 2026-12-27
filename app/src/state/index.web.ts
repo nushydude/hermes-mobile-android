@@ -104,6 +104,10 @@ if (scenario === "recovery") {
     },
   };
 }
+if (scenario === "gateway") {
+  // Ops asks for the processes of the chats that Hermes has open.
+  state = { ...state, sessions: state.sessions.map((row) => ({ ...row, is_live: true })) };
+}
 if (scenario === "not-started") {
   state = {
     ...state,

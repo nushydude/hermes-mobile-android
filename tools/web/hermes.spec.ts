@@ -3075,3 +3075,117 @@ test("reviews the changes of a chat and restores a checkpoint", async ({ page })
     ["rollback.restore", { session_id: "design", hash: "77aa01bc33de" }],
   ]);
 });
+
+test("runs, pauses, stops and approves work in Ops", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const asked = await openGateway(page, "&offline"); // every other change fails
+  const button = (name: string | RegExp) => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog").last();
+  /** Presses a button, cancels its question if it has one, and then does it until it works. */
+  const decide = async (open: Locator, question: RegExp | null, yes: string, failure: string) => {
+    if (question) {
+      await open.click();
+      await expect(dialog).toContainText(question);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(page.getByRole("dialog").filter({ hasText: question })).toHaveCount(0);
+      // If this had changed something, the next try would not be one that fails.
+    }
+    for (const fails of [true, false]) {
+      await open.click();
+      if (question) await dialog.getByRole("button", { name: yes, exact: true }).click();
+      if (!fails) return;
+      await expect(dialog).toContainText(failure);
+      await expect(dialog).toContainText("Hermes is not reachable");
+      await dialog.getByRole("button", { name: "OK" }).click();
+    }
+  };
+
+  const pause = button("Pause spawning");
+  const resume = button("Spawning paused. Tap to resume spawning");
+  await decide(pause, /new subagents will wait/, "Pause", "Could not update spawning");
+  await decide(resume, /spawn new subagents again/, "Resume", "Could not update spawning");
+  await expect(pause).toBeVisible();
+  expect(await asked()).toEqual([
+    ["delegation.pause", { paused: true }],
+    ["delegation.pause", { paused: false }],
+  ]);
+
+  await button("Open Ops").click();
+  await expect(page.getByText("Morning brief")).toBeVisible();
+  await expect(page.getByText("Paused", { exact: true })).toHaveCount(1);
+  await decide(button("Run now").first(), null, "", "Could not run job");
+  await expect(page.getByText("Triggered (run-1)")).toBeVisible();
+  await button("Pause").click();
+  await expect(page.getByText(/Hermes is not reachable/)).toBeVisible();
+  await expect(page.getByText("Paused", { exact: true })).toHaveCount(1);
+  await expectUsableControls(page);
+  await button("Retry pausing Morning brief").click();
+  await expect(page.getByText("Paused", { exact: true })).toHaveCount(2);
+  await expect(page.getByText(/Hermes is not reachable/)).toHaveCount(0);
+  expect(await asked()).toEqual([
+    ["cron.submit", expect.objectContaining({ job_id: "job-1" })],
+    ["cron.manage", { action: "pause", name: "Morning brief" }],
+  ]);
+
+  await page.getByRole("tab", { name: "Processes" }).click();
+  await expect(page.getByText("python scrape.py")).toBeVisible();
+  await decide(
+    button("Force kill node watch.js"),
+    /"node watch\.js" \(PID 4177\)/,
+    "Kill",
+    "Could not kill process",
+  );
+  await expect(page.getByText('Force-killed "node watch.js".')).toBeVisible();
+  await expect(button("Force kill node watch.js")).toHaveCount(0);
+  await expectUsableControls(page);
+  await decide(
+    button("Stop session processes").first(),
+    /npm run dev/,
+    "Stop session processes",
+    "Could not stop session processes",
+  );
+  await expect(page.getByText("Stopped 1 process in session design.")).toBeVisible();
+  await expect(button(/^Force kill/)).toHaveCount(1);
+  expect(await asked()).toEqual([
+    ["process.kill", { session_id: "design", process_id: "p2" }],
+    ["process.stop", { session_id: "design" }],
+  ]);
+
+  await page.getByRole("tab", { name: "Rooms" }).click();
+  await button("Review (3)").click();
+  await expect(dialog.getByText("git push origin main")).toBeVisible();
+  // Hermes left out what the third request is about, so it has no buttons.
+  await expect(dialog.getByText(/Blind approval is disabled/)).toHaveCount(1);
+  const allow = dialog.getByRole("button", { name: "Allow once" });
+  const deny = dialog.getByRole("button", { name: "Deny Builder (m1)" });
+  await expect(allow).toHaveCount(2);
+  await expectUsableControls(page);
+  await allow.first().click();
+  await expect(dialog.getByText(/Acknowledgment lost/)).toBeVisible();
+  await expect(allow).toHaveCount(2);
+  await allow.first().click();
+  await expect(dialog.getByText("Approved once.")).toBeVisible();
+  await expect(dialog.getByText("git push origin main")).toHaveCount(0);
+  await deny.click();
+  await expect(dialog.getByText(/Acknowledgment lost/)).toBeVisible();
+  await deny.click();
+  await expect(dialog.getByText("Request denied.")).toBeVisible();
+  await expect(allow).toHaveCount(0);
+  const answered = { room_id: "room-1", member_id: "m1", task_id: "task-9" };
+  expect(await asked()).toEqual([
+    [
+      "groups.approve",
+      { ...answered, execution_generation: 4, choice: "once", request_id: "act-1" },
+    ],
+    [
+      "groups.approve",
+      { ...answered, execution_generation: 4, choice: "deny", request_id: "act-2" },
+    ],
+  ]);
+  await page.keyboard.press("Escape");
+
+  await decide(button("Stop Release crew"), /"Release crew"/, "Stop", "Could not stop room");
+  await expect(page.getByText("Room stopped")).toBeVisible();
+  await expect(button(/^Review/)).toHaveCount(0);
+  expect(await asked()).toEqual([["groups.stop", expect.objectContaining({ room_id: "room-1" })]]);
+});

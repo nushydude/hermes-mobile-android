@@ -21,9 +21,9 @@ export function previewGateway(act: (method: string, params: Fields) => void) {
     { job_id: "job-2", name: "Weekly report", schedule: "every Monday at 09:00", enabled: false },
   ];
   let processes = [
-    { process_id: "p1", session_id: "design", command: "npm run dev", pid: 4120, uptime: 95 },
-    { process_id: "p2", session_id: "design", command: "node watch.js", pid: 4177, uptime: 80 },
-    { process_id: "p3", session_id: "travel", command: "python scrape.py", pid: 5003, uptime: 7 },
+    { chat: "design", id: "p1", command: "npm run dev", pid: 4120, uptime_seconds: 95 },
+    { chat: "design", id: "p2", command: "node watch.js", pid: 4177, uptime_seconds: 80 },
+    { chat: "travel", id: "p3", command: "python scrape.py", pid: 5003, uptime_seconds: 7 },
   ];
   const approval = (request_id: string, command: string, more: Fields = {}) => ({
     kind: "approval",
@@ -84,19 +84,27 @@ export function previewGateway(act: (method: string, params: Fields) => void) {
       sessions: ["design", "travel"].map((session_id) => ({
         session_id,
         subagents: 0,
-        processes: processes.filter((row) => row.session_id === session_id).length,
+        background: processes.filter((row) => row.chat === session_id).length,
       })),
     }),
-    "delegation.status": () => ({ paused, max_concurrent_children: 4, active: [] }),
+    "delegation.status": () => ({
+      paused,
+      max_concurrent_children: 4,
+      max_spawn_depth: 2,
+      active: [],
+    }),
     "approval.pending": () => ({ approvals: [] }),
     "projects.list": () => ({ projects: [] }),
     "agents.list": () => ({ processes: [] }),
     "mcp.servers.status": () => ({ servers: [] }),
     "usage.bars": () => ({ available: false }),
     "process.list": ({ session_id }) => ({
-      processes: processes.filter((row) => row.session_id === session_id),
+      processes: processes
+        .filter((row) => row.chat === session_id)
+        // Here Hermes calls the ID of the process itself its session.
+        .map(({ chat: _chat, id, ...row }) => ({ ...row, session_id: id, status: "running" })),
     }),
-    "groups.list": () => ({ rooms: [{ ...room, pending_approvals: waiting.length }] }),
+    "groups.list": () => ({ rooms: [room] }),
     "groups.state": () => ({
       room,
       driver_status: { working: true, pending_actions: waiting },
@@ -108,18 +116,18 @@ export function previewGateway(act: (method: string, params: Fields) => void) {
       hash === checkpoints[0].hash
         ? { success: true, restored_to: hash, restored_files: ["src/layout.ts"] }
         : { success: false, error: "This checkpoint has no files." },
-    "cron.submit": () => ({ admission_id: "run-1" }),
+    "cron.submit": () => ({ session_id: "job-run", admission_id: "run-1" }),
     "cron.manage": ({ action, name }) => {
       const job = jobs.find((row) => row.name === name)!;
       job.enabled = action === "resume";
       return { success: true, job };
     },
     "process.kill": ({ process_id }) => {
-      processes = processes.filter((row) => row.process_id !== process_id);
+      processes = processes.filter((row) => row.id !== process_id);
       return { status: "killed" };
     },
     "process.stop": ({ session_id }) => {
-      const left = processes.filter((row) => row.session_id !== session_id);
+      const left = processes.filter((row) => row.chat !== session_id);
       const killed = processes.length - left.length;
       processes = left;
       return { killed };
@@ -127,11 +135,12 @@ export function previewGateway(act: (method: string, params: Fields) => void) {
     "delegation.pause": (params) => ({ paused: (paused = params.paused) }),
     "groups.approve": ({ request_id, choice }) => {
       waiting = waiting.filter((row) => row.request_id !== request_id);
-      return { approved: choice === "once" };
+      return { approved: choice === "once", result: {} };
     },
     "groups.stop": () => {
+      const cancelled = waiting.length;
       waiting = [];
-      return {};
+      return { cancelled };
     },
   };
   return {
