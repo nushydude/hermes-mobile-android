@@ -1,8 +1,8 @@
 # Current implementation and acceptance
 
-Updated 14 December 2026, Australia/Sydney.
+Updated 28 December 2026, Australia/Sydney.
 
-The latest handset installation and published GitHub prerelease is [0.4.3 (29)](releases/0.4.3.md) (`v0.4.3`), built from merged `main` source (`1700b37`, PR #12, addressing the 2026-12-14 audit findings and adding **Since you left** catch-up briefings) and installed with a verified base APK hash. See the [release index](releases/README.md) for each build's provenance and evidence.
+The latest published GitHub prerelease is [0.5.0 (30)](releases/0.5.0.md) (`v0.5.0`), which is not yet recorded as installed or checked on a phone. The latest recorded handset installation is [0.4.3 (29)](releases/0.4.3.md) (`v0.4.3`), built from merged `main` source (`1700b37`, PR #12, addressing the 2026-12-14 audit findings and adding **Since you left** catch-up briefings) and installed with a verified base APK hash. See the [release index](releases/README.md) for each build's provenance and evidence.
 
 ## What the app supports
 

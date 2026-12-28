@@ -4,7 +4,7 @@
 Pick up any desktop conversation, talk hands-free, and watch answers stream in, all from your Android phone.</p>
 
 <p align="center">
-  <a href="docs/releases/0.4.3.md"><img alt="Latest preview 0.4.3" src="https://img.shields.io/badge/preview-0.4.3-b5e8cf?style=flat-square&labelColor=131a1e"></a>
+  <a href="docs/releases/0.5.0.md"><img alt="Latest preview 0.5.0" src="https://img.shields.io/badge/preview-0.5.0-b5e8cf?style=flat-square&labelColor=131a1e"></a>
   <img alt="Platform Android" src="https://img.shields.io/badge/platform-Android-b5e8cf?style=flat-square&labelColor=131a1e">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-b5e8cf?style=flat-square&labelColor=131a1e"></a>
   <img alt="Private by design" src="https://img.shields.io/badge/private-by%20design-b5e8cf?style=flat-square&labelColor=131a1e">

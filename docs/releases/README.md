@@ -1,6 +1,8 @@
 # Release records
 
-The latest handset installation and public download is [0.4.3 (29)](0.4.3.md), built from merged `main` source (`1700b37`, PR #12), installed on Pixel with a verified base APK hash, and published as the 0.4.3 [GitHub prerelease](https://github.com/nushydude/hermes-mobile-android/releases/tag/v0.4.3).
+The latest public download is [0.5.0 (30)](0.5.0.md), a [GitHub prerelease](https://github.com/nushydude/hermes-mobile-android/releases/tag/v0.5.0) that is not yet recorded as installed or checked on a phone.
+
+The latest recorded handset installation is [0.4.3 (29)](0.4.3.md), built from merged `main` source (`1700b37`, PR #12), installed on Pixel with a verified base APK hash, and published as the 0.4.3 [GitHub prerelease](https://github.com/nushydude/hermes-mobile-android/releases/tag/v0.4.3).
 
 Release records describe the source, artifact, verification and installation for each build.
 The current checkout can carry different version metadata or uncommitted code. See
