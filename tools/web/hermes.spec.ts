@@ -2498,7 +2498,9 @@ test("renders Since you left briefing at 320px with partial coverage and explici
   const sheet = page.getByRole("dialog");
   await expect(sheet.getByRole("heading", { name: "Since you left" })).toBeVisible();
   await expect(sheet.getByText("First check · 2 of 3 chats checked")).toBeVisible();
-  await expect(sheet.getByText("Partial coverage or replay gap")).toBeVisible();
+  await expect(sheet.getByText("Some updates may be missing")).toBeVisible();
+  await expect(sheet.getByText(/Couldn't check 1 chat/)).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Check missing chats" })).toBeVisible();
   await expect(sheet.getByText("Needs you", { exact: true })).toBeVisible();
   await expect(sheet.getByText("Finished", { exact: true })).toBeVisible();
   await expect(sheet.getByText("Delivery uncertain", { exact: true })).toBeVisible();

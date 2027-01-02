@@ -5,7 +5,7 @@ See [PC setup](../PC_SETUP.md) for gateway setup and [verification](verification
 
 ## Toolchain
 
-The app uses Expo SDK 58, React Native 0.88.1 and React 19.3.0 with TypeScript and npm workspaces.
+The app uses Expo SDK 58, React Native 0.88.2 and React 19.3.0 with TypeScript and npm workspaces.
 Use Node.js 24 and Python 3 (CI uses 3.12). The Android checks use JDK 17. The React Native Gradle
 catalog at `node_modules/react-native/gradle/libs.versions.toml` defines the required compile
 platform, build tools and NDK. CI also provisions CMake 3.22.1. See the [CI workflow](../.github/workflows/ci.yml)
@@ -108,7 +108,7 @@ owner-side Play Protect step. [APK verification](verification.md#apk-checks) · 
   owner turns that on. expo-audio declares a mediaPlayback foreground service for it, besides Notifee's
   remoteMessaging service for alerts.
 - Import Ionicons directly; the vector-icons barrel bundles the fonts of 19 icon sets. The release check rejects them.
-- Preserve MarkdownIt/linkify compatibility; do not force an incompatible transitive major version.
+- Preserve MarkdownIt/linkify compatibility; `react-native-markdown-display@7.0.2` is pinned via override to `markdown-it@15.3.0` (verified against its parser/linkify usage). Do not force an unverified major version.
 - Review dependency advisories against the lockfile and the affected runtime or build path before
   changing dependency versions.
 

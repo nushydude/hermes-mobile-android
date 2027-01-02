@@ -61,6 +61,11 @@ export interface BuildSinceYouLeftInput {
   now?: number;
   connected: boolean;
   connectionState?: ConnectionState;
+  /**
+   * Pagination flag indicating the gateway has >200 older stored chats.
+   * Normal steady-state — all live chats are fetched separately and checked,
+   * so this is not treated as a coverage gap or actionable warning.
+   */
   historyTruncated?: boolean;
   sessions: readonly SessionRow[];
   chats: Readonly<
@@ -83,6 +88,7 @@ export interface BuildSinceYouLeftInput {
     | "totalEligibleCount"
     | "failedSessionIds"
     | "partialCoverage"
+    | "rosterFailed"
     | "lastRefreshAt"
     | "approvalDiscoverySupported"
     | "error"
@@ -424,6 +430,7 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
           ? `${lastSeen} · ${errText}`
           : lastSeen;
 
+    const discoveryUnsupported = input.fleet.approvalDiscoverySupported === false;
     addItem({
       key,
       origin,
@@ -434,8 +441,8 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
       summary,
       timestampMs: entry.lastCheckedAt,
       timeLabel: entry.lastCheckedAt !== null ? formatTime(entry.lastCheckedAt) : null,
-      actionLabel: "Retry",
-      actionKind: "retry_session",
+      actionLabel: discoveryUnsupported ? "Open chat" : "Retry",
+      actionKind: discoveryUnsupported ? "open_chat" : "retry_session",
     });
   }
 
@@ -476,25 +483,26 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
         : input.connectionState === "refused"
           ? "refusing the connection"
           : (input.connectionState ?? "offline");
-    coverageGaps.push(`Gateway is ${label}; showing last-known local state.`);
+    coverageGaps.push(`Gateway is ${label}. Showing last saved status until it reconnects.`);
   }
   if (input.fleet.approvalDiscoverySupported === false) {
     coverageGaps.push(
-      "This gateway cannot list the requests of all chats, so a chat that is not open here may have one.",
+      "This gateway can't check background chats for waiting approvals — open a chat to check it.",
     );
   } else if (input.fleet.failedSessionIds.length > 0) {
     const n = input.fleet.failedSessionIds.length;
+    const firstSessionError = input.fleet.failedSessionIds
+      .map((sid) => input.fleet.sessionCoverage[sid]?.error)
+      .find((err) => typeof err === "string" && err.trim().length > 0);
+    const detail = firstSessionError ?? (input.fleet.rosterFailed ? null : input.fleet.error);
     coverageGaps.push(
-      `${n} ${n === 1 ? "chat" : "chats"} could not be checked${input.fleet.error ? ` (${sanitizeSingleLine(input.fleet.error, 70)})` : ""}.`,
+      `Couldn't check ${n} ${n === 1 ? "chat" : "chats"}${detail ? ` (${sanitizeSingleLine(detail, 70)})` : ""}.`,
     );
   }
   if (uncheckedCount > 0 && input.fleet.approvalDiscoverySupported !== false) {
     coverageGaps.push(
-      `${uncheckedCount} ${uncheckedCount === 1 ? "chat was" : "chats were"} not checked yet.`,
+      `${uncheckedCount} ${uncheckedCount === 1 ? "chat hasn't" : "chats haven't"} been checked yet.`,
     );
-  }
-  if (input.historyTruncated) {
-    coverageGaps.push("Only the 200 chats used last are in this list.");
   }
   const hasTranscriptGap = Object.values(input.chats).some(
     (chat) =>
@@ -504,7 +512,15 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
         !!chat.transcriptSyncError),
   );
   if (hasTranscriptGap) {
-    coverageGaps.push("One or more chats have incomplete transcript replay.");
+    coverageGaps.push("Some messages missed live sync — open the chat to reload them.");
+  }
+  if (
+    input.fleet.rosterFailed === true ||
+    (input.fleet.partialCoverage && coverageGaps.length === 0)
+  ) {
+    coverageGaps.push(
+      `Couldn't refresh the full list of active chats${input.fleet.error ? ` (${sanitizeSingleLine(input.fleet.error, 70)})` : ""}.`,
+    );
   }
 
   const hasGap =

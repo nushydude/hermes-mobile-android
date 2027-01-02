@@ -46,7 +46,7 @@ function parseMarkdownImagesAndLinks(markdown: string): {
     } else if (token.type === "inline" && token.children) {
       for (const child of token.children) {
         if (child.type === "image") {
-          const src = child.attrGet("src") ?? "";
+          const src = String(child.attrGet("src") ?? "");
           const alt = (child.children ?? []).map((t) => t.content).join("") || child.content;
           images.push({
             key: `img_${++seq}`,
@@ -56,7 +56,7 @@ function parseMarkdownImagesAndLinks(markdown: string): {
           });
         } else if (child.type === "link_open") {
           links.push({
-            href: child.attrGet("href") ?? "",
+            href: String(child.attrGet("href") ?? ""),
             insideBlockquote: blockquoteDepth > 0,
           });
         }

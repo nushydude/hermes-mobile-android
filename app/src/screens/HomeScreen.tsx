@@ -28,6 +28,7 @@ import { PlaceVisitNotices } from "../components/PlaceVisitNotices";
 import { ArchivedChatsSheet } from "../components/ArchivedChatsSheet";
 import { AttentionInboxSheet } from "../components/AttentionInboxSheet";
 import { attentionItems as attentionItemsOf } from "../components/attentionItems";
+import { MAX_APPROVAL_SESSIONS } from "../components/alertCoverage";
 import { BriefingSheet } from "../components/BriefingSheet";
 import { Sheet } from "../components/Sheet";
 import { VoiceEntryTransaction } from "../components/voiceEntryTransaction";
@@ -425,6 +426,15 @@ function HomeContent({
       configuredOrigin,
     ],
   );
+  const missingCoverageIds = useMemo(() => {
+    const errored: string[] = [];
+    const unchecked: string[] = [];
+    for (const [sid, entry] of Object.entries(fleet.sessionCoverage)) {
+      if (entry.status === "error") errored.push(sid);
+      else if (entry.status === "unchecked") unchecked.push(sid);
+    }
+    return [...errored, ...unchecked];
+  }, [fleet.sessionCoverage]);
   const sinceYouLeftModel = useMemo(
     () =>
       buildSinceYouLeft({
@@ -432,7 +442,6 @@ function HomeContent({
         lastReviewedAt,
         connected: state.connection === "ready",
         connectionState: state.connection,
-        historyTruncated: state.historyTruncated,
         sessions: state.sessions,
         chats: appManager.getState().chats,
         attentionItems,
@@ -446,7 +455,6 @@ function HomeContent({
       configuredOrigin,
       lastReviewedAt,
       state.connection,
-      state.historyTruncated,
       state.sessions,
       state.outbox,
       state.queuedEdits,
@@ -1598,11 +1606,25 @@ function HomeContent({
           void fleetStore.retrySessions([sid], endpointEpoch);
         }}
         onRetryAllFailed={
-          fleet.failedSessionIds.length > 0
+          fleet.approvalDiscoverySupported !== false && missingCoverageIds.length > 0
             ? () => {
-                void fleetStore.retrySessions(fleet.failedSessionIds, endpointEpoch);
+                void fleetStore.retrySessions(
+                  missingCoverageIds.slice(0, MAX_APPROVAL_SESSIONS),
+                  endpointEpoch,
+                );
               }
-            : undefined
+            : sinceYouLeftModel.hasGap && fleet.approvalDiscoverySupported !== false
+              ? () => {
+                  void fleetStore.refresh(endpointEpoch);
+                }
+              : undefined
+        }
+        retryAllLabel={
+          missingCoverageIds.length > MAX_APPROVAL_SESSIONS
+            ? `Check next ${MAX_APPROVAL_SESSIONS} missing chats`
+            : missingCoverageIds.length > 0
+              ? "Check missing chats"
+              : "Refresh chat status"
         }
         onMarkReviewed={() => {
           if (appManager.getEndpointEpoch() !== endpointEpoch) return;

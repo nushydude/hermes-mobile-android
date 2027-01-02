@@ -8,6 +8,7 @@ export function Button({
   onPress,
   secondary = false,
   disabled = false,
+  busy,
   chosen,
 }: {
   label: string;
@@ -16,6 +17,8 @@ export function Button({
   onPress: () => void;
   secondary?: boolean;
   disabled?: boolean;
+  /** Marks an in-progress action for screen readers. */
+  busy?: boolean;
   /** For a button that is one of several answers which can be on or off. */
   chosen?: boolean;
 }) {
@@ -23,7 +26,7 @@ export function Button({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={about ? `${label}. ${about}` : label}
-      accessibilityState={{ disabled, selected: chosen }}
+      accessibilityState={{ disabled, busy, selected: chosen }}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [

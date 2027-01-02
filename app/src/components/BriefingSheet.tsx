@@ -27,6 +27,7 @@ export interface BriefingSheetProps {
   onOpenSession: (sessionId: string) => void;
   onRetrySession: (sessionId: string) => void;
   onRetryAllFailed?: () => void;
+  retryAllLabel?: string;
   onMarkReviewed: () => void;
   onClearHistory: () => void;
 }
@@ -131,6 +132,7 @@ export function BriefingSheet({
   onOpenSession,
   onRetrySession,
   onRetryAllFailed,
+  retryAllLabel = "Check missing chats",
   onMarkReviewed,
   onClearHistory,
 }: BriefingSheetProps) {
@@ -172,9 +174,9 @@ export function BriefingSheet({
       return "Hermes is actively working";
     }
     if (sinceYouLeft.hasGap) {
-      return "Coverage incomplete across your fleet";
+      return "Couldn't check every chat";
     }
-    return "All quiet across your fleet";
+    return "All quiet across your chats";
   }, [attentionCount, processCount, runningCount, sinceYouLeft.hasGap, subagentCount]);
 
   const summaryLine = useMemo(() => {
@@ -196,8 +198,8 @@ export function BriefingSheet({
     }
     if (parts.length === 0) {
       return sinceYouLeft.hasGap
-        ? "No active local turns, but some chats could not be checked."
-        : "No active turns, pending approvals, or background jobs right now.";
+        ? "Nothing running right now, though some chats couldn't be checked."
+        : "Nothing running, waiting on you, or scheduled right now.";
     }
     return `${parts.join(" · ")}.`;
   }, [attentionCount, cronCount, processCount, runningCount, sinceYouLeft.hasGap, subagentCount]);
@@ -315,7 +317,7 @@ export function BriefingSheet({
             <View style={styles.gapBox}>
               <View style={styles.gapHeaderRow}>
                 <Ionicons name="warning-outline" size={16} color={colors.warning} />
-                <Text style={styles.gapTitle}>Partial coverage or replay gap</Text>
+                <Text style={styles.gapTitle}>Some updates may be missing</Text>
               </View>
               {sinceYouLeft.coverageGaps.map((gap, idx) => (
                 <Text key={idx} style={styles.gapLine}>
@@ -324,9 +326,10 @@ export function BriefingSheet({
               ))}
               {onRetryAllFailed ? (
                 <Button
-                  label={refreshing ? "Retrying…" : "Check the missing chats"}
+                  label={refreshing ? "Checking…" : retryAllLabel}
                   secondary
                   disabled={refreshing}
+                  busy={refreshing}
                   onPress={onRetryAllFailed}
                 />
               ) : null}
@@ -346,7 +349,7 @@ export function BriefingSheet({
               <Text style={ui.muted}>
                 {sinceYouLeft.canShowAllClear
                   ? "Nothing new since your last review."
-                  : "No local changes recorded, and fleet coverage is incomplete."}
+                  : "Nothing new recorded here, though some chats couldn't be checked."}
               </Text>
             </View>
           ) : (
@@ -422,7 +425,7 @@ export function BriefingSheet({
             <View style={styles.flexText}>
               <Text style={ui.label}>AI catch-up brief (optional)</Text>
               <Text style={ui.muted}>
-                Synthesize a 3-bullet summary from your current fleet snapshot on request.
+                Generate a 3-bullet summary of your current chats on request.
               </Text>
             </View>
             <Ionicons name="sparkles-outline" size={20} color={colors.lavender} />
@@ -439,8 +442,8 @@ export function BriefingSheet({
             <View style={styles.infoBox}>
               <Ionicons name="information-circle-outline" size={18} color={colors.warning} />
               <Text style={[ui.muted, styles.flexText]}>
-                AI briefing is not supported by this gateway version. Your deterministic timeline
-                above is always up to date.
+                AI briefing is not supported by this gateway version. Your catch-up list above is
+                always up to date.
               </Text>
             </View>
           ) : null}
