@@ -437,6 +437,26 @@ function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
   );
 }
 
+function formatTelemetryError(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  if (message.includes("not_paired")) return "Pair Home Dashboard in Place visits first.";
+  if (message.includes("credential_unavailable"))
+    return "Stored Home Dashboard credential is temporarily unavailable. Unlock the phone and try again.";
+  if (message.includes("mobile_telemetry_disabled"))
+    return "Enable Accept Hermes Mobile telemetry in Home Dashboard (/learning?tab=ux) first.";
+  if (message.includes("dashboard_update_required"))
+    return "Update Home Dashboard to a release that supports mobile telemetry.";
+  if (message.includes("mobile_telemetry_pair_again"))
+    return "Home Dashboard rejected the paired credential. Pair again in Place visits.";
+  if (message.includes("mobile_telemetry_tls_error"))
+    return "Could not verify Home Dashboard's TLS certificate.";
+  if (message.includes("mobile_telemetry_connection_unavailable"))
+    return "Could not reach Home Dashboard. Check your tailnet connection and try again.";
+  if (message.includes("mobile_telemetry_unavailable"))
+    return "Home Dashboard could not handle telemetry right now. Try again shortly.";
+  return message || "Make sure Home Dashboard is paired and enabled.";
+}
+
 function AboutPreferences() {
   const [timingEnabled, setTimingEnabled] = useState(() => conversationDiagnostics.isEnabled());
   const [telemetryStatus, setTelemetryStatus] = useState<MobileTelemetryStatus | null>(null);
@@ -456,10 +476,7 @@ function AboutPreferences() {
       mobileTelemetry.setEnabled(next);
       refreshTelemetry();
     } catch (error) {
-      Alert.alert(
-        "Could not update telemetry",
-        error instanceof Error ? error.message : "Make sure Home Dashboard is paired and enabled.",
-      );
+      Alert.alert("Could not update telemetry", formatTelemetryError(error));
     } finally {
       setTelemetryBusy(false);
     }
