@@ -35,6 +35,7 @@ class HermesPlaceVisitsModule : Module() {
         }
         try { withTimeout(7_000) { AutomaticReadingCapture.reconcile(context) } } catch (_: Exception) { }
         runCatching { AutomaticReadingSync.schedule(context, now = true) }
+        runCatching { MobileTelemetrySync.schedule(context, now = true) }
       }
     }
     AsyncFunction("stopped") Coroutine { ->
@@ -46,7 +47,55 @@ class HermesPlaceVisitsModule : Module() {
     AsyncFunction("resumeUploads") Coroutine { ->
       val context = context()
       PlaceVisitSync.schedule(context, now = true)
-      withContext(Dispatchers.IO) { AutomaticReadingSync.schedule(context, now = true) }
+      withContext(Dispatchers.IO) {
+        AutomaticReadingSync.schedule(context, now = true)
+        MobileTelemetrySync.schedule(context, now = true)
+      }
+    }
+    AsyncFunction("mobileTelemetryStatus") Coroutine { ->
+      val context = context()
+      withContext(Dispatchers.IO) { MobileTelemetryStore(context).status() }
+    }
+    AsyncFunction("setMobileTelemetryEnabled") Coroutine { enabled: Boolean ->
+      val context = context()
+      val store = MobileTelemetryStore(context)
+      if (!enabled) {
+        val gen = store.disable()
+        runCatching { MobileTelemetrySync.cancel(context, gen) }
+      } else {
+        val credential = when (val read = CredentialStore.read(context)) {
+          is CredentialReadResult.Present -> read.credential
+          is CredentialReadResult.Absent -> throw IllegalStateException("not_paired")
+          is CredentialReadResult.Unavailable -> throw IllegalStateException("credential_unavailable")
+        }
+        withContext(Dispatchers.IO) { MobileTelemetrySync.checkCapability(credential) }
+        store.enable(credential)
+        runCatching { MobileTelemetrySync.schedule(context, now = true) }
+      }
+    }
+    AsyncFunction("enqueueMobileTelemetry") Coroutine { eventsJson: String ->
+      val context = context()
+      withContext(Dispatchers.IO) {
+        val added = MobileTelemetryStore(context).enqueueEvents(eventsJson)
+        if (added > 0) runCatching { MobileTelemetrySync.schedule(context, now = true) }
+        added
+      }
+    }
+    AsyncFunction("enqueueMobileFriction") Coroutine { noteJson: String ->
+      val context = context()
+      withContext(Dispatchers.IO) {
+        val ok = MobileTelemetryStore(context).enqueueFriction(noteJson)
+        if (ok) runCatching { MobileTelemetrySync.schedule(context, now = true) }
+        ok
+      }
+    }
+    AsyncFunction("retryMobileTelemetryUpload") Coroutine { ->
+      val context = context()
+      withContext(Dispatchers.IO) { MobileTelemetrySync.schedule(context, now = true) }
+    }
+    AsyncFunction("clearMobileTelemetry") Coroutine { ->
+      val context = context()
+      withContext(Dispatchers.IO) { MobileTelemetryStore(context).clearQueue() }
     }
     AsyncFunction("automaticStatus") Coroutine { ->
       val context = context()

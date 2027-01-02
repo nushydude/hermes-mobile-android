@@ -25,6 +25,7 @@ If you create a temporary worktree, you own removing it. Close it when its work 
 
 - Confirm no active session or process is using the worktree. Move any evidence you need to keep into the main checkout's `.artifacts/`. From another checkout, run `git fetch --prune origin` and then `npm run worktree:close -- "<worktree path>"`. The command removes the worktree only when `origin/main` contains its changes or origin's copy of its branch contains its commits. It refuses worktrees with local changes or retained files, and it verifies the removal. The local branch remains. If the command blocks removal, resolve the reported condition and rerun it.
 - Run `npm run worktree:list` to see every linked worktree, whether it can be closed, and the exact close command. Use `git worktree prune` for stale registrations after verifying their directories are gone. Record completed removal or the outstanding blockage in the closeout result.
+- Exception: the owner-approved persistent `autoloop` worktree (`C:\Users\CDAND\Projects\hermes-mobile-autoloop`) is governed by [`docs/AUTOLOOP_PLAYBOOK.md`](docs/AUTOLOOP_PLAYBOOK.md) and stays active between nightly runs.
 
 ## Release closeout
 

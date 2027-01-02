@@ -18,6 +18,7 @@ import {
   nextMatchKey,
 } from "../components/chatActions";
 import { FindJump } from "../components/findJump";
+import { mobileTelemetry } from "../state/mobileTelemetry";
 import { actionHaptic } from "../components/haptics";
 import { ChatTools } from "../components/ChatTools";
 import { FollowLatest, isNearBottom } from "../components/followLatest";
@@ -1842,6 +1843,7 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
             accessibilityRole="button"
             accessibilityLabel={`Chat settings for ${displayedTitle || "Chat"}, ${subtitle}`}
             onPress={openSettings}
+            onLongPress={() => mobileTelemetry.requestFrictionSheet("chat")}
             style={{ flex: 1, minHeight: 48, justifyContent: "center" }}
           >
             <Text numberOfLines={1} style={[ui.text, { fontWeight: "700", fontSize: 18 }]}>
@@ -2380,6 +2382,16 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
               setDeliveriesOpen(true);
             }}
           />
+          {mobileTelemetry.isEnabled() && (
+            <Button
+              label="Report friction"
+              secondary
+              onPress={() => {
+                closeSettings();
+                mobileTelemetry.requestFrictionSheet("chat");
+              }}
+            />
+          )}
           {(chat?.localMessages ?? []).some((message) => message.status === "completed") && (
             <>
               <Button

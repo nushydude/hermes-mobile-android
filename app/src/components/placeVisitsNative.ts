@@ -37,6 +37,15 @@ export type AutomaticReadingsStatus = {
 /** Why each kind of location recording has stopped by itself. Null while it works or is off. */
 export type StoppedRecording = { visits: string | null; automatic: string | null };
 
+export type MobileTelemetryStatus = {
+  enabled: boolean;
+  paired: boolean;
+  reason: string | null;
+  pendingEvents: number;
+  pendingFriction: number;
+  lastUploadAt: number | null;
+};
+
 export type PlaceVisitsNativeModule = {
   status(): Promise<PlaceVisitsStatus>;
   pair(origin: string, code: string): Promise<void>;
@@ -54,6 +63,12 @@ export type PlaceVisitsNativeModule = {
   retryAutomaticUpload?(): Promise<void>;
   resumeUploads?(): Promise<void>;
   stopped?(): Promise<StoppedRecording>;
+  mobileTelemetryStatus?(): Promise<MobileTelemetryStatus>;
+  setMobileTelemetryEnabled?(enabled: boolean): Promise<void>;
+  enqueueMobileTelemetry?(eventsJson: string): Promise<number>;
+  enqueueMobileFriction?(noteJson: string): Promise<boolean>;
+  retryMobileTelemetryUpload?(): Promise<void>;
+  clearMobileTelemetry?(): Promise<void>;
 };
 
 export const placeVisitsNative =

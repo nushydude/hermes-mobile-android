@@ -1,4 +1,10 @@
-import { useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import {
   Alert,
   Pressable,
@@ -20,7 +26,7 @@ import { NtfyAlertsCard } from "../components/NtfyAlertsCard";
 import { PlaceVisitsSettings } from "../components/PlaceVisitsSettings";
 import { PreferenceSwitch } from "../components/PreferenceSwitch";
 import { connectionMessage } from "../components/status";
-import { Button, Card } from "../components/UI";
+import { Button, Card, ui } from "../components/UI";
 import { useBack } from "../components/useBack";
 import { useNotificationPermission } from "../components/useNotificationPermission";
 import { getMonitorStatus, subscribeMonitorStatus } from "../notifications";
@@ -42,6 +48,9 @@ import {
 } from "../preferences";
 import { useAppStore } from "../state";
 import { conversationDiagnostics } from "../state/conversationDiagnostics";
+import { mobileTelemetry } from "../state/mobileTelemetry";
+import { ensureMobileTelemetryConfigured } from "../state/mobileTelemetryWatch";
+import { placeVisitsNative, type MobileTelemetryStatus } from "../components/placeVisitsNative";
 import { colors, spacing } from "../theme";
 import { showError } from "../components/showError";
 
@@ -430,6 +439,31 @@ function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
 
 function AboutPreferences() {
   const [timingEnabled, setTimingEnabled] = useState(() => conversationDiagnostics.isEnabled());
+  const [telemetryStatus, setTelemetryStatus] = useState<MobileTelemetryStatus | null>(null);
+  const [telemetryBusy, setTelemetryBusy] = useState(false);
+
+  const refreshTelemetry = () => {
+    ensureMobileTelemetryConfigured();
+    void mobileTelemetry.syncFromNative().then((status) => setTelemetryStatus(status));
+  };
+  useEffect(refreshTelemetry, []);
+
+  const handleToggleTelemetry = async (next: boolean) => {
+    if (!placeVisitsNative?.setMobileTelemetryEnabled) return;
+    setTelemetryBusy(true);
+    try {
+      await placeVisitsNative.setMobileTelemetryEnabled(next);
+      mobileTelemetry.setEnabled(next);
+      refreshTelemetry();
+    } catch (error) {
+      Alert.alert(
+        "Could not update telemetry",
+        error instanceof Error ? error.message : "Make sure Home Dashboard is paired and enabled.",
+      );
+    } finally {
+      setTelemetryBusy(false);
+    }
+  };
   return (
     <>
       <SettingsCard
@@ -473,6 +507,51 @@ function AboutPreferences() {
               );
             }}
           />
+        )}
+        <PreferenceSwitch
+          label="Self-improvement telemetry"
+          description="Sends zero-PII usage, timing, error, and frustration metrics (plus optional friction notes) to your paired Home Dashboard. Off by default. Never sends chat text, prompts, titles, or URLs."
+          value={telemetryStatus?.enabled ?? mobileTelemetry.isEnabled()}
+          disabled={telemetryBusy || !placeVisitsNative?.setMobileTelemetryEnabled}
+          onChange={(value) => void handleToggleTelemetry(value)}
+        />
+        {telemetryStatus && (
+          <Text style={ui.muted}>
+            {telemetryStatus.paired ? "Home Dashboard paired" : "Not paired (pair in Place visits)"}
+            {telemetryStatus.enabled
+              ? ` · ${telemetryStatus.pendingEvents} events, ${telemetryStatus.pendingFriction} notes queued`
+              : ""}
+            {telemetryStatus.reason ? ` · ${telemetryStatus.reason.replace(/_/g, " ")}` : ""}
+          </Text>
+        )}
+        {(telemetryStatus?.enabled ?? false) && (
+          <>
+            <Button
+              secondary
+              label="Report friction"
+              onPress={() => mobileTelemetry.requestFrictionSheet("settings")}
+            />
+            <Button
+              secondary
+              label="Retry telemetry upload"
+              onPress={() => {
+                void placeVisitsNative
+                  ?.retryMobileTelemetryUpload?.()
+                  .then(refreshTelemetry)
+                  .catch(() => Alert.alert("Could not retry upload"));
+              }}
+            />
+            <Button
+              secondary
+              label="Clear queued telemetry"
+              onPress={() => {
+                void placeVisitsNative
+                  ?.clearMobileTelemetry?.()
+                  .then(refreshTelemetry)
+                  .catch(() => Alert.alert("Could not clear queue"));
+              }}
+            />
+          </>
         )}
       </SettingsCard>
     </>
