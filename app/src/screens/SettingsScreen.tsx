@@ -1,19 +1,9 @@
-import {
-  useEffect,
-  useState,
-  useSyncExternalStore,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import {
   Alert,
-  AppState,
-  BackHandler,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   View,
   useWindowDimensions,
@@ -22,36 +12,38 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Application from "expo-application";
 import * as Clipboard from "expo-clipboard";
 import { actionHaptic } from "../components/haptics";
+import { alertCoverage } from "../components/alertCoverage";
+import { appLock } from "../components/AppLockCover";
 import { monitorStatusText } from "../components/monitorStatus";
-import {
-  notificationPermissionState,
-  type PermissionState,
-} from "../components/notificationPermission";
+import { useFleetStore } from "../state/fleetStore";
 import { NtfyAlertsCard } from "../components/NtfyAlertsCard";
 import { PlaceVisitsSettings } from "../components/PlaceVisitsSettings";
+import { PreferenceSwitch } from "../components/PreferenceSwitch";
 import { connectionMessage } from "../components/status";
-import { Button, Card, ui } from "../components/UI";
-import {
-  getMonitorStatus,
-  getNotificationPermission,
-  openNotificationSettings,
-  requestNotificationPermission,
-  subscribeMonitorStatus,
-} from "../notifications";
+import { Button, Card } from "../components/UI";
+import { useBack } from "../components/useBack";
+import { useNotificationPermission } from "../components/useNotificationPermission";
+import { getMonitorStatus, subscribeMonitorStatus } from "../notifications";
 import {
   setBackgroundAudio,
+  setSpeakEarly,
   setCollectTimings,
   setMonitorMode,
   setShowActivity,
   setSpeakReplies,
+  setWidgetShowTitles,
+  useAppLockWanted,
   useBackgroundAudio,
+  useSpeakEarly,
   useMonitorMode,
   useShowActivity,
   useSpeakReplies,
+  useWidgetShowTitles,
 } from "../preferences";
 import { useAppStore } from "../state";
 import { conversationDiagnostics } from "../state/conversationDiagnostics";
 import { colors, spacing } from "../theme";
+import { showError } from "../components/showError";
 
 type IconName = ComponentProps<typeof Ionicons>["name"];
 
@@ -105,14 +97,7 @@ export function SettingsScreen({
   const { fontScale, width } = useWindowDimensions();
   const wrapTabs = width < 345 || fontScale > 1.2;
 
-  useEffect(() => {
-    if (Platform.OS === "web") return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      onBack();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [onBack]);
+  useBack(true, onBack);
 
   return (
     <View style={styles.screen}>
@@ -203,39 +188,38 @@ function SettingsCard({
   );
 }
 
-function PreferenceSwitch({
-  label,
-  description,
-  value,
-  onChange,
-}: {
-  label: string;
-  description?: string;
-  value: boolean;
-  onChange: (value: boolean) => void;
-}) {
+function AppLockSettings() {
+  const wanted = useAppLockWanted();
+  if (!appLock.available) return null;
   return (
-    <View style={styles.switchRow}>
-      <View style={styles.switchCopy}>
-        <Text style={ui.text}>{label}</Text>
-        {description && <Text style={styles.description}>{description}</Text>}
-      </View>
-      <Switch
-        accessibilityLabel={label}
-        value={value}
-        onValueChange={onChange}
-        thumbColor={value ? colors.accent : colors.muted}
-        trackColor={{ false: colors.border, true: colors.accentSurface }}
-        style={styles.switchControl}
+    <SettingsCard
+      title="Privacy"
+      icon="lock-closed-outline"
+      color={colors.accent}
+      surface={colors.accentSurface}
+    >
+      <PreferenceSwitch
+        label="App lock"
+        description={
+          "Ask for your fingerprint, face or PIN when you open Hermes, or come back after a minute. " +
+          "The app switcher then hides your chats, and before Android 13 screenshots stop working. " +
+          "Alerts, the widget and the Quick Settings tile still show what they show now."
+        }
+        value={wanted}
+        onChange={(value) => {
+          appLock.setWanted(value).catch((e: unknown) => showError("Could not save setting", e));
+        }}
       />
-    </View>
+    </SettingsCard>
   );
 }
 
 function ChatPreferences() {
   const showActivity = useShowActivity();
   const speakReplies = useSpeakReplies();
+  const speakEarly = useSpeakEarly();
   const backgroundAudio = useBackgroundAudio();
+  const showNames = useWidgetShowTitles();
   return (
     <>
       <SettingsCard
@@ -251,7 +235,7 @@ function ChatPreferences() {
             try {
               setShowActivity(value);
             } catch (e) {
-              Alert.alert("Could not save setting", String(e));
+              showError("Could not save setting", e);
             }
           }}
         />
@@ -264,13 +248,28 @@ function ChatPreferences() {
       >
         <PreferenceSwitch
           label="Read typed replies aloud"
-          description="Voice conversations speak replies independently of this setting."
+          description="Voice conversations always speak the replies."
           value={speakReplies === true}
           onChange={(value) => {
             try {
               setSpeakReplies(value);
             } catch (e) {
-              Alert.alert("Could not save setting", String(e));
+              showError("Could not save setting", e);
+            }
+          }}
+        />
+        <PreferenceSwitch
+          label="Start speaking early (trial)"
+          description={
+            "In a voice conversation, hear Hermes while it is still writing, also what it says " +
+            "between its steps. When this is off, you hear only complete replies."
+          }
+          value={speakEarly}
+          onChange={(value) => {
+            try {
+              setSpeakEarly(value);
+            } catch (e) {
+              showError("Could not save setting", e);
             }
           }}
         />
@@ -282,11 +281,34 @@ function ChatPreferences() {
             try {
               setBackgroundAudio(value);
             } catch (e) {
-              Alert.alert("Could not save setting", String(e));
+              showError("Could not save setting", e);
             }
           }}
         />
       </SettingsCard>
+      <SettingsCard
+        title="Outside the app"
+        icon="apps-outline"
+        color={colors.lavender}
+        surface={colors.lavenderSurface}
+      >
+        <PreferenceSwitch
+          label="Show chat names"
+          description={
+            "Hold the app icon to open a recent chat, share from another app straight to one, and see " +
+            "which chat is working in the widget. App lock does not hide these names."
+          }
+          value={showNames}
+          onChange={(value) => {
+            try {
+              setWidgetShowTitles(value);
+            } catch (e) {
+              showError("Could not save setting", e);
+            }
+          }}
+        />
+      </SettingsCard>
+      <AppLockSettings />
     </>
   );
 }
@@ -298,6 +320,7 @@ const monitorModes = [
 ] as const;
 
 function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
+  const { approvalDiscoverySupported } = useFleetStore();
   const monitorMode = useMonitorMode();
   const monitorState = useSyncExternalStore(
     subscribeMonitorStatus,
@@ -313,35 +336,7 @@ function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
     connection === "ready"
       ? "Connected"
       : connectionMessage(connection, gatewayUsesTailscale, vpnActive);
-  const [permission, setPermission] = useState<PermissionState | null>(null);
-  const [permissionFailed, setPermissionFailed] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    const refresh = () => {
-      void getNotificationPermission()
-        .then((result) => {
-          if (live) {
-            setPermission(notificationPermissionState(result.authorizationStatus));
-            setPermissionFailed(false);
-          }
-        })
-        .catch(() => {
-          if (live) {
-            setPermission(null);
-            setPermissionFailed(true);
-          }
-        });
-    };
-    refresh();
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") refresh();
-    });
-    return () => {
-      live = false;
-      subscription.remove();
-    };
-  }, []);
+  const { permission, failed: permissionFailed, change } = useNotificationPermission();
 
   return (
     <>
@@ -368,6 +363,7 @@ function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
         <Text accessibilityLiveRegion="polite" style={styles.description}>
           {monitorStatusText[monitorState]}
         </Text>
+        <Text style={styles.description}>{alertCoverage(approvalDiscoverySupported)}</Text>
         <View
           accessibilityRole="radiogroup"
           accessibilityLabel="Background monitor mode"
@@ -423,13 +419,7 @@ function ConnectionPreferences({ onSetup }: { onSetup: () => void }) {
             secondary
             onPress={() => {
               actionHaptic();
-              void (
-                permission === "request"
-                  ? requestNotificationPermission().then((result) =>
-                      setPermission(notificationPermissionState(result.authorizationStatus)),
-                    )
-                  : openNotificationSettings()
-              ).catch(() => Alert.alert("Could not open notification settings"));
+              change().catch(() => Alert.alert("Could not open notification settings"));
             }}
           />
         )}
@@ -546,9 +536,6 @@ const styles = StyleSheet.create({
   },
   description: { color: colors.muted, fontSize: 14, lineHeight: 20 },
   connected: { color: colors.accent },
-  switchRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  switchCopy: { flex: 1, gap: 5 },
-  switchControl: { minWidth: 48, minHeight: 48 },
   modeOptions: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   mode: {
     backgroundColor: colors.raised,

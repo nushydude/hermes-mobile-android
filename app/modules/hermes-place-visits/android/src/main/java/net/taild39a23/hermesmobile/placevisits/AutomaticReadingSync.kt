@@ -4,10 +4,9 @@ import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
@@ -16,31 +15,55 @@ import kotlinx.coroutines.runBlocking
 import java.util.concurrent.TimeUnit
 
 internal object AutomaticReadingSync {
-  /** Keeps the periodic and manual workers from uploading the same batch concurrently. */
+  /** Keeps a replaced worker that is still finishing and its successor from uploading the same batch. */
   val transportLock = Any()
   private const val periodic = "automatic-readings-periodic-v2"
-  private const val immediate = "automatic-readings-immediate-v2"
+  private const val expiry = "automatic-readings-expiry-v2"
   const val GENERATION = "generation"
   private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-  fun schedule(context: Context) {
+  /**
+   * Uploads every 15 minutes. After failures the wait for the next attempt grows to hours, so [now]
+   * starts again at once, unless an upload is running. A second job removes expired readings, because
+   * the upload waits for a network.
+   */
+  fun schedule(context: Context, now: Boolean = false) {
     val generation = AutomaticReadingStore(context).generation() ?: return
     val work = PeriodicWorkRequestBuilder<AutomaticReadingWorker>(15, TimeUnit.MINUTES)
       .setConstraints(network)
       .setInputData(workDataOf(GENERATION to generation))
       .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-    WorkManager.getInstance(context).enqueueUniquePeriodicWork("$periodic-$generation", ExistingPeriodicWorkPolicy.KEEP, work)
+    val manager = WorkManager.getInstance(context)
+    val name = "$periodic-$generation"
+    val restart = now && manager.getWorkInfosForUniqueWork(name).get(5, TimeUnit.SECONDS)
+      .none { it.state == WorkInfo.State.RUNNING }
+    manager.enqueueUniquePeriodicWork(
+      name, if (restart) ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE else ExistingPeriodicWorkPolicy.KEEP, work,
+    )
+    manager.enqueueUniquePeriodicWork(
+      "$expiry-$generation", ExistingPeriodicWorkPolicy.KEEP,
+      PeriodicWorkRequestBuilder<AutomaticReadingExpiryWorker>(6, TimeUnit.HOURS)
+        .setInputData(workDataOf(GENERATION to generation)).build(),
+    )
   }
   fun retry(context: Context) {
-    val generation = AutomaticReadingStore(context).retry() ?: return
-    val work = OneTimeWorkRequestBuilder<AutomaticReadingWorker>().setConstraints(network)
-      .setInputData(workDataOf(GENERATION to generation))
-      .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-    WorkManager.getInstance(context).enqueueUniqueWork("$immediate-$generation", ExistingWorkPolicy.KEEP, work)
+    AutomaticReadingStore(context).retry() ?: return
+    schedule(context, now = true)
   }
   fun cancel(context: Context, generation: Long) {
     val manager = WorkManager.getInstance(context)
     manager.cancelUniqueWork("$periodic-$generation")
-    manager.cancelUniqueWork("$immediate-$generation")
+    manager.cancelUniqueWork("$expiry-$generation")
+  }
+}
+
+/** Removes readings older than 72 hours, also when nothing captures, uploads or opens the app. */
+class AutomaticReadingExpiryWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+  override fun doWork(): Result {
+    val generation = inputData.getLong(AutomaticReadingSync.GENERATION, -1)
+    runCatching {
+      if (!AutomaticReadingStore(applicationContext).expire(generation)) AutomaticReadingSync.cancel(applicationContext, generation)
+    }
+    return Result.success()
   }
 }
 
@@ -50,6 +73,8 @@ class AutomaticReadingWorker(context: Context, params: WorkerParameters) : Worke
     val store = AutomaticReadingStore(context)
     val generation = inputData.getLong(AutomaticReadingSync.GENERATION, -1)
     if (generation < 0) return Result.failure()
+    runCatching { runBlocking { AutomaticReadingCapture.reconcile(context) } }
+    runCatching { runBlocking { PlaceVisitCapture.repair(context) } }
     while (!isStopped) {
       synchronized(AutomaticReadingSync.transportLock) {
         if (isStopped) return Result.retry()
@@ -73,7 +98,7 @@ class AutomaticReadingWorker(context: Context, params: WorkerParameters) : Worke
             }
             is CredentialReadResult.Present -> if (store.generation() != generation) return Result.success()
           }
-          PlaceVisitSync.post(batch.credential.origin, "/api/place-visits/v2/readings", body, batch.credential.token)
+          PlaceVisitSync.send(batch.credential.origin, "/api/place-visits/v2/readings", body, batch.credential.token)
         } catch (error: java.io.IOException) {
           return when (AutomaticSyncPolicy.transportFailure(error)) {
             AutomaticSyncPolicy.Failure.TLS -> { store.fail(batch, "automatic_tls_error"); Result.failure() }

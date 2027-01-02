@@ -11,16 +11,23 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { appManager, useAppStore, type SessionRow } from "../state";
+import { appManager, useAppStore, type AppState, type SessionRow } from "../state";
+import { useRenderCounter } from "../state/conversationDiagnostics";
 import { fleetStore, useFleetStore } from "../state/fleetStore";
 import { opsStore, useOpsStore } from "../state/opsStore";
 import { projectsStore, useProjectsStore } from "../state/projectsStore";
 import { colors } from "../theme";
+import { ConnectionActions } from "../components/ConnectionActions";
 import { SettingsScreen } from "./SettingsScreen";
 import { OpsScreen } from "./OpsScreen";
 import { Button, Card, ui } from "../components/UI";
+import { useBack } from "../components/useBack";
 import { MissionStrip } from "../components/MissionStrip";
-import { AttentionInboxSheet, type AttentionItem } from "../components/AttentionInboxSheet";
+import { PcAlertsNotice } from "../components/PcAlertsNotice";
+import { PlaceVisitNotices } from "../components/PlaceVisitNotices";
+import { ArchivedChatsSheet } from "../components/ArchivedChatsSheet";
+import { AttentionInboxSheet } from "../components/AttentionInboxSheet";
+import { attentionItems as attentionItemsOf } from "../components/attentionItems";
 import { BriefingSheet } from "../components/BriefingSheet";
 import { Sheet } from "../components/Sheet";
 import { VoiceEntryTransaction } from "../components/voiceEntryTransaction";
@@ -37,17 +44,16 @@ import {
   chatAttentionKey,
   chatDraftKey,
   chatDraftAliases,
+  draftsWithOpenEdits,
+  emptyListText,
   projectLocalWork,
   filterSessions,
   sessionFlags,
   type SessionFilter,
 } from "../components/sessionFilters";
 import { useConnectionGrace } from "../components/useConnectionGrace";
-import {
-  missionControlNative,
-  type MissionControlSnapshotPayload,
-} from "../components/missionControlNative";
-import { formatMonitorPulse } from "../components/monitorPulse";
+import { clearWidget, showInWidget, stopWidgetUpdates } from "../components/widgetSnapshot";
+import { formatMonitorPulse, needYou } from "../components/monitorPulse";
 import { buildSinceYouLeft } from "../components/sinceYouLeft";
 import {
   clearSinceYouLeftHistory,
@@ -57,26 +63,12 @@ import {
 } from "../preferences";
 import { subscribeDeepLinkAction } from "../notifications";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { age, chatRowLabel, counted, SEARCH_LIMIT } from "../components/chatRow";
 import { connectionMessage, showHomeError } from "../components/status";
-
-let missionSnapshotEpochSeq = 0;
-function nextMissionSnapshotEpoch(): number {
-  missionSnapshotEpochSeq += 1;
-  return missionSnapshotEpochSeq;
-}
-
-function age(value: unknown) {
-  if (!value) return "";
-  const date = new Date(
-    typeof value === "number" && value < 1e12 ? value * 1000 : (value as string | number),
-  );
-  const minutes = Math.floor((Date.now() - date.getTime()) / 60000);
-  if (!Number.isFinite(minutes)) return "";
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
-  return `${Math.floor(minutes / 1440)}d`;
-}
+import { ErrorBoundary } from "../components/ErrorBoundary";
+import { UndoBar, type UndoOffer } from "../components/UndoBar";
+import { describeError } from "../components/describeError";
+import { showError } from "../components/showError";
 
 function normalizeProjectCwd(value: unknown): string {
   if (typeof value !== "string") return "";
@@ -97,7 +89,7 @@ function matchesProjectCwd(sessionCwd: unknown, projectCwd: unknown): boolean {
   );
 }
 export function HomeScreen({ onSetup }: { onSetup: () => void }) {
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<false | "chats" | "places" | "connection">(false);
   const [ops, setOps] = useState(false);
   const [attentionOpen, setAttentionOpen] = useState(false);
   const homeVisible = useAppStore((s) => s.activeSessionId === null);
@@ -124,7 +116,12 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
       }),
     [],
   );
-  const overlayOpen = settings || ops;
+  const overlayOpen = !!settings || ops;
+  const leaveSettings = useMemo(
+    () => ({ label: "Back to chats", onPress: () => setSettings(false) }),
+    [],
+  );
+  const leaveOps = useMemo(() => ({ label: "Back to chats", onPress: () => setOps(false) }), []);
   return (
     <>
       <View
@@ -136,21 +133,137 @@ export function HomeScreen({ onSetup }: { onSetup: () => void }) {
           visible={homeVisible && !overlayOpen}
           attentionOpen={attentionOpen}
           setAttentionOpen={setAttentionOpen}
-          onSettings={() => setSettings(true)}
+          onSettings={() => setSettings("chats")}
+          onPlaceVisits={() => setSettings("places")}
+          onConnection={() => setSettings("connection")}
+          onSetup={onSetup}
           onOps={() => setOps(true)}
         />
       </View>
       {settings && homeVisible && (
-        <SettingsScreen
-          onBack={() => setSettings(false)}
-          onSetup={() => {
-            setSettings(false);
-            onSetup();
-          }}
-        />
+        <ErrorBoundary name="Settings" leave={leaveSettings}>
+          <SettingsScreen
+            initialTab={settings}
+            onBack={leaveSettings.onPress}
+            onSetup={() => {
+              setSettings(false);
+              onSetup();
+            }}
+          />
+        </ErrorBoundary>
       )}
-      {ops && homeVisible && <OpsScreen onBack={() => setOps(false)} />}
+      {ops && homeVisible && (
+        <ErrorBoundary name="Ops" leave={leaveOps}>
+          <OpsScreen onBack={leaveOps.onPress} />
+        </ErrorBoundary>
+      )}
     </>
+  );
+}
+
+/** Home stays mounted under an open chat, so it leaves out what is typed there until it shows again. */
+function useHomeDrafts() {
+  const current = useAppStore((s) =>
+    s.activeSessionId === null ? { drafts: s.drafts, edits: s.queuedDrafts } : null,
+  );
+  const shown = useRef<{ drafts: AppState["drafts"]; edits: AppState["queuedDrafts"] }>(
+    current ?? { drafts: {}, edits: {} },
+  );
+  if (current) shown.current = current;
+  const { drafts, edits } = shown.current;
+  return useMemo(() => draftsWithOpenEdits(drafts, edits), [drafts, edits]);
+}
+
+const saveReviewed = (save: () => void) => {
+  try {
+    save();
+  } catch (error) {
+    showError("Could not save", error);
+  }
+};
+/** Below the chats that are loaded: the next page, or what a search finds among all older chats. */
+function OlderChats({
+  query,
+  shown,
+  epoch,
+  status,
+  onLoad,
+}: {
+  query: string;
+  shown: readonly { id: string }[];
+  epoch: number;
+  status: "idle" | "loading" | "failed";
+  onLoad: () => void;
+}) {
+  const [found, setFound] = useState<{
+    query: string;
+    result: { rows: SessionRow[]; more: boolean } | null;
+  } | null>(null);
+  useEffect(() => {
+    if (query.length < 2) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void appManager
+        .searchSessions(query)
+        .catch(() => null)
+        .then((result) => {
+          if (current) setFound({ query, result });
+        });
+    }, 400);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [query, epoch]);
+  if (query.length < 2)
+    return status === "loading" ? (
+      <Text accessibilityLiveRegion="polite" style={[ui.muted, { textAlign: "center" }]}>
+        Loading older chats…
+      </Text>
+    ) : (
+      // Scrolling loads them too, but not after a filter, or when the end was reached while offline.
+      <Button
+        label={status === "failed" ? "Could not load older chats. Try again" : "Load older chats"}
+        secondary
+        onPress={onLoad}
+      />
+    );
+  const known = new Set(shown.map((row) => row.id));
+  const result = found?.query === query ? found.result : undefined;
+  const rows = result?.rows.filter((row) => !known.has(row.id));
+  return (
+    <View style={{ gap: 4 }}>
+      <Text accessibilityLiveRegion="polite" style={ui.muted}>
+        {found?.query !== query
+          ? "Searching older chats…"
+          : !rows
+            ? "Could not search older chats."
+            : rows.length
+              ? "Also found in Hermes"
+              : result?.more
+                ? "The first matches are all in the list above."
+                : "No older chats match."}
+      </Text>
+      {rows?.map((row) => (
+        <Pressable
+          key={row.id}
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${row.title || "Untitled chat"}`}
+          onPress={() => void appManager.openKnownSession(row.id, epoch).catch(() => {})}
+          style={{ minHeight: 48, justifyContent: "center" }}
+        >
+          <Text numberOfLines={2} style={{ color: colors.accent, fontSize: 16 }}>
+            {row.title || "Untitled chat"}
+            {row.pinned ? " · Pinned" : ""}
+          </Text>
+        </Pressable>
+      ))}
+      {result?.more && (
+        <Text style={ui.muted}>
+          The search stops after {SEARCH_LIMIT} chats. Type more to find the others.
+        </Text>
+      )}
+    </View>
   );
 }
 
@@ -159,19 +272,26 @@ function HomeContent({
   attentionOpen,
   setAttentionOpen,
   onSettings,
+  onPlaceVisits,
+  onConnection,
+  onSetup,
   onOps,
 }: {
   visible: boolean;
   attentionOpen: boolean;
   setAttentionOpen: (open: boolean) => void;
   onSettings: () => void;
+  onPlaceVisits: () => void;
+  onConnection: () => void;
+  onSetup: () => void;
   onOps: () => void;
 }) {
+  useRenderCounter("home");
   const state = useAppStore((s) => ({
     credentialsConfigured: s.credentialsConfigured,
     sessions: s.sessions,
+    sessionList: s.sessionList,
     pendingSessionTitles: s.pendingSessionTitles,
-    drafts: s.drafts,
     outbox: s.outbox,
     queuedEdits: s.queuedEdits,
     connection: s.connection,
@@ -179,7 +299,10 @@ function HomeContent({
     vpnActive: s.vpnActive,
     error: s.error,
     historyTruncated: s.historyTruncated,
+    sessionCursor: s.sessionCursor,
+    chatsWithoutUpdates: s.chatsWithoutUpdates,
   }));
+  const drafts = useHomeDrafts();
   const monitorPulse = useAppStore((s) => formatMonitorPulse(s));
   const attentionKey = useAppStore((s) => chatAttentionKey(s.chats));
   const promptKey = useAppStore((s) =>
@@ -192,6 +315,7 @@ function HomeContent({
           chat!.prompts!.map((p: any) => [
             String(p?.prompt_id ?? p?.id ?? ""),
             typeof p?.execution_generation === "number" ? p.execution_generation : null,
+            p?.expiresAt ?? null,
             Array.isArray(p?.questions)
               ? p.questions.map((q: any) => [q?.id ?? "", !!q?.locked])
               : null,
@@ -208,7 +332,6 @@ function HomeContent({
   const widgetShowTitles = useWidgetShowTitles();
   const configuredOrigin = appManager.getConfiguredOrigin();
   const lastReviewedAt = useSinceYouLeftLastReviewedAt(configuredOrigin);
-  const lastMissionSnapshotKey = useRef("");
   const connectionGrace = useConnectionGrace();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<SessionFilter>("all");
@@ -217,7 +340,17 @@ function HomeContent({
   const [found, setFound] = useState<SessionRow[] | null>(null);
   const lookupGeneration = useRef(0);
   const foundEpoch = useRef<number | null>(null);
+  const changeSearch = (value: string) => {
+    lookupGeneration.current++;
+    foundEpoch.current = null;
+    setFound(null);
+    setSearch(value);
+  };
+  useBack(visible && !!search, () => changeSearch(""));
   const [refreshing, setRefreshing] = useState(false);
+  /** The gateway can send older chats and search them. */
+  const paged = !!state.sessionCursor;
+  const [older, setOlder] = useState<"idle" | "loading" | "failed">("idle");
   const [creating, setCreating] = useState(false);
   const [createPanel, setCreatePanel] = useState<"main" | "workspace" | "model">("main");
   const [workspace, setWorkspace] = useState("");
@@ -250,26 +383,22 @@ function HomeContent({
     lookupGeneration.current++;
     foundEpoch.current = null;
     setFound(null);
+    setArchived(null);
+    setArchivedOpen(false);
+    setOlder("idle");
     fleetStore.reset();
     opsStore.reset();
     projectsStore.reset();
     setSelectedProjectId(null);
     setBriefingOpen(false);
     setAttentionOpen(false);
-    lastMissionSnapshotKey.current = "";
-    if (epochChanged && missionControlNative.available) {
-      void missionControlNative
-        .clearSnapshot({
-          snapshotEpoch: nextMissionSnapshotEpoch(),
-          origin: appManager.getConfiguredOrigin(),
-        })
-        .catch(() => {});
-    }
+    if (epochChanged) clearWidget();
   }, [endpointEpoch, setAttentionOpen]);
   useEffect(() => {
     if (!visible) {
       setAttentionOpen(false);
       setBriefingOpen(false);
+      setArchivedOpen(false);
     }
   }, [visible, setAttentionOpen]);
   useEffect(() => {
@@ -277,124 +406,25 @@ function HomeContent({
     void fleetStore.refresh(endpointEpoch);
     void projectsStore.refresh(endpointEpoch);
   }, [visible, state.connection, endpointEpoch]);
-  const attentionItems = useMemo<AttentionItem[]>(() => {
-    const titleBySession = new Map<string, string>();
-    for (const s of state.sessions) {
-      if (s.title) titleBySession.set(s.id, s.title);
-    }
-    const titleFor = (sid: string) =>
-      state.pendingSessionTitles[sid] ?? titleBySession.get(sid) ?? "Session";
-    const merged = new Map<string, AttentionItem>();
-    const origin = configuredOrigin || undefined;
-    const chats = appManager.getState().chats;
-    for (const [sid, chat] of Object.entries(chats)) {
-      if (!chat?.prompts?.length) continue;
-      const snapshotGen =
-        typeof chat.snapshot?.execution_generation === "number" &&
-        Number.isSafeInteger(chat.snapshot.execution_generation) &&
-        chat.snapshot.execution_generation >= 0
-          ? chat.snapshot.execution_generation
-          : undefined;
-      for (const raw of chat.prompts) {
-        if (!raw || typeof raw !== "object") continue;
-        const p = raw as Record<string, unknown>;
-        const promptId = String(p.prompt_id ?? p.id ?? "").trim();
-        if (!promptId) continue;
-        const key = `${sid}:${promptId}`;
-        const kind: "approval" | "clarify" =
-          !!p.question || String(p.kind ?? p.type ?? "").includes("clarify")
-            ? "clarify"
-            : "approval";
-        const questions = Array.isArray(p.questions)
-          ? p.questions
-              .filter(
-                (q): q is Record<string, unknown> =>
-                  !!q &&
-                  typeof q === "object" &&
-                  typeof (q as Record<string, unknown>).question === "string",
-              )
-              .map((q) => ({
-                ...(typeof q.id === "string" ? { id: q.id } : {}),
-                question: q.question as string,
-                ...(Array.isArray(q.choices) ? { choices: q.choices } : {}),
-                ...(typeof q.locked === "boolean" ? { locked: q.locked } : {}),
-              }))
-          : undefined;
-        const promptGen =
-          typeof p.execution_generation === "number" &&
-          Number.isSafeInteger(p.execution_generation) &&
-          p.execution_generation >= 0
-            ? p.execution_generation
-            : snapshotGen;
-        const verified = promptGen !== undefined && chat.snapshot !== null;
-        merged.set(key, {
-          sessionId: sid,
-          sessionTitle: titleFor(sid),
-          promptId,
-          kind,
-          ...(typeof p.command === "string" && p.command ? { command: p.command } : {}),
-          ...(typeof p.description === "string" && p.description
-            ? { description: p.description }
-            : {}),
-          ...(typeof p.question === "string" && p.question ? { question: p.question } : {}),
-          ...(Array.isArray(p.choices) ? { choices: p.choices } : {}),
-          ...(typeof p.multi_select === "boolean" ? { multiSelect: p.multi_select } : {}),
-          ...(questions && questions.length > 0 ? { questions } : {}),
-          ...(promptGen !== undefined ? { executionGeneration: promptGen } : {}),
-          origin,
-          source: "canonical",
-          verified,
-          stale: false,
-        });
-      }
-    }
-    for (const entry of fleet.pendingApprovals) {
-      const key = `${entry.session_id}:${entry.prompt_id}`;
-      const existing = merged.get(key);
-      if (existing) {
-        // Preserve cached local canonical prompt fields & execution_generation; only fill missing metadata
-        merged.set(key, {
-          ...existing,
-          command: existing.command ?? entry.command,
-          description: existing.description ?? entry.description,
-          question: existing.question ?? entry.question,
-          choices: existing.choices ?? entry.choices,
-          multiSelect: existing.multiSelect ?? entry.multi_select,
-          questions: existing.questions ?? entry.questions,
-          executionGeneration: existing.executionGeneration ?? entry.execution_generation,
-          origin: existing.origin ?? entry.origin ?? origin,
-          lastCheckedAt: entry.lastCheckedAt ?? null,
-        });
-      } else {
-        merged.set(key, {
-          sessionId: entry.session_id,
-          sessionTitle: titleFor(entry.session_id),
-          promptId: entry.prompt_id,
-          kind: entry.kind,
-          command: entry.command,
-          description: entry.description,
-          question: entry.question,
-          choices: entry.choices,
-          multiSelect: entry.multi_select,
-          questions: entry.questions,
-          executionGeneration: entry.execution_generation,
-          origin: entry.origin ?? origin,
-          source: entry.source ?? "legacy",
-          verified: entry.verified ?? false,
-          stale: entry.stale ?? false,
-          lastCheckedAt: entry.lastCheckedAt ?? null,
-        });
-      }
-    }
-    return [...merged.values()];
-  }, [
-    fleet.pendingApprovals,
-    attentionKey,
-    promptKey,
-    state.sessions,
-    state.pendingSessionTitles,
-    configuredOrigin,
-  ]);
+  const attentionItems = useMemo(
+    () =>
+      attentionItemsOf({
+        chats: appManager.getState().chats,
+        sessions: state.sessions,
+        pendingTitles: state.pendingSessionTitles,
+        approvals: fleet.pendingApprovals,
+        origin: configuredOrigin || undefined,
+      }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- The keys stand for the chats, which are too large to follow here.
+    [
+      fleet.pendingApprovals,
+      attentionKey,
+      promptKey,
+      state.sessions,
+      state.pendingSessionTitles,
+      configuredOrigin,
+    ],
+  );
   const sinceYouLeftModel = useMemo(
     () =>
       buildSinceYouLeft({
@@ -411,6 +441,7 @@ function HomeContent({
         fleet,
         pendingSessionTitles: state.pendingSessionTitles,
       }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- The keys stand for the chats, which are too large to follow here.
     [
       configuredOrigin,
       lastReviewedAt,
@@ -427,17 +458,8 @@ function HomeContent({
     ],
   );
   useEffect(() => {
-    if (!missionControlNative.available) return;
     if (!state.credentialsConfigured) {
-      if (lastMissionSnapshotKey.current !== "cleared") {
-        lastMissionSnapshotKey.current = "cleared";
-        void missionControlNative
-          .clearSnapshot({
-            snapshotEpoch: nextMissionSnapshotEpoch(),
-            origin: appManager.getConfiguredOrigin(),
-          })
-          .catch(() => {});
-      }
+      clearWidget();
       return;
     }
     const attentionCount = Math.max(monitorPulse.urgentCount, attentionItems.length);
@@ -449,7 +471,7 @@ function HomeContent({
       },
       { showTitles: widgetShowTitles, attentionCount },
     );
-    const snapshotBody = {
+    showInWidget(endpointEpoch, {
       runningCount: widgetPulse.runningCount,
       attentionCount,
       subagentCount: fleet.activeSubagents,
@@ -467,20 +489,9 @@ function HomeContent({
           : ""
         : widgetPulse.body,
       showTitles: widgetShowTitles,
-      origin: configuredOrigin,
-    };
-    const key = JSON.stringify([endpointEpoch, snapshotBody]);
-    if (key === lastMissionSnapshotKey.current) return;
-    lastMissionSnapshotKey.current = key;
-    const payload: MissionControlSnapshotPayload = {
-      ...snapshotBody,
-      updatedAtMs: Date.now(),
-      snapshotEpoch: nextMissionSnapshotEpoch(),
-    };
-    void missionControlNative.updateSnapshot(payload).catch(() => {});
+    });
   }, [
     endpointEpoch,
-    configuredOrigin,
     widgetShowTitles,
     state.credentialsConfigured,
     state.connection,
@@ -493,6 +504,7 @@ function HomeContent({
     fleet.activeProcesses,
     fleet.delegationPaused,
   ]);
+  useEffect(() => stopWidgetUpdates, []);
   const handleTogglePause = useCallback(() => {
     const nextPaused = !fleet.delegationPaused;
     const epoch = endpointEpoch;
@@ -510,10 +522,7 @@ function HomeContent({
             actionHaptic();
             void fleetStore.toggleDelegationPause(nextPaused, epoch).catch((e) => {
               if (appManager.getEndpointEpoch() === epoch) {
-                Alert.alert(
-                  "Could not update spawning",
-                  e instanceof Error ? e.message : String(e),
-                );
+                showError("Could not update spawning", e);
               }
             });
           },
@@ -528,6 +537,7 @@ function HomeContent({
     [endpointEpoch],
   );
   const workspaces = useMemo(() => recentWorkspaces(state.sessions), [state.sessions]);
+  const connected = state.connection === "ready";
   useEffect(() => {
     if (!creatingHere || createPanel !== "model") return;
     let live = true;
@@ -559,7 +569,7 @@ function HomeContent({
       live = false;
       foreground.remove();
     };
-  }, [creatingHere, createPanel, modelScope, modelRetry, state.connection === "ready"]);
+  }, [creatingHere, createPanel, modelScope, modelRetry, connected]);
   function openCreate() {
     if (createFlight.current) return;
     const cached = appManager.getNewChatModelCatalogue();
@@ -597,10 +607,7 @@ function HomeContent({
         appManager.beginCreateSession(options);
         setCreating(false);
       } catch (error) {
-        Alert.alert(
-          "Could not start chat",
-          error instanceof Error ? error.message : "Gateway is not ready.",
-        );
+        Alert.alert("Could not start chat", describeError(error, "Gateway is not ready."));
       }
       return;
     }
@@ -697,6 +704,8 @@ function HomeContent({
     }
   }, [creating, creatingHere]);
 
+  const [archived, setArchived] = useState<UndoOffer | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef<string | null>(null);
   const selectionGeneration = useRef(0);
@@ -706,11 +715,15 @@ function HomeContent({
   const [renaming, setRenaming] = useState(false);
   const renameBusy = selected !== null && state.pendingSessionTitles[selected] !== undefined;
   const [renameError, setRenameError] = useState("");
+  const cancelRename = () => {
+    setRenaming(false);
+    setRenameError("");
+  };
   const projectedSessions = useMemo(
     () =>
       projectLocalWork(
         state.sessions,
-        state.drafts,
+        drafts,
         attentionKey,
         state.outbox,
         state.queuedEdits,
@@ -719,7 +732,7 @@ function HomeContent({
       ),
     [
       state.sessions,
-      state.drafts,
+      drafts,
       attentionKey,
       state.outbox,
       state.queuedEdits,
@@ -731,7 +744,7 @@ function HomeContent({
     () =>
       sessionFlags(
         projectedSessions,
-        state.drafts,
+        drafts,
         attentionKey,
         state.outbox,
         state.queuedEdits,
@@ -740,7 +753,7 @@ function HomeContent({
       ),
     [
       projectedSessions,
-      state.drafts,
+      drafts,
       attentionKey,
       state.outbox,
       state.queuedEdits,
@@ -773,6 +786,16 @@ function HomeContent({
     selectedProjectId,
     projects.projects,
   ]);
+  const narrowed = !!search.trim() || filter !== "all" || !!selectedProjectId;
+  function loadOlder() {
+    if (!paged || state.connection !== "ready") return;
+    const epoch = endpointEpoch;
+    setOlder("loading");
+    void appManager.loadMoreSessions().then(
+      () => setOlder("idle"),
+      () => setOlder(appManager.getEndpointEpoch() === epoch ? "failed" : "idle"),
+    );
+  }
   const selectedRow = state.sessions.find((s) => s.id === selected);
   const workingCount = state.sessions.filter(
     (s) => inventory.flags[s.id]?.running && !inventory.flags[s.id]?.attention,
@@ -793,7 +816,21 @@ function HomeContent({
         setSelected(null);
     } catch (e) {
       if (appManager.getEndpointEpoch() !== epoch || selectedRef.current !== target) return;
-      Alert.alert("Could not update session", e instanceof Error ? e.message : "Please try again.");
+      showError("Could not update chat", e);
+    }
+  }
+  async function archive() {
+    if (!selected) return;
+    const target = selected,
+      epoch = endpointEpoch,
+      title = selectedRow?.title || "Untitled chat";
+    setSelected(null);
+    try {
+      const undo = await appManager.archiveSession(target);
+      if (appManager.getEndpointEpoch() === epoch)
+        setArchived({ text: `Archived “${title}”`, undo });
+    } catch (e) {
+      if (appManager.getEndpointEpoch() === epoch) showError("Could not archive chat", e);
     }
   }
   return (
@@ -820,7 +857,7 @@ function HomeContent({
               <Text style={{ color: colors.muted, fontSize: 12 }}>
                 {workingCount > 0 ? `${workingCount} working` : ""}
                 {workingCount > 0 && attentionCount > 0 ? "  ·  " : ""}
-                {attentionCount > 0 ? `${attentionCount} needs you` : ""}
+                {attentionCount > 0 ? needYou(attentionCount) : ""}
               </Text>
             )}
           </View>
@@ -852,26 +889,12 @@ function HomeContent({
             >
               {connectionMessage(state.connection, state.gatewayUsesTailscale, state.vpnActive)}
             </Text>
-            {state.connection !== "auth-failed" && state.connection !== "incompatible" && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Retry connection"
-                onPress={() => void appManager.retryConnection()}
-                style={{
-                  minWidth: 44,
-                  minHeight: 44,
-                  justifyContent: "center",
-                  alignItems: "center",
-                }}
-              >
-                <Text style={{ color: colors.accent, fontWeight: "700" }}>Retry</Text>
-              </Pressable>
-            )}
+            <ConnectionActions connection={state.connection} onSetup={onSetup} />
           </View>
         )}
-        {state.historyTruncated && (
+        {state.historyTruncated && !paged && (
           <Text style={ui.muted}>
-            Showing the most recent 200 stored sessions. Search covers these sessions.
+            Older chats are not in this list. Search covers only the chats shown.
           </Text>
         )}
         {showHomeError(state.error, state.connection, connectionGrace) ? (
@@ -890,15 +913,10 @@ function HomeContent({
           <Ionicons name="search-outline" size={20} color={colors.muted} />
           <TextInput
             value={search}
-            onChangeText={(value) => {
-              lookupGeneration.current++;
-              foundEpoch.current = null;
-              setFound(null);
-              setSearch(value);
-            }}
+            onChangeText={changeSearch}
             placeholder="Find a chat"
             placeholderTextColor={colors.muted}
-            accessibilityLabel="Search sessions"
+            accessibilityLabel="Search chats"
             style={{
               flex: 1,
               minWidth: 0,
@@ -930,7 +948,7 @@ function HomeContent({
               accessibilityLabel={
                 value === "running" && state.connection !== "ready"
                   ? "Running, connect to check"
-                  : `${label}, ${inventory.counts[value]} sessions`
+                  : `${label}, ${counted(inventory.counts[value], "chat")}`
               }
               onPress={() => {
                 actionHaptic();
@@ -940,9 +958,9 @@ function HomeContent({
                 setFilter(value);
               }}
               style={{
-                minHeight: 44,
+                minHeight: 48,
                 paddingHorizontal: 15,
-                borderRadius: 22,
+                borderRadius: 24,
                 justifyContent: "center",
                 backgroundColor: filter === value ? colors.accent : colors.surface,
               }}
@@ -960,12 +978,33 @@ function HomeContent({
               </Text>
             </Pressable>
           ))}
+          {state.connection === "ready" && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Archived chats"
+              onPress={() => {
+                Keyboard.dismiss();
+                actionHaptic();
+                setArchivedOpen(true);
+              }}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                minHeight: 48,
+                paddingHorizontal: 15,
+              }}
+            >
+              <Ionicons name="archive-outline" size={18} color={colors.accent} />
+              <Text style={{ color: colors.accent, fontWeight: "500" }}>Archived</Text>
+            </Pressable>
+          )}
         </ScrollView>
-        {state.historyTruncated && (
+        {state.historyTruncated && !paged && (
           <Button
             label="Look up exact title"
             secondary
-            disabled={!search.trim()}
+            disabled={!search.trim() || state.connection !== "ready"}
             onPress={() => {
               const query = search.trim(),
                 epoch = endpointEpoch,
@@ -986,7 +1025,7 @@ function HomeContent({
                     generation === lookupGeneration.current &&
                     epoch === appManager.getEndpointEpoch()
                   )
-                    Alert.alert("Lookup failed", String(e));
+                    showError("Lookup failed", e);
                 });
             }}
           />
@@ -997,12 +1036,14 @@ function HomeContent({
               {found.length
                 ? filter === "all"
                   ? "Exact title results"
-                  : "Exact title results · all sessions"
-                : "No session found with that exact title."}
+                  : "Exact title results · all chats"
+                : "No chat found with that exact title."}
             </Text>
             {found.map((item) => (
               <Pressable
                 key={item.id}
+                accessibilityRole="button"
+                style={{ minHeight: 48, justifyContent: "center" }}
                 onPress={() => {
                   if (foundEpoch.current !== appManager.getEndpointEpoch()) return;
                   const foundAtEpoch = foundEpoch.current;
@@ -1044,23 +1085,41 @@ function HomeContent({
               setRefreshing(true);
               const epoch = endpointEpoch;
               void Promise.all([
-                appManager.refreshSessions(),
+                appManager.reloadSessions(),
                 state.connection === "ready" ? fleetStore.refresh(epoch) : Promise.resolve(),
                 state.connection === "ready" ? projectsStore.refresh(epoch) : Promise.resolve(),
               ])
-                .catch((e) => Alert.alert("Refresh failed", String(e)))
+                .catch((e) => showError("Refresh failed", e))
                 .finally(() => setRefreshing(false));
             }}
           />
         }
         contentContainerStyle={{ paddingBottom: 105, gap: 10 }}
+        onEndReachedThreshold={1}
+        onEndReached={() => {
+          if (!narrowed && older === "idle") loadOlder();
+        }}
+        ListFooterComponent={
+          paged && state.connection === "ready" ? (
+            <OlderChats
+              query={search.trim()}
+              shown={rows}
+              epoch={endpointEpoch}
+              status={older}
+              onLoad={loadOlder}
+            />
+          ) : undefined
+        }
         ListHeaderComponent={
-          <View style={projects.projects.length > 0 ? { gap: 10 } : undefined}>
+          <View style={{ gap: 10 }}>
+            <PlaceVisitNotices visible={visible} onOpen={onPlaceVisits} />
+            <PcAlertsNotice connected={state.connection === "ready"} onOpen={onConnection} />
             <MissionStrip
               runningCount={inventory.counts.running}
               subagentCount={fleet.activeSubagents}
               processCount={fleet.activeProcesses}
               attentionCount={attentionItems.length}
+              nextExpiresAt={attentionItems[0]?.expiresAt}
               delegationPaused={fleet.delegationPaused}
               refreshing={fleet.refreshing}
               connected={state.connection === "ready"}
@@ -1099,9 +1158,9 @@ function HomeContent({
                     setSelectedProjectId(null);
                   }}
                   style={{
-                    minHeight: 36,
-                    paddingHorizontal: 13,
-                    borderRadius: 18,
+                    minHeight: 48,
+                    paddingHorizontal: 15,
+                    borderRadius: 24,
                     justifyContent: "center",
                     backgroundColor: selectedProjectId === null ? colors.accent : colors.surface,
                     borderWidth: 1,
@@ -1131,9 +1190,9 @@ function HomeContent({
                         setSelectedProjectId(project.id);
                       }}
                       style={{
-                        minHeight: 36,
-                        paddingHorizontal: 13,
-                        borderRadius: 18,
+                        minHeight: 48,
+                        paddingHorizontal: 15,
+                        borderRadius: 24,
                         justifyContent: "center",
                         backgroundColor: active ? colors.accent : colors.surface,
                         borderWidth: 1,
@@ -1159,190 +1218,254 @@ function HomeContent({
         }
         ListEmptyComponent={
           <Text style={[ui.muted, { paddingVertical: 30, textAlign: "center" }]}>
-            {filter === "running" && state.connection !== "ready"
-              ? "Connect to see which sessions are running."
-              : search || filter !== "all" || selectedProjectId
-                ? "No chats match this filter."
-                : "No sessions yet. Start a new chat."}
+            {emptyListText(
+              // Chats that a filter or search hides are known, whether or not Hermes has answered.
+              projectedSessions.length ? "loaded" : state.sessionList,
+              state.connection === "ready",
+              filter,
+              narrowed,
+            )}
           </Text>
         }
         renderItem={({ item }) => {
           const flags = inventory.flags[item.id];
           const roster = fleet.roster[item.id];
+          const starting = !item.unstarted ? "" : flags?.attention ? "Not started" : "Starting";
+          const savedOnPhone = !!(item.session_unavailable || item.local_recovery);
+          const withoutUpdates = state.chatsWithoutUpdates.includes(item.id);
+          const place = [workspaceName(item.cwd || item.workspace), item.model]
+            .filter(Boolean)
+            .join(" · ");
+          const openActions = () => {
+            actionHaptic();
+            selectionGeneration.current++;
+            setSelected(item.id);
+            setRename(item.title || "");
+            setRenaming(false);
+            setRenameError("");
+          };
           return (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Open ${item.title || "Untitled session"}${item.pinned ? ", pinned" : ""}${flags?.attention ? ", needs you" : ""}${flags?.draft ? ", draft saved" : ""}${flags?.unread ? ", unread" : ""}`}
-              onPress={() => {
-                if (item.local_recovery)
-                  void appManager.openLocalRecovery(item.id, endpointEpoch).catch((e) => {
-                    if (appManager.getEndpointEpoch() === endpointEpoch)
-                      Alert.alert("Could not open session", String(e));
-                  });
-                else void appManager.openSession(item.id).catch(() => {});
-              }}
-              onLongPress={() => {
-                if (item.local_recovery) return;
-                actionHaptic();
-                selectionGeneration.current++;
-                setSelected(item.id);
-                setRename(item.title || "");
-                setRenaming(false);
-                setRenameError("");
-              }}
-            >
-              <View
-                style={{
-                  backgroundColor: flags?.attention
-                    ? colors.warningSurface
-                    : flags?.running
-                      ? colors.accentSurface
-                      : colors.surface,
-                  borderRadius: 22,
-                  padding: 15,
-                  gap: 8,
-                  minHeight: 108,
+            <View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={chatRowLabel({
+                  title: item.title || "Untitled chat",
+                  starting,
+                  savedOnPhone,
+                  withoutUpdates,
+                  savingTitle: state.pendingSessionTitles[item.id] !== undefined,
+                  flags,
+                  pinned: !!item.pinned,
+                  subagents: roster?.subagents,
+                  processes: roster?.processes,
+                  lastActive: item.last_active_at,
+                  preview: item.preview,
+                  place,
+                })}
+                onPress={() => {
+                  if (item.local_recovery)
+                    void (
+                      item.unstarted
+                        ? appManager.openUnstartedChat(item.id)
+                        : appManager.openLocalRecovery(item.id, endpointEpoch)
+                    ).catch((e) => {
+                      if (appManager.getEndpointEpoch() === endpointEpoch)
+                        showError("Could not open chat", e);
+                    });
+                  else void appManager.openSession(item.id).catch(() => {});
                 }}
+                onLongPress={item.local_recovery ? undefined : openActions}
               >
-                <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
-                  <View
-                    style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: 14,
-                      backgroundColor: flags?.attention
-                        ? colors.peachSurface
-                        : flags?.running
-                          ? colors.accentSurface
-                          : colors.lavenderSurface,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Ionicons
-                      name={
-                        flags?.attention
-                          ? "alert-circle-outline"
-                          : flags?.running
-                            ? "sparkles-outline"
-                            : "chatbubble-ellipses-outline"
-                      }
-                      size={20}
-                      color={
-                        flags?.attention
-                          ? colors.warning
-                          : flags?.running
-                            ? colors.accent
-                            : colors.lavender
-                      }
-                    />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <Text
-                        numberOfLines={2}
-                        style={[ui.text, { flex: 1, fontSize: 16, fontWeight: "700" }]}
-                      >
-                        {item.title || "Untitled session"}
-                      </Text>
-                      <Text style={[ui.muted, { fontSize: 12 }]}>{age(item.last_active_at)}</Text>
-                    </View>
-                    {state.pendingSessionTitles[item.id] !== undefined && (
-                      <Text style={[ui.muted, { fontSize: 12 }]}>Saving title…</Text>
-                    )}
-                    <Text numberOfLines={2} style={[ui.muted, { fontSize: 14, lineHeight: 20 }]}>
-                      {flags?.draft ? (
-                        <>
-                          <Text style={{ color: colors.accent, fontWeight: "700" }}>Draft: </Text>
-                          {flags.draft.replace(/\s+/g, " ")}
-                        </>
-                      ) : (
-                        item.preview || "Open conversation"
-                      )}
-                    </Text>
+                <View
+                  style={{
+                    backgroundColor: flags?.attention
+                      ? colors.warningSurface
+                      : flags?.running
+                        ? colors.accentSurface
+                        : colors.surface,
+                    borderRadius: 22,
+                    padding: 15,
+                    gap: 8,
+                    minHeight: 108,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
                     <View
                       style={{
-                        flexDirection: "row",
+                        width: 40,
+                        height: 40,
+                        borderRadius: 14,
+                        backgroundColor: flags?.attention
+                          ? colors.peachSurface
+                          : flags?.running
+                            ? colors.accentSurface
+                            : colors.lavenderSurface,
                         alignItems: "center",
-                        gap: 7,
-                        flexWrap: "wrap",
+                        justifyContent: "center",
                       }}
                     >
-                      {flags?.attention ? (
-                        <Text style={{ color: colors.warning, fontSize: 12, fontWeight: "700" }}>
-                          ● Needs you
-                        </Text>
-                      ) : flags?.running ? (
-                        <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
-                          ● Working
-                        </Text>
-                      ) : null}
-                      {!!flags?.draft && (
-                        <View
-                          style={{
-                            paddingHorizontal: 7,
-                            paddingVertical: 2,
-                            borderRadius: 8,
-                            backgroundColor: colors.lavenderSurface,
-                          }}
+                      <Ionicons
+                        name={
+                          flags?.attention
+                            ? "alert-circle-outline"
+                            : flags?.running
+                              ? "sparkles-outline"
+                              : "chatbubble-ellipses-outline"
+                        }
+                        size={20}
+                        color={
+                          flags?.attention
+                            ? colors.warning
+                            : flags?.running
+                              ? colors.accent
+                              : colors.lavender
+                        }
+                      />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 8,
+                          // Room for the actions button.
+                          marginRight: item.local_recovery ? 0 : 33,
+                        }}
+                      >
+                        <Text
+                          numberOfLines={2}
+                          style={[ui.text, { flex: 1, fontSize: 16, fontWeight: "700" }]}
                         >
-                          <Text style={{ color: colors.lavender, fontSize: 12, fontWeight: "700" }}>
-                            Draft
-                          </Text>
-                        </View>
-                      )}
-                      {!!(item.session_unavailable || item.local_recovery) && (
-                        <Text style={{ color: colors.warning, fontSize: 12 }}>
-                          Saved on this phone
+                          {item.title || "Untitled chat"}
                         </Text>
-                      )}
-                      {flags?.unread && (
-                        <Text style={{ color: colors.peach, fontSize: 12 }}>● Unread</Text>
-                      )}
-                      {!!item.pinned && (
-                        <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
-                          Pinned
+                        <Text style={[ui.muted, { fontSize: 12 }]}>
+                          {age(item.last_active_at).shown}
                         </Text>
+                      </View>
+                      {state.pendingSessionTitles[item.id] !== undefined && (
+                        <Text style={[ui.muted, { fontSize: 12 }]}>Saving title…</Text>
                       )}
-                      {roster && roster.subagents > 0 && (
-                        <View
-                          style={{
-                            paddingHorizontal: 7,
-                            paddingVertical: 2,
-                            borderRadius: 8,
-                            backgroundColor: colors.lavenderSurface,
-                          }}
-                        >
-                          <Text style={{ color: colors.lavender, fontSize: 12, fontWeight: "700" }}>
-                            ⚡ {roster.subagents}{" "}
-                            {roster.subagents === 1 ? "subagent" : "subagents"}
-                          </Text>
-                        </View>
-                      )}
-                      {roster && roster.processes > 0 && (
-                        <View
-                          style={{
-                            paddingHorizontal: 7,
-                            paddingVertical: 2,
-                            borderRadius: 8,
-                            backgroundColor: colors.peachSurface,
-                          }}
-                        >
-                          <Text style={{ color: colors.peach, fontSize: 12, fontWeight: "700" }}>
-                            ⚙ {roster.processes} proc
-                          </Text>
-                        </View>
-                      )}
-                      <Text numberOfLines={1} style={[ui.muted, { flexShrink: 1, fontSize: 12 }]}>
-                        {[workspaceName(item.cwd || item.workspace), item.model]
-                          .filter(Boolean)
-                          .join(" · ")}
+                      <Text numberOfLines={2} style={[ui.muted, { fontSize: 14, lineHeight: 20 }]}>
+                        {flags?.draft ? (
+                          <>
+                            <Text style={{ color: colors.accent, fontWeight: "700" }}>Draft: </Text>
+                            {flags.draft.replace(/\s+/g, " ")}
+                          </>
+                        ) : (
+                          item.preview || "Open conversation"
+                        )}
                       </Text>
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 7,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        {flags?.attention ? (
+                          <Text style={{ color: colors.warning, fontSize: 12, fontWeight: "700" }}>
+                            ● Needs you
+                          </Text>
+                        ) : flags?.running ? (
+                          <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
+                            ● Working
+                          </Text>
+                        ) : null}
+                        {!!flags?.draft && (
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 8,
+                              backgroundColor: colors.lavenderSurface,
+                            }}
+                          >
+                            <Text
+                              style={{ color: colors.lavender, fontSize: 12, fontWeight: "700" }}
+                            >
+                              Draft
+                            </Text>
+                          </View>
+                        )}
+                        {withoutUpdates && (
+                          <Text style={{ color: colors.warning, fontSize: 12, fontWeight: "700" }}>
+                            No live updates
+                          </Text>
+                        )}
+                        {savedOnPhone && (
+                          <Text style={{ color: colors.warning, fontSize: 12 }}>
+                            {starting === "Starting"
+                              ? "Starting…"
+                              : `${starting && "Not started · "}Saved on this phone`}
+                          </Text>
+                        )}
+                        {flags?.unread && (
+                          <Text style={{ color: colors.peach, fontSize: 12 }}>● Unread</Text>
+                        )}
+                        {!!item.pinned && (
+                          <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700" }}>
+                            Pinned
+                          </Text>
+                        )}
+                        {roster && roster.subagents > 0 && (
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 8,
+                              backgroundColor: colors.lavenderSurface,
+                            }}
+                          >
+                            <Text
+                              style={{ color: colors.lavender, fontSize: 12, fontWeight: "700" }}
+                            >
+                              ⚡ {counted(roster.subagents, "subagent")}
+                            </Text>
+                          </View>
+                        )}
+                        {roster && roster.processes > 0 && (
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 8,
+                              backgroundColor: colors.peachSurface,
+                            }}
+                          >
+                            <Text style={{ color: colors.peach, fontSize: 12, fontWeight: "700" }}>
+                              ⚙ {roster.processes} proc
+                            </Text>
+                          </View>
+                        )}
+                        <Text numberOfLines={1} style={[ui.muted, { flexShrink: 1, fontSize: 12 }]}>
+                          {place}
+                        </Text>
+                      </View>
                     </View>
                   </View>
                 </View>
-              </View>
-            </Pressable>
+              </Pressable>
+              {/* Beside the row and not in it, so that a screen reader finds it. */}
+              {!item.local_recovery && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Actions for ${item.title || "Untitled chat"}`}
+                  onPress={openActions}
+                  style={{
+                    position: "absolute",
+                    top: 1,
+                    right: 0,
+                    width: 48,
+                    height: 48,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Ionicons name="ellipsis-vertical" size={18} color={colors.muted} />
+                </Pressable>
+              )}
+            </View>
           );
         }}
       />
@@ -1367,6 +1490,15 @@ function HomeContent({
         <Ionicons name="add" size={22} color={colors.ink} />
         <Text style={{ color: colors.ink, fontSize: 15, fontWeight: "700" }}>New chat</Text>
       </Pressable>
+      <View style={{ position: "absolute", left: 20, right: 20, bottom: 88 }}>
+        <UndoBar
+          offer={archived}
+          onClose={(done) => setArchived((offer) => (offer === done ? null : offer))}
+        />
+      </View>
+      {visible && archivedOpen && (
+        <ArchivedChatsSheet epoch={endpointEpoch} onClose={() => setArchivedOpen(false)} />
+      )}
       <AttentionInboxSheet
         visible={visible && attentionOpen}
         items={attentionItems}
@@ -1384,10 +1516,11 @@ function HomeContent({
           setAttentionOpen(false);
           void appManager.openSession(sid).catch(() => {});
         }}
-        onRespondApproval={async (item, choice) => {
+        onRespondApproval={async (item, choice, include) => {
           const epoch = endpointEpoch;
           appManager.assertEndpointEpoch(epoch);
-          await appManager.respondApproval(item.sessionId, item.promptId, choice, {
+          const outcome = await appManager.respondApproval(item.sessionId, item.promptId, choice, {
+            include,
             expectedGeneration: item.executionGeneration,
             expectedOrigin: item.origin ?? appManager.getConfiguredOrigin(),
             revalidate: true,
@@ -1395,11 +1528,12 @@ function HomeContent({
           if (appManager.getEndpointEpoch() === epoch) {
             await fleetStore.refresh(epoch);
           }
+          return outcome;
         }}
         onRespondClarify={async (item, answer) => {
           const epoch = endpointEpoch;
           appManager.assertEndpointEpoch(epoch);
-          await appManager.respondClarify(item.sessionId, item.promptId, answer, {
+          const outcome = await appManager.respondClarify(item.sessionId, item.promptId, answer, {
             expectedGeneration: item.executionGeneration,
             expectedOrigin: item.origin ?? appManager.getConfiguredOrigin(),
             revalidate: true,
@@ -1407,6 +1541,7 @@ function HomeContent({
           if (appManager.getEndpointEpoch() === epoch) {
             await fleetStore.refresh(epoch);
           }
+          return outcome;
         }}
         onLockClarify={async (item, qid, answer) => {
           const epoch = endpointEpoch;
@@ -1471,11 +1606,11 @@ function HomeContent({
         }
         onMarkReviewed={() => {
           if (appManager.getEndpointEpoch() !== endpointEpoch) return;
-          markSinceYouLeftReviewed(configuredOrigin, Date.now());
+          saveReviewed(() => markSinceYouLeftReviewed(configuredOrigin, Date.now()));
         }}
         onClearHistory={() => {
           if (appManager.getEndpointEpoch() !== endpointEpoch) return;
-          clearSinceYouLeftHistory(configuredOrigin);
+          saveReviewed(() => clearSinceYouLeftHistory(configuredOrigin));
         }}
       />
       <Sheet
@@ -1488,6 +1623,7 @@ function HomeContent({
               : "New chat"
         }
         onClose={closeCreate}
+        onBack={createPanel === "main" ? undefined : () => setCreatePanel("main")}
         closeDisabled={createBusy}
       >
         {createPanel === "main" ? (
@@ -1625,8 +1761,9 @@ function HomeContent({
       </Sheet>
       <Sheet
         visible={visible && !!selected}
-        title={renaming ? "Rename session" : "Session options"}
+        title={renaming ? "Rename chat" : "Chat options"}
         closeDisabled={renameBusy}
+        onBack={renaming ? cancelRename : undefined}
         onClose={() => {
           selectionGeneration.current++;
           setSelected(null);
@@ -1652,7 +1789,7 @@ function HomeContent({
               >
                 <TextInput
                   ref={renameInput}
-                  accessibilityLabel="Session title"
+                  accessibilityLabel="Chat title"
                   autoFocus
                   editable={!renameBusy}
                   value={rename}
@@ -1671,7 +1808,7 @@ function HomeContent({
                 />
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Clear session title"
+                  accessibilityLabel="Clear chat title"
                   accessibilityState={{ disabled: renameBusy || !rename }}
                   disabled={renameBusy || !rename}
                   onPress={() => {
@@ -1706,7 +1843,7 @@ function HomeContent({
                   setRenaming(false);
                   void appManager.mutate(target, "rename", { title }).catch((e) => {
                     if (appManager.getEndpointEpoch() !== epoch) return;
-                    const message = e instanceof Error ? e.message : "Please try again.";
+                    const message = describeError(e);
                     if (
                       selectionGeneration.current === selection &&
                       !appManager.getState().activeSessionId
@@ -1715,19 +1852,11 @@ function HomeContent({
                       setRenaming(true);
                       setRename(title);
                       setRenameError(message);
-                    } else Alert.alert("Could not rename session", message);
+                    } else Alert.alert("Could not rename chat", message);
                   });
                 }}
               />
-              <Button
-                label="Cancel"
-                secondary
-                disabled={renameBusy}
-                onPress={() => {
-                  setRenaming(false);
-                  setRenameError("");
-                }}
-              />
+              <Button label="Cancel" secondary disabled={renameBusy} onPress={cancelRename} />
             </>
           ) : (
             <>
@@ -1754,10 +1883,7 @@ function HomeContent({
                   setSelected(null);
                   void work.catch((error) => {
                     if (appManager.getEndpointEpoch() === epoch)
-                      Alert.alert(
-                        "Could not update session",
-                        error instanceof Error ? error.message : "Please try again.",
-                      );
+                      showError("Could not update chat", error);
                   });
                 }}
               />
@@ -1765,7 +1891,7 @@ function HomeContent({
                 label="Archive"
                 icon="archive"
                 tone="#F2C477"
-                onPress={() => void action("archive", { archived: true })}
+                onPress={() => void archive()}
               />
               <Action
                 label="Delete"
@@ -1775,8 +1901,8 @@ function HomeContent({
                   const generation = selectionGeneration.current,
                     epoch = endpointEpoch;
                   Alert.alert(
-                    "Delete session?",
-                    "This deletes the session and discards its unsent draft and attachments.",
+                    "Delete chat?",
+                    "This deletes the chat and discards its unsent draft and attachments.",
                     [
                       { text: "Cancel", style: "cancel" },
                       {
@@ -1890,6 +2016,7 @@ function ChoiceOption({
   return (
     <Pressable
       accessibilityRole="radio"
+      accessibilityLabel={label}
       accessibilityState={{ checked }}
       onPress={onPress}
       style={{

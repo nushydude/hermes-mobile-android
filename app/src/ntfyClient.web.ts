@@ -3,12 +3,16 @@ import type { ParsedNtfySubscription } from "./ntfyCore";
 
 export type { NtfyHandlers, NtfyState, NtfyStatus };
 
+// With `?alerts=down`, the ntfy server on the PC does not answer.
+const down = new URLSearchParams(globalThis.location?.search ?? "").get("alerts") === "down";
 const WEB_STATE: NtfyState = {
   loaded: true,
-  configured: false,
+  configured: down,
   hostLabel: null,
-  status: "unconfigured",
+  status: down ? "reconnecting" : "unconfigured",
   errorMessage: null,
+  changedAt: null,
+  failingSince: down ? Date.now() : null,
 };
 
 export function getNtfyState(): NtfyState {
@@ -30,6 +34,8 @@ export async function initializeNtfy(): Promise<void> {}
 export function setNtfyActive(_nextActive: boolean): void {}
 
 export function retryNtfyNow(): void {}
+
+export function checkNtfyConnection(): void {}
 
 export async function saveNtfySubscription(_rawUrl: string): Promise<ParsedNtfySubscription> {
   throw new Error("PC alerts are available in the Android app.");

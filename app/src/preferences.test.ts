@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const storage = vi.hoisted(() => ({
   map: new Map<string, string>(),
   get value(): string | undefined {
@@ -13,7 +13,6 @@ const storage = vi.hoisted(() => ({
         "collect_timings",
         "speak_replies",
         "background_audio",
-        "place_briefing_triggers",
         "widget_show_titles",
       ]) {
         this.map.set(k, v);
@@ -21,9 +20,13 @@ const storage = vi.hoisted(() => ({
     }
   },
 }));
+const disk = vi.hoisted(() => ({ fails: false, opened: 0 }));
 vi.mock("expo-sqlite", () => ({
   openDatabaseSync: () => ({
-    execSync: vi.fn(),
+    execSync: () => {
+      disk.opened++;
+      if (disk.fails) throw new Error("disk I/O error");
+    },
     getFirstSync: (_sql: string, key: string) => {
       const value = storage.map.get(key);
       return value === undefined ? null : { value };
@@ -53,6 +56,88 @@ describe("activity preference", () => {
     vi.resetModules();
     preferences = await import("./preferences");
     expect(preferences.useShowActivity()).toBe(false);
+  });
+});
+
+describe("storage that cannot be opened", () => {
+  let now = 0;
+  beforeEach(() => {
+    storage.value = undefined;
+    vi.resetModules();
+    disk.fails = true;
+    disk.opened = 0;
+    now = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+  });
+  afterEach(() => {
+    disk.fails = false;
+    vi.restoreAllMocks();
+  });
+
+  it("starts with defaults and reads the saved values once storage works again", async () => {
+    storage.map.set("monitor_mode", "always");
+    storage.map.set("since_you_left_reviewed_v1", '{"https://a.test":5}');
+    const preferences = await import("./preferences");
+    expect(disk.opened).toBe(0); // importing opens nothing
+    expect(preferences.getMonitorMode()).toBe("off");
+    expect(preferences.getSinceYouLeftLastReviewedAt("https://a.test")).toBeNull();
+    expect(disk.opened).toBe(1); // and a failure is not tried again for every setting
+    disk.fails = false;
+    now += 5_000;
+    expect(preferences.getMonitorMode()).toBe("always");
+    expect(preferences.getSinceYouLeftLastReviewedAt("https://a.test")).toBe(5);
+  });
+
+  it("keeps the app lock on, and says so, until it can read that the owner turned it off", async () => {
+    const preferences = await import("./preferences");
+    expect(preferences.isAppLockWanted()).toBe(true);
+    expect(preferences.useAppLockWanted()).toBe(true);
+    disk.fails = false;
+    now += 5_000;
+    expect(preferences.isAppLockWanted()).toBe(false);
+    expect(preferences.useAppLockWanted()).toBe(false);
+    preferences.saveAppLockWanted(true);
+    expect(preferences.isAppLockWanted()).toBe(true);
+  });
+
+  it("refuses a change that it cannot save, and saves as soon as storage works", async () => {
+    const preferences = await import("./preferences");
+    expect(preferences.getMonitorMode()).toBe("off");
+    expect(preferences.isMonitorModeKnown()).toBe(false);
+    expect(() => preferences.setMonitorMode("always")).toThrow();
+    expect(preferences.getMonitorMode()).toBe("off");
+    disk.fails = false; // no wait: only reads hold back after a failure
+    preferences.setMonitorMode("always");
+    expect(preferences.getMonitorMode()).toBe("always");
+    expect(preferences.isMonitorModeKnown()).toBe(true);
+    expect(storage.map.get("monitor_mode")).toBe("always");
+  });
+
+  it("does not replace review times that could not be read", async () => {
+    storage.map.set("since_you_left_reviewed_v1", '{"https://a.test":5}');
+    const preferences = await import("./preferences");
+    expect(preferences.getSinceYouLeftLastReviewedAt("https://a.test")).toBeNull();
+    expect(() => preferences.markSinceYouLeftReviewed("https://b.test", 9)).toThrow("be read");
+    disk.fails = false;
+    now += 5_000;
+    preferences.markSinceYouLeftReviewed("https://b.test", 9);
+    expect(JSON.parse(storage.map.get("since_you_left_reviewed_v1")!)).toEqual({
+      "https://a.test": 5,
+      "https://b.test": 9,
+    });
+  });
+
+  it("does not replace favourites that could not be read", async () => {
+    const choice = { provider: "p", model: "m" };
+    storage.map.set("model_favourites", JSON.stringify([JSON.stringify(["p", "saved"])]));
+    const favourites = await import("./modelFavourites");
+    expect(favourites.useModelFavourites()).toEqual([]);
+    expect(favourites.useModelFavourites()).toBe(favourites.useModelFavourites());
+    expect(() => favourites.toggleModelFavourite(choice)).toThrow("could not be read");
+    disk.fails = false;
+    now += 5_000;
+    favourites.toggleModelFavourite(choice);
+    expect(JSON.parse(storage.map.get("model_favourites")!)).toHaveLength(2);
   });
 });
 
@@ -134,40 +219,6 @@ describe("background audio preference", () => {
   });
 });
 
-describe("place briefing triggers preference", () => {
-  beforeEach(() => {
-    storage.value = undefined;
-    vi.resetModules();
-  });
-  it("defaults off, notifies subscribers, and persists across reloads", async () => {
-    let p = await import("./preferences");
-    expect(p.getPlaceBriefingTriggers()).toBe(false);
-    expect(p.usePlaceBriefingTriggers()).toBe(false);
-    const listener = vi.fn();
-    const unsub = p.subscribePlaceBriefingTriggers(listener);
-    p.setPlaceBriefingTriggers(true);
-    expect(listener).toHaveBeenCalledTimes(1);
-    expect(p.getPlaceBriefingTriggers()).toBe(true);
-    expect(p.usePlaceBriefingTriggers()).toBe(true);
-    expect(storage.value).toBe("1");
-    unsub();
-    p.setPlaceBriefingTriggers(false);
-    expect(listener).toHaveBeenCalledTimes(1);
-    expect(storage.value).toBe("0");
-
-    p.setPlaceBriefingTriggers(true);
-    vi.resetModules();
-    p = await import("./preferences");
-    expect(p.getPlaceBriefingTriggers()).toBe(true);
-    expect(p.usePlaceBriefingTriggers()).toBe(true);
-  });
-  it("treats unexpected stored values as off", async () => {
-    storage.value = "yes";
-    const p = await import("./preferences");
-    expect(p.getPlaceBriefingTriggers()).toBe(false);
-  });
-});
-
 describe("widget show titles preference", () => {
   beforeEach(() => {
     storage.map.clear();
@@ -198,6 +249,34 @@ describe("widget show titles preference", () => {
     storage.map.set("widget_show_titles", "yes");
     const p = await import("./preferences");
     expect(p.getWidgetShowTitles()).toBe(false);
+  });
+});
+
+describe("a setting that could not be read", () => {
+  it("tells its readers when it can be read again", async () => {
+    storage.map.clear();
+    storage.map.set("widget_show_titles", "1");
+    vi.resetModules();
+    disk.fails = true;
+    const p = await import("./preferences");
+    const listener = vi.fn();
+    const unsubscribe = p.subscribeWidgetShowTitles(listener);
+    try {
+      expect(p.getWidgetShowTitles()).toBe(false);
+    } finally {
+      disk.fails = false;
+    }
+    vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_000);
+    expect(p.getWidgetShowTitles()).toBe(true);
+    // Not at once, because a render can be the one that reads.
+    expect(listener).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(1);
+    p.getWidgetShowTitles();
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    vi.restoreAllMocks();
   });
 });
 

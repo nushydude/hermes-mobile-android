@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      native: ${{ steps.filter.outputs.native }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -35,19 +36,28 @@ jobs:
           # Pushes to main and manual runs always build everything.
           if [[ "$EVENT" != "pull_request" ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "native=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Docs-only means every changed file is Markdown, under docs/, or a licence file.
           # Host checks still run (they validate documentation links); the browser and
-          # Android jobs are skipped.
+          # Android jobs are skipped. The release APK is built only when a file changes that
+          # can alter its native code, permissions or shrinking rules.
           code=false
+          native=false
           while IFS= read -r file; do
             case "$file" in
               *.md|docs/*|LICENSE) ;;
               *) code=true ;;
             esac
+            case "$file" in
+              *.md) ;;
+              app/app.json|app/plugins/*|app/modules/*|*package.json|package-lock.json|tools/android/*|.github/workflows/ci.yml)
+                native=true ;;
+            esac
           done < <(git diff --name-only "$BASE" "$HEAD")
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "native=$native" >> "$GITHUB_OUTPUT"
   checks:
     name: Host checks (${{ matrix.os }})
     strategy:
@@ -71,6 +81,7 @@ jobs:
       - run: npm run test:android:cleanup
       - run: npm run verify:provenance
       - run: npm run typecheck
+      - run: npm run lint
       - run: npm run format:check
       - run: npm run test:host
       - run: npm run bench
@@ -98,7 +109,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -108,10 +119,15 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - name: Select JDK 17
-        run: |
-          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          # The Gradle project is generated later, so name the files that choose its dependencies.
+          cache-dependency-path: |
+            package-lock.json
+            app/modules/*/android/build.gradle
       - name: Provision the React Native Android SDK
         shell: bash
         run: |
@@ -137,3 +153,6 @@ jobs:
           JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}" "$sdkmanager" --install "$platform" "build-tools;$build_tools" "ndk;$ndk" 'cmake;3.22.1'
       - run: npm run build:android:bundle
       - run: npm run test:android
+      - name: Build and check the release APK
+        if: needs.changes.outputs.native == 'true'
+        run: npm run test:android:release

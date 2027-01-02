@@ -20,8 +20,9 @@ npm ci
 & tools/android/install-sdk.ps1
 ```
 
-Bootstrap checksum-verifies downloads, installs command-line tools under ignored `.toolchain/`
-and accepts SDK licences. `install-sdk.ps1` requires exactly one authorized device and installs
+Bootstrap downloads a pinned JDK 17 and the Android command-line tools, checks their checksums,
+installs them under ignored `.toolchain/` and accepts SDK licences. If it is interrupted, run it
+again. `install-sdk.ps1` requires exactly one authorized device and installs
 both its platform and the React Native requirements. With an existing local toolchain, load the
 environment in the current PowerShell session:
 
@@ -62,14 +63,18 @@ use needs trusted HTTPS because Android cleartext is disabled. The Gradle log is
 `.artifacts/android-build.log`. A failed build can leave a previous APK at the fixed path, so
 check the build result and verify artifact identity before copying or installing it.
 
-Default APK builds run guarded Expo prebuild for the ignored `app/android/` tree. A missing tree
-is generated, a valid tree is refreshed in place, and a malformed tree is rejected. Use a fresh
-checkout when you need to regenerate from the template. Expo discovers the local modules by
-autolinking. Keep manifest changes in config plugins and Android implementations in local modules.
-Treat the separate Hermes source checkout as read-only when updating the contract.
+Default APK builds bring the ignored `app/android/` tree up to date first. The guarded prebuild
+generates a new project from the current configuration in a temporary folder and compares the two.
+It copies files that differ or are missing, so a removed permission or Gradle block does not stay
+behind. It never changes keystores, `local.properties` or build output, and it overwrites manual
+edits to generated files. If the tree has a file that the configuration does not generate, the build
+stops and names it, because the file could reach the APK. A malformed tree is rejected. Expo
+discovers the local modules by autolinking. Keep manifest changes in config plugins and Android
+implementations in local modules. Treat the separate Hermes source checkout as read-only when
+updating the contract.
 
-Add `-SkipPrebuild` to the Preview command only when the generated tree already matches the app
-config, dependencies, autolinking and version metadata and includes the Preview signing plugin.
+With `-SkipPrebuild`, the build makes the same comparison but changes nothing, and it stops when the
+tree is out of date.
 Use the app's guarded npm scripts for prebuild and development runs.
 
 ## Signing and update identity
@@ -84,13 +89,14 @@ fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c
 ```
 
 That fingerprint identifies the owner's preview lineage. Use the installed lineage's certificate
-as the comparison for an update. A fresh checkout or a different machine may generate a different
-key. Store signing material securely outside Git and keep it outside directories that prebuild or
-cleanup can remove. Dedicated production signing would need a migration decision covering in-place
-updates and retained local data. [ADR 0010](adr/0010-android-packaging-and-signing.md)
+as the comparison for an update. It is the public debug key of the Expo template, so the certificate
+shows that an APK can update the installed app, not that we built it. Store signing material securely
+outside Git and keep it outside directories that prebuild or cleanup can remove.
+[ADR 0010](adr/0010-android-packaging-and-signing.md) records the current key, and
+[ADR 0016](adr/0016-private-signing-key.md) proposes a private one that keeps the data.
 
-Before installation, verify APK signature/certificate, application ID/versionCode/versionName,
-embedded JS, TLS settings, permissions, native share export and the single required icon font.
+Before installation, run `npm run android:check-apk` on the exact APK. It verifies the certificate,
+application ID and version, embedded JavaScript, TLS setting, permissions, exports and icon font.
 Use `adb install -r`; never uninstall/clear data to force an update. Wait for Success after any
 owner-side Play Protect step. [APK verification](verification.md#apk-checks) · [Release records](releases/README.md)
 
@@ -98,11 +104,24 @@ owner-side Play Protect step. [APK verification](verification.md#apk-checks) · 
 
 - Keep the Room constructor R8 rule in app.json; it repairs the observed notification startup crash.
 - Keep `RECORD_AUDIO`; image-picker's microphonePermission=false can remove it globally.
-- Voice background recording/playback remain disabled; only remoteMessaging is declared as a foreground service.
-- Import Ionicons directly; the vector-icons barrel previously bundled unnecessary fonts.
+- Voice never records in the background. A typed reply that is read aloud plays on there only when the
+  owner turns that on. expo-audio declares a mediaPlayback foreground service for it, besides Notifee's
+  remoteMessaging service for alerts.
+- Import Ionicons directly; the vector-icons barrel bundles the fonts of 19 icon sets. The release check rejects them.
 - Preserve MarkdownIt/linkify compatibility; do not force an incompatible transitive major version.
 - Review dependency advisories against the lockfile and the affected runtime or build path before
   changing dependency versions.
+
+## Dependency updates
+
+Dependabot proposes grouped updates each week. It leaves the versions of Expo, React and React Native
+packages alone, because an Expo SDK decides them: update those with `npx expo install --fix` in `app/`.
+Security fixes are proposed for all packages if the repository has Dependabot security updates on.
+
+`npm run audit:packages` lists known advisories in the lockfile and runs on GitHub every week. Fix one
+with `npm update <package>`. If no fixed version fits, add the advisory with the reason to
+[audit-accepted.json](../tools/audit-accepted.json). Do not run `npm audit fix --force`: it can downgrade
+Expo by several SDKs.
 
 ## Change workflow
 

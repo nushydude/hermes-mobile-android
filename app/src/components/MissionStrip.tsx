@@ -1,12 +1,15 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { colors } from "../theme";
+import { TimeLeft } from "./TimeLeft";
 
 export interface MissionStripProps {
   runningCount: number;
   subagentCount: number;
   processCount: number;
   attentionCount: number;
+  /** When the most urgent request stops waiting. */
+  nextExpiresAt?: number;
   delegationPaused: boolean;
   refreshing: boolean;
   connected: boolean;
@@ -55,6 +58,7 @@ export function MissionStrip({
   subagentCount,
   processCount,
   attentionCount,
+  nextExpiresAt,
   delegationPaused,
   refreshing,
   connected,
@@ -91,25 +95,33 @@ export function MissionStrip({
           accessibilityRole="button"
           accessibilityLabel={`Needs you: ${attentionCount}. Open attention inbox`}
           onPress={onOpenAttention}
-          style={({ pressed }) => [
-            styles.pill,
-            hasAttention ? styles.attentionPillActive : styles.attentionPillIdle,
-            pressed && styles.pressed,
-          ]}
+          style={({ pressed }) => [styles.pillTarget, pressed && styles.pressed]}
         >
-          <Ionicons
-            name={hasAttention ? "alert-circle" : "checkmark-circle-outline"}
-            size={13}
-            color={hasAttention ? colors.warning : colors.muted}
-          />
-          <Text style={[styles.pillCount, { color: hasAttention ? colors.warning : colors.muted }]}>
-            {attentionCount}
-          </Text>
-          <Text style={[styles.pillLabel, { color: hasAttention ? colors.warning : colors.muted }]}>
-            Needs you
-          </Text>
+          <View
+            style={[
+              styles.pill,
+              hasAttention ? styles.attentionPillActive : styles.attentionPillIdle,
+            ]}
+          >
+            <Ionicons
+              name={hasAttention ? "alert-circle" : "checkmark-circle-outline"}
+              size={13}
+              color={hasAttention ? colors.warning : colors.muted}
+            />
+            <Text
+              style={[styles.pillCount, { color: hasAttention ? colors.warning : colors.muted }]}
+            >
+              {attentionCount}
+            </Text>
+            <Text
+              style={[styles.pillLabel, { color: hasAttention ? colors.warning : colors.muted }]}
+            >
+              Needs you
+            </Text>
+          </View>
         </Pressable>
       </View>
+      <TimeLeft expiresAt={nextExpiresAt} label="Next request" />
 
       <View style={styles.actionsRow}>
         <Pressable
@@ -204,8 +216,9 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderWidth: 1,
     borderRadius: 18,
-    padding: 12,
-    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 4,
   },
   cardDisconnected: {
     opacity: 0.85,
@@ -224,6 +237,11 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 999,
     borderWidth: 1,
+  },
+  /** The pill looks as small as the others, but can be touched like a button. */
+  pillTarget: {
+    minHeight: 48,
+    justifyContent: "center",
   },
   dot: {
     width: 6,
@@ -256,7 +274,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    minHeight: 36,
+    minHeight: 48,
     paddingHorizontal: 11,
     borderRadius: 12,
     borderWidth: 1,
@@ -297,8 +315,8 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   refreshButton: {
-    width: 36,
-    height: 36,
+    width: 48,
+    height: 48,
     borderRadius: 12,
     backgroundColor: colors.raised,
     borderColor: colors.border,

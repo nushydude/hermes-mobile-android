@@ -18,10 +18,10 @@ class HermesMissionControlModule : Module() {
       } else {
         parsed
       }
-      val origin = payload["origin"] as? String
-      if (!HermesWidgetProvider.saveSnapshot(context, snapshot, origin)) {
+      if (!HermesWidgetProvider.saveSnapshot(context, snapshot)) {
         return@AsyncFunction false
       }
+      if (snapshot.attentionCount == 0) CommuteBrief.withdraw(context)
       HermesWidgetProvider.requestUpdate(context)
       HermesQuickTileService.requestListeningState(context)
       true
@@ -30,10 +30,10 @@ class HermesMissionControlModule : Module() {
     AsyncFunction("clearSnapshot") { options: Map<String, Any?>? ->
       val context = appContextOrNull() ?: return@AsyncFunction false
       val snapshotEpoch = MissionControlSnapshot.parseLongOrNull(options?.get("snapshotEpoch"))
-      val origin = options?.get("origin") as? String
-      if (!HermesWidgetProvider.clearSnapshot(context, snapshotEpoch, origin)) {
+      if (!HermesWidgetProvider.clearSnapshot(context, snapshotEpoch)) {
         return@AsyncFunction false
       }
+      CommuteBrief.withdraw(context)
       HermesWidgetProvider.requestUpdate(context)
       HermesQuickTileService.requestListeningState(context)
       true

@@ -3,12 +3,15 @@ import NetInfo from "@react-native-community/netinfo";
 import * as SecureStore from "expo-secure-store";
 import * as SQLite from "expo-sqlite";
 import {
+  NTFY_OPEN_MS,
   ntfyBackoffMs,
   parseNtfyFrame,
   parseNtfySubscriptionUrl,
   type NtfyMessageFrame,
   type ParsedNtfySubscription,
 } from "./ntfyCore";
+import { SECURE_DELETE } from "./secureDelete";
+import { vpnStatus } from "./state/vpnStatus";
 
 export type NtfyStatus = "unconfigured" | "connecting" | "connected" | "reconnecting" | "error";
 
@@ -18,6 +21,11 @@ export interface NtfyState {
   hostLabel: string | null;
   status: NtfyStatus;
   errorMessage: string | null;
+  /** When the listener last connected or lost its connection. Null before the first connection. */
+  changedAt: number | null;
+  /** Since when the app has tried to listen without success. A pause in the background does not end
+   * that, or short visits to the app would never add up. Null once it listens. */
+  failingSince: number | null;
 }
 
 export interface NtfyFrameContext {
@@ -61,7 +69,8 @@ function getMetaDb(): SQLite.SQLiteDatabase | null {
   try {
     const opened = SQLite.openDatabaseSync("hermes-notifications.db");
     opened.execSync(
-      "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);" +
+      SECURE_DELETE +
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);" +
         "CREATE TABLE IF NOT EXISTS ntfy_failed_frames (frame_id TEXT PRIMARY KEY NOT NULL, attempts INTEGER NOT NULL, dead_letter INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);",
     );
     db = opened;
@@ -258,17 +267,30 @@ let state: NtfyState = {
   hostLabel: null,
   status: "unconfigured",
   errorMessage: null,
+  changedAt: null,
+  failingSince: null,
 };
 
 const listeners = new Set<() => void>();
 
-function setState(next: NtfyState): void {
+function setState(
+  change: Omit<NtfyState, "changedAt" | "failingSince">,
+  firstUse = !change.configured,
+): void {
+  const changed = (change.status === "connected") !== (state.status === "connected");
+  const changedAt = firstUse ? null : changed ? Date.now() : state.changedAt;
+  const failing = change.configured && change.status !== "connected";
+  const before = firstUse || !failing ? null : state.failingSince;
+  const failingSince = before ?? (failing && active ? Date.now() : null);
+  const next = { ...change, changedAt, failingSince };
   if (
     state.loaded === next.loaded &&
     state.configured === next.configured &&
     state.hostLabel === next.hostLabel &&
     state.status === next.status &&
-    state.errorMessage === next.errorMessage
+    state.errorMessage === next.errorMessage &&
+    state.changedAt === next.changedAt &&
+    state.failingSince === next.failingSince
   ) {
     return;
   }
@@ -305,8 +327,12 @@ let socketGeneration = 0;
 let configGeneration = 0;
 let subscriptionGeneration = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let openTimer: ReturnType<typeof setTimeout> | null = null;
 let attempt = 0;
+/** Server time, in seconds, of the first connection. Only used until an alert gives an ID. */
+let firstOpenTime: number | null = null;
 let netInfoUnsub: (() => void) | null = null;
+let vpnActive: boolean | null = null;
 let initPromise: Promise<void> | null = null;
 let handlers: NtfyHandlers = {};
 let pendingFrames: PendingFrameEntry[] = [];
@@ -325,10 +351,18 @@ function clearReconnectTimer(): void {
   }
 }
 
+function clearOpenTimer(): void {
+  if (openTimer !== null) {
+    clearTimeout(openTimer);
+    openTimer = null;
+  }
+}
+
 function closeSocket(): void {
   socketGeneration += 1;
   pendingFrames = [];
   clearReconnectTimer();
+  clearOpenTimer();
   const current = socket;
   socket = null;
   if (current) {
@@ -344,13 +378,29 @@ function closeSocket(): void {
   }
 }
 
-function ensureNetInfo(): void {
+/** Call when the app or the network comes back, to skip the rest of a backoff. An open socket is
+ * left alone: the native ping fails it if its route died (`SocketPing.kt`). */
+export function checkNtfyConnection(): void {
+  if (active && subscription && state.status === "reconnecting") retryNtfyNow();
+}
+
+function watchRoute(): void {
   if (netInfoUnsub) return;
   try {
     netInfoUnsub = NetInfo.addEventListener((netState) => {
-      if (netState.isConnected && active && subscription && state.status === "reconnecting") {
-        retryNtfyNow();
-      }
+      if (netState.isConnected) checkNtfyConnection();
+    });
+    // The server is only reachable over Tailscale, so a restored or replaced VPN
+    // means that the open socket belongs to a route that no longer exists.
+    void vpnStatus?.getVpnState().then(
+      (vpn) => (vpnActive ??= vpn),
+      () => {},
+    );
+    vpnStatus?.addListener("onVpnChanged", ({ active: vpn, routeChanged }) => {
+      const restored = vpn === true && (vpnActive === false || routeChanged === true);
+      if (vpn !== null) vpnActive = vpn;
+      if (restored) retryNtfyNow();
+      else if (vpn) checkNtfyConnection();
     });
   } catch {
     // NetInfo unavailable in this environment.
@@ -363,6 +413,7 @@ function scheduleReconnect(gen: number): void {
   pendingFrames = [];
   const scheduledGen = socketGeneration;
   clearReconnectTimer();
+  clearOpenTimer();
   if (socket) {
     const stale = socket;
     socket = null;
@@ -472,8 +523,10 @@ function connect(fromBackoff = false): void {
   const gen = socketGeneration;
   const subGen = subscriptionGeneration;
   const currentSub = subscription;
-  const lastId = readLastId();
-  const url = lastId ? `${currentSub.wsUrl}?since=${encodeURIComponent(lastId)}` : currentSub.wsUrl;
+  // A first connection starts with new alerts. Until one gives an ID to resume from,
+  // ask for everything since that connection.
+  const since = readLastId() ?? firstOpenTime?.toString();
+  const url = since ? `${currentSub.wsUrl}?since=${encodeURIComponent(since)}` : currentSub.wsUrl;
 
   if (!fromBackoff) {
     setState({
@@ -493,22 +546,25 @@ function connect(fromBackoff = false): void {
     return;
   }
   socket = ws;
+  openTimer = setTimeout(() => scheduleReconnect(gen), NTFY_OPEN_MS);
 
   ws.onmessage = (event) => {
     if (gen !== socketGeneration || subGen !== subscriptionGeneration) return;
     if (typeof event.data !== "string") return;
     const frame = parseNtfyFrame(event.data);
     if (!frame) return;
+    clearOpenTimer();
+    attempt = 0;
+    setState({
+      loaded: true,
+      configured: true,
+      hostLabel: currentSub.hostLabel,
+      status: "connected",
+      errorMessage: null,
+    });
 
     if (frame.event === "open") {
-      attempt = 0;
-      setState({
-        loaded: true,
-        configured: true,
-        hostLabel: currentSub.hostLabel,
-        status: "connected",
-        errorMessage: null,
-      });
+      firstOpenTime ??= frame.time ?? null;
       return;
     }
 
@@ -603,7 +659,7 @@ export function initializeNtfy(): Promise<void> {
           errorMessage: null,
         });
         if (active) {
-          ensureNetInfo();
+          watchRoute();
           connect();
         }
       } catch {
@@ -635,13 +691,15 @@ export function setNtfyActive(nextActive: boolean): void {
   if (active === nextActive) return;
   active = nextActive;
   if (active) {
-    ensureNetInfo();
+    watchRoute();
     if (subscription) {
       attempt = 0;
       connect();
     }
   } else {
     closeSocket();
+    // The listener stops here, so this is when alerts stopped, not when the app opens again.
+    setState({ ...state, status: state.status === "connected" ? "reconnecting" : state.status });
   }
 }
 
@@ -649,7 +707,7 @@ export function retryNtfyNow(): void {
   if (!subscription) return;
   attempt = 0;
   if (active) {
-    ensureNetInfo();
+    watchRoute();
     connect();
   }
 }
@@ -663,18 +721,22 @@ export async function saveNtfySubscription(rawUrl: string): Promise<ParsedNtfySu
   closeSocket();
   clearLastId();
   clearFailedFrames();
+  firstOpenTime = null;
   handlers.onSubscriptionChange?.(subscriptionGeneration);
   subscription = parsed;
   attempt = 0;
-  setState({
-    loaded: true,
-    configured: true,
-    hostLabel: parsed.hostLabel,
-    status: active ? "connecting" : "reconnecting",
-    errorMessage: null,
-  });
+  setState(
+    {
+      loaded: true,
+      configured: true,
+      hostLabel: parsed.hostLabel,
+      status: active ? "connecting" : "reconnecting",
+      errorMessage: null,
+    },
+    true,
+  );
   if (active) {
-    ensureNetInfo();
+    watchRoute();
     connect();
   }
   return parsed;
@@ -688,6 +750,7 @@ export async function clearNtfySubscription(): Promise<void> {
   closeSocket();
   clearLastId();
   clearFailedFrames();
+  firstOpenTime = null;
   handlers.onSubscriptionChange?.(subscriptionGeneration);
   subscription = null;
   attempt = 0;

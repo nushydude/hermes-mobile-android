@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { extractImages, extractUserImages } from "./images.ts";
+import { extractImages, extractUserImages, isUnsavedImage, withoutImageBytes } from "./images.ts";
 test("extracts projected refs and inline image parts without accepting external URLs", () => {
   assert.deepEqual(extractImages('Caption\n@image:"C:\\My Files\\a.png"'), {
     text: "Caption",
@@ -91,4 +91,22 @@ test("keeps unavailable images in their original positions in a complete legacy 
     text: "Caption",
     images: [null, null],
   });
+});
+
+test("a saved message keeps each image's place and the text around it, but not the bytes", () => {
+  const saved = withoutImageBytes(`Before ${png} and ${png.replace("png", "heic")}, after`);
+  assert.ok(!saved.includes("iVBOR"));
+  assert.match(saved, /^Before data:image\/png;base64,\w+ and data:image\/heic;base64,\w+, after$/);
+  assert.equal(withoutImageBytes(saved), saved);
+  const plain = "No image here, only data:text/plain;base64,YWJj";
+  assert.equal(withoutImageBytes(plain), plain);
+
+  // The label takes the place of the image, also in a message that names the file on the PC.
+  const restored = extractUserImages([
+    { type: "text", text: `Caption\n\n${marker(path)}\n[screenshot]` },
+    { type: "image_url", image_url: { url: withoutImageBytes(png) } },
+  ]);
+  assert.equal(restored.text, "Caption");
+  assert.deepEqual(restored.images.map(isUnsavedImage), [true]);
+  assert.equal(isUnsavedImage(png), false);
 });

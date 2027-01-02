@@ -1,3 +1,4 @@
+import { describeError } from "../components/describeError";
 import { useSyncExternalStore } from "react";
 import { appManager } from "./index";
 
@@ -117,18 +118,8 @@ function isUnsupportedRpcError(error: unknown): boolean {
   return typeof message === "string" && /method not found|-32601/i.test(message);
 }
 
-function errorMessage(error: unknown, fallback = "Unable to refresh projects and rooms"): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (
-    error &&
-    typeof error === "object" &&
-    typeof (error as { message?: unknown }).message === "string" &&
-    (error as { message: string }).message.length > 0
-  ) {
-    return (error as { message: string }).message;
-  }
-  return fallback;
-}
+const errorMessage = (error: unknown, fallback = "Unable to refresh projects and rooms") =>
+  describeError(error, fallback);
 
 function parseProjectCwd(row: Record<string, unknown>): string | undefined {
   const direct =
@@ -657,7 +648,7 @@ export const projectsStore = {
         approved: false,
         reconciled: false,
         stillPending: true,
-        message: "Gateway connection changed before submitting.",
+        message: "The connection to Hermes changed, so nothing was sent.",
       };
     }
 
@@ -681,7 +672,7 @@ export const projectsStore = {
         approved: false,
         reconciled: false,
         stillPending: true,
-        message: "Approval request details are incomplete; review room state before deciding.",
+        message: "Hermes did not send all details of this request. Refresh, then decide.",
       };
     }
 
@@ -701,7 +692,7 @@ export const projectsStore = {
         approved: false,
         reconciled: false,
         stillPending: true,
-        message: "Submission already in progress for this action.",
+        message: "An answer to this request is already being sent.",
       };
     }
 
@@ -722,7 +713,7 @@ export const projectsStore = {
             approved: false,
             reconciled: false,
             stillPending: true,
-            message: "Gateway connection changed while revalidating room state.",
+            message: "The connection to Hermes changed, so nothing was sent.",
           };
         }
         currentGroup = upsertGroupFromState(roomId, preState);
@@ -733,7 +724,7 @@ export const projectsStore = {
             approved: false,
             reconciled: false,
             stillPending: true,
-            message: "Gateway connection changed while revalidating room state.",
+            message: "The connection to Hermes changed, so nothing was sent.",
           };
         }
         if (isUnsupportedRpcError(err)) {
@@ -742,7 +733,7 @@ export const projectsStore = {
             approved: false,
             reconciled: false,
             stillPending: true,
-            message: "Action unavailable on this gateway.",
+            message: "This version of Hermes does not support that.",
           };
         }
         throw err;
@@ -755,7 +746,7 @@ export const projectsStore = {
           approved: false,
           reconciled: true,
           stillPending: false,
-          message: "Request is no longer pending (it may have been resolved elsewhere).",
+          message: "This request no longer waits. It may have been answered on another device.",
         };
       }
 
@@ -765,7 +756,7 @@ export const projectsStore = {
           approved: false,
           reconciled: true,
           stillPending: false,
-          message: "Pending request identity changed; review the updated room state.",
+          message: "This request has changed. Look at it again.",
         };
       }
 
@@ -775,7 +766,7 @@ export const projectsStore = {
           approved: false,
           reconciled: true,
           stillPending: true,
-          message: `Request generation changed (reviewed ${executionGeneration}, current ${matched.executionGeneration ?? "unknown"}). Review the updated request.`,
+          message: "This request has changed. Look at it again.",
         };
       }
 
@@ -798,7 +789,7 @@ export const projectsStore = {
             approved: false,
             reconciled: false,
             stillPending: true,
-            message: "Gateway connection changed before acknowledgment arrived.",
+            message: "The connection to Hermes changed before the answer was confirmed.",
           };
         }
         if (isUnsupportedRpcError(error)) {
@@ -807,12 +798,12 @@ export const projectsStore = {
             approved: false,
             reconciled: false,
             stillPending: true,
-            message: "Action unavailable on this gateway.",
+            message: "This version of Hermes does not support that.",
           };
         }
 
         // Lost ack / transport failure: reconcile via groups.state without optimistic decrement
-        const errMsg = errorMessage(error, "Acknowledgment lost");
+        const errMsg = errorMessage(error, "no answer");
         try {
           const postState = await appManager.request<unknown>("groups.state", { room_id: roomId });
           if (appManager.getEndpointEpoch() !== epoch) {
@@ -821,7 +812,7 @@ export const projectsStore = {
               approved: false,
               reconciled: false,
               stillPending: true,
-              message: "Gateway connection changed during reconciliation.",
+              message: "The connection to Hermes changed before the answer was confirmed.",
             };
           }
           const reconciledGroup = upsertGroupFromState(roomId, postState);
@@ -836,8 +827,8 @@ export const projectsStore = {
             reconciled: true,
             stillPending,
             message: stillPending
-              ? `Acknowledgment lost (${errMsg}); request is still pending.`
-              : `Acknowledgment lost (${errMsg}); refreshed room state shows request was resolved.`,
+              ? `Hermes did not confirm your answer (${errMsg}). The request still waits.`
+              : `Hermes did not confirm your answer (${errMsg}), but the request no longer waits.`,
           };
         } catch {
           return {
@@ -845,7 +836,7 @@ export const projectsStore = {
             approved: false,
             reconciled: false,
             stillPending: true,
-            message: `Acknowledgment lost (${errMsg}) and room state could not be refreshed.`,
+            message: `Hermes did not confirm your answer (${errMsg}), and the room could not be read again.`,
           };
         }
       }
@@ -856,7 +847,7 @@ export const projectsStore = {
           approved: false,
           reconciled: false,
           stillPending: true,
-          message: "Gateway connection changed while processing approval.",
+          message: "The connection to Hermes changed before the answer was confirmed.",
         };
       }
 
@@ -902,7 +893,7 @@ export const projectsStore = {
             approved: false,
             reconciled: false,
             stillPending: true,
-            message: "Gateway connection changed during reconciliation.",
+            message: "The connection to Hermes changed before the answer was confirmed.",
           };
         }
         const reconciledGroup = upsertGroupFromState(roomId, postState);
@@ -919,7 +910,7 @@ export const projectsStore = {
               reconciled: true,
               stillPending: true,
               message:
-                receipt.error ?? "Denial was not confirmed by gateway; request remains pending.",
+                receipt.error ?? "Hermes did not confirm the denial. The request still waits.",
               result: receipt.result,
             };
           }
@@ -941,8 +932,8 @@ export const projectsStore = {
           message:
             receipt.error ??
             (stillPending
-              ? "Gateway did not approve the request; it remains pending."
-              : "Gateway returned a negative receipt; room state refreshed."),
+              ? "Hermes did not accept the approval. The request still waits."
+              : "Hermes did not accept the approval. The request no longer waits."),
           result: receipt.result,
         };
       } catch {
@@ -954,8 +945,8 @@ export const projectsStore = {
           message:
             receipt.error ??
             (choice === "deny"
-              ? "Denial submitted, but room state could not be refreshed to confirm."
-              : "Gateway did not confirm approval and room state could not be refreshed."),
+              ? "The denial was sent, but the room could not be read again to confirm it."
+              : "Hermes did not confirm the approval, and the room could not be read again."),
           result: receipt.result,
         };
       }

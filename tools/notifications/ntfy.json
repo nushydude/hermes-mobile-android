@@ -1,0 +1,6 @@
+{
+  "url": "https://github.com/binwiederhier/ntfy/releases/download/v2.38.0/ntfy_2.38.0_windows_amd64.zip",
+  "archive_sha256": "3e8b0ee3cde66c37586e53f0dd192647c13c6f329226ac3f22b63445961e29fb",
+  "executable": "ntfy_2.38.0_windows_amd64/ntfy.exe",
+  "executable_sha256": "ea7362d689905db6a47472ebc608834fd327f48cc2d9ed5375559813adebe23e"
+}

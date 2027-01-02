@@ -11,7 +11,7 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const DEFAULT_BACKLOG_PATH = path.join(REPO_ROOT, "BACKLOG.md");
 
 export const VALID_PRIORITIES = ["P0", "P1", "P2", "P3"];
-export const VALID_CATEGORIES = ["perf", "ux", "cleanup", "bug", "feature", "arch"];
+export const VALID_CATEGORIES = ["security", "perf", "ux", "cleanup", "bug", "feature", "arch"];
 export const VALID_AREAS = [
   "android-native",
   "app-state",
@@ -89,6 +89,13 @@ function normalizeText(value) {
   return String(value ?? "")
     .replace(/\r?\n+/g, " ")
     .trim();
+}
+
+function joinNotes(...parts) {
+  const kept = parts.filter(Boolean);
+  return kept
+    .map((part, i) => (i < kept.length - 1 ? part.replace(/[.;]$/, "") : part))
+    .join("; ");
 }
 
 function sanitizeCell(value) {
@@ -453,23 +460,17 @@ export function updateBacklogStatus(
   }
   if (!found) throw new Error(`Backlog item "${id}" not found.`);
 
-  const cleanNote = normalizeText(note);
-  let nextNotes = found.notes;
-  if (CLOSED_STATUSES.includes(nextStatus)) {
-    nextNotes = cleanNote
-      ? `${today}: ${cleanNote}`
-      : found.notes
-        ? `${today}: ${found.notes}`
-        : today;
-    const updatedItem = { ...found, status: nextStatus, notes: nextNotes };
-    completedRows.unshift(updatedItem);
-    writeAtomic(filePath, serializeWithTables(parsed, activeRows, completedRows));
-    return updatedItem;
-  }
-
-  if (cleanNote) nextNotes = cleanNote;
-  const updatedItem = { ...found, status: nextStatus, notes: nextNotes };
-  activeRows = sortActiveRows([...activeRows, updatedItem]);
+  // Existing notes hold the item's evidence link and history, so a dated entry always
+  // goes after them. Closing an item records the date even without a note.
+  const closed = CLOSED_STATUSES.includes(nextStatus);
+  const entry = normalizeText(note) || (closed ? nextStatus : "");
+  const updatedItem = {
+    ...found,
+    status: nextStatus,
+    notes: joinNotes(found.notes, entry && `${today}: ${entry}`),
+  };
+  if (closed) completedRows.unshift(updatedItem);
+  else activeRows = sortActiveRows([...activeRows, updatedItem]);
   writeAtomic(filePath, serializeWithTables(parsed, activeRows, completedRows));
   return updatedItem;
 }
@@ -504,7 +505,7 @@ function printUsage() {
       "Usage:",
       "  node tools/backlog.mjs [--file <path>] list [--status <s>|all] [--priority <P0-P3>] [--category <cat>] [--area <area>] [--effort <S|M|L>] [--search <q>] [--json]",
       "  node tools/backlog.mjs [--file <path>] add --title <text> --priority <P0-P3> --category <cat> --area <area> --effort <S|M|L> [--status open|in-progress|blocked] [--ref <text>]",
-      "  node tools/backlog.mjs [--file <path>] status <BL-NNN> <open|in-progress|blocked|done|wontfix> [--note <text>]",
+      "  node tools/backlog.mjs [--file <path>] status <BL-NNN> <open|in-progress|blocked|done|wontfix> [--note <text to add>]",
       "  node tools/backlog.mjs [--file <path>] check",
     ].join("\n"),
   );
@@ -573,7 +574,7 @@ export function runCli(argv = process.argv.slice(2)) {
   if (cmd === "status") {
     const [, id, nextStatus] = positional;
     if (!id || !nextStatus) {
-      throw new Error("Usage: backlog.mjs status <BL-NNN> <new-status> [--note <text>]");
+      throw new Error("Usage: backlog.mjs status <BL-NNN> <new-status> [--note <text to add>]");
     }
     const updated = updateBacklogStatus(filePath, id, nextStatus, { note: flags.note || "" });
     console.log(`Updated ${updated.id} -> ${updated.status}: ${formatTableRow(updated)}`);
@@ -583,13 +584,15 @@ export function runCli(argv = process.argv.slice(2)) {
   throw new Error(`Unknown subcommand "${cmd}".`);
 }
 
+// Node resolves links in import.meta.url but not in argv, so a checkout reached through a junction
+// or symbolic link would look like an import and the command would do nothing, with exit code 0.
 function isMainModule() {
   if (!process.argv[1]) return false;
-  const entry = path.resolve(process.argv[1]);
-  const self = path.resolve(__filename);
-  return process.platform === "win32"
-    ? entry.toLowerCase() === self.toLowerCase()
-    : entry === self;
+  try {
+    return fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(__filename);
+  } catch {
+    return false;
+  }
 }
 
 if (isMainModule()) {

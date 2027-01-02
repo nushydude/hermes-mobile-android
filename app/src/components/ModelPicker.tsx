@@ -61,10 +61,12 @@ export function ModelPicker({
       {allowDefault && (
         <Pressable
           accessibilityRole="radio"
-          accessibilityState={{ checked: selected === null }}
+          accessibilityLabel={defaultLabel}
+          aria-checked={selected === null}
           onPress={() => onSelect(null)}
+          style={{ minHeight: 48, justifyContent: "center" }}
         >
-          <Text style={{ color: colors.accent, paddingVertical: 6 }}>
+          <Text style={{ color: colors.accent }}>
             {selected === null ? "✓ " : ""}
             {defaultLabel}
           </Text>
@@ -95,14 +97,15 @@ export function ModelPicker({
             const key = modelFavouriteKey(option);
             const isFavourite = favouriteSet.has(key);
             const isSelected = sameModel(selected, option);
+            const about = [option.providerName, option.provider, option.reason]
+              .filter(Boolean)
+              .join(" · ");
             return (
               <View style={{ flexDirection: "row", alignItems: "center" }}>
                 <Pressable
                   accessibilityRole="radio"
-                  accessibilityState={{
-                    checked: isSelected,
-                    disabled: option.disabled,
-                  }}
+                  accessibilityLabel={`${option.model}. ${about}`}
+                  aria-checked={isSelected}
                   disabled={option.disabled}
                   onPress={() => onSelect(option)}
                   style={{
@@ -117,11 +120,7 @@ export function ModelPicker({
                     {isSelected ? "✓ " : ""}
                     {option.model}
                   </Text>
-                  <Text style={ui.muted}>
-                    {option.providerName}
-                    {option.provider ? ` · ${option.provider}` : ""}
-                    {option.reason ? ` · ${option.reason}` : ""}
-                  </Text>
+                  <Text style={ui.muted}>{about}</Text>
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"

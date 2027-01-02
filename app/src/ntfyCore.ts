@@ -8,7 +8,7 @@ export interface ParsedNtfySubscription {
 }
 
 export type NtfyFrame =
-  | { event: "open" }
+  | { event: "open"; time?: number }
   | { event: "keepalive" }
   | {
       event: "message";
@@ -113,8 +113,13 @@ export function parseNtfyFrame(raw: string): NtfyFrame | null {
   const record = data as Record<string, unknown>;
   const event = record.event;
 
-  if (event === "open") return { event: "open" };
-  if (event === "keepalive") return { event: "keepalive" };
+  if (event === "open") {
+    const time = record.time;
+    return typeof time === "number" && Number.isSafeInteger(time) && time > 0
+      ? { event, time }
+      : { event };
+  }
+  if (event === "keepalive") return { event };
 
   if (event === "message") {
     if (typeof record.id !== "string" || record.id.length === 0) return null;
@@ -157,6 +162,9 @@ export function parseNtfyFrame(raw: string): NtfyFrame | null {
 
   return null;
 }
+
+/** The server sends an `open` frame at once, so a longer wait means that nothing is there. */
+export const NTFY_OPEN_MS = 30_000;
 
 const BACKOFF_BASE_MS = 2_000;
 const BACKOFF_MAX_MS = 30_000;

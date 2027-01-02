@@ -208,7 +208,7 @@ test("list filters by status, priority, category, area, effort, search, and emit
   assert.equal(parsed[0].id, "BL-005");
 });
 
-test("status moves items between Active and Completed cleanly, preserves prior notes if omitted, and validates IDs", () => {
+test("status moves items between Active and Completed cleanly, always keeps prior notes, and validates IDs", () => {
   const file = fixtureFile("status.md");
   const closed = updateBacklogStatus(file, "bl-001", "done", {
     note: "Fixed in abc123",
@@ -216,7 +216,7 @@ test("status moves items between Active and Completed cleanly, preserves prior n
   });
   assert.equal(closed.id, "BL-001");
   assert.equal(closed.status, "done");
-  assert.equal(closed.notes, "2026-12-16: Fixed in abc123");
+  assert.equal(closed.notes, "note-1; 2026-12-16: Fixed in abc123");
   assert.deepEqual(
     listBacklogItems(file).map((i) => i.id),
     ["BL-002"],
@@ -229,11 +229,14 @@ test("status moves items between Active and Completed cleanly, preserves prior n
   const closedWithoutNote = updateBacklogStatus(file, "BL-002", "wontfix", {
     today: "2026-12-17",
   });
-  assert.equal(closedWithoutNote.notes, "2026-12-17: note-2");
+  assert.equal(closedWithoutNote.notes, "note-2; 2026-12-17: wontfix");
 
-  const reopened = updateBacklogStatus(file, "BL-001", "in-progress", { note: "Reopened" });
+  const reopened = updateBacklogStatus(file, "BL-001", "in-progress", {
+    note: "Reopened",
+    today: "2026-12-18",
+  });
   assert.equal(reopened.status, "in-progress");
-  assert.equal(reopened.notes, "Reopened");
+  assert.equal(reopened.notes, "note-1; 2026-12-16: Fixed in abc123; 2026-12-18: Reopened");
   assert.deepEqual(
     listBacklogItems(file).map((i) => i.id),
     ["BL-001"],
@@ -243,6 +246,51 @@ test("status moves items between Active and Completed cleanly, preserves prior n
   assert.throws(() => updateBacklogStatus(file, "BAD", "done"), /Invalid backlog ID/);
   assert.throws(() => updateBacklogStatus(file, "BL-999", "done"), /not found/);
   assert.throws(() => updateBacklogStatus(file, "BL-001", "bogus"), /Invalid status/);
+});
+
+test("status notes never erase an item's reference", () => {
+  const file = fixtureFile("refs.md");
+  const ref = "`docs/audits/a.md` (AUD-1). `app/a.ts`";
+  const { id } = addBacklogItem(file, {
+    title: "Has a reference",
+    priority: "P1",
+    category: "security",
+    area: "tools",
+    effort: "S",
+    ref: `${ref}.`,
+  });
+  const cli = (...args) =>
+    spawnSync(process.execPath, ["tools/backlog.mjs", "--file", file, "status", id, ...args], {
+      cwd: REPO,
+      encoding: "utf8",
+    });
+  for (const args of [
+    ["in-progress"],
+    ["blocked", "--note", "Waiting for a phone check."],
+    ["done", "--note", "Shipped"],
+  ]) {
+    const result = cli(...args);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const [item] = listBacklogItems(file, { status: "all", search: "Has a reference" });
+  assert.match(
+    item.notes,
+    / `app\/a\.ts`; \d{4}-\d\d-\d\d: Waiting for a phone check; \d{4}-\d\d-\d\d: Shipped$/,
+  );
+  assert.ok(item.notes.includes(ref));
+
+  const bare = addBacklogItem(file, {
+    title: "No reference",
+    priority: "P3",
+    category: "ux",
+    area: "docs",
+    effort: "S",
+  });
+  assert.equal(
+    updateBacklogStatus(file, bare.id, "blocked", { note: "Why", today: "2026-12-18" }).notes,
+    "2026-12-18: Why",
+  );
+  assert.equal(validateBacklog(fs.readFileSync(file, "utf8")).ok, true);
 });
 
 test("validateBacklog rejects duplicate IDs, invalid enums, wrong columns, missing sections, header mismatch, empty titles, and misplaced statuses", () => {
@@ -299,5 +347,20 @@ test("CLI --help and -h exit 0 and print usage", () => {
     assert.equal(cli.status, 0, `${flag} failed: ${cli.stderr}`);
     assert.match(cli.stdout, /Usage:/);
     assert.match(cli.stdout, /tools\/backlog\.mjs/);
+  }
+});
+
+test("CLI runs when the checkout is reached through a link", () => {
+  const link = path.join(tempRoot, "linked-checkout");
+  fs.symlinkSync(REPO, link, process.platform === "win32" ? "junction" : "dir");
+  try {
+    const cli = spawnSync(process.execPath, [path.join(link, "tools", "backlog.mjs"), "--help"], {
+      encoding: "utf8",
+    });
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.match(cli.stdout, /Usage:/);
+  } finally {
+    // The link itself, never what it points to.
+    fs.unlinkSync(link);
   }
 });

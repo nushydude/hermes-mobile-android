@@ -1,4 +1,6 @@
+import { describeError } from "../components/describeError";
 import { useSyncExternalStore } from "react";
+import { CHAT_USAGE_LIMIT, parseChatUsage, type ChatUsage } from "./chatUsage";
 import { appManager } from "./index";
 
 export interface OpsCronJob {
@@ -93,6 +95,13 @@ export interface OpsState {
   processesInventoryPartial: boolean;
   processesNotice: string | null;
   usage: OpsUsage | null;
+  /** Loaded apart from the rest, because it is much work for the PC. Null until it was read. */
+  chatUsage: ChatUsage | null;
+  chatUsageLoading: boolean;
+  /** Why the last attempt failed. What was read before stays. */
+  chatUsageError: string | null;
+  /** This gateway cannot tell. */
+  chatUsageUnsupported: boolean;
   mcpServers: OpsMcpServer[];
   mcpTestResults: Record<string, OpsMcpTestResult>;
   refreshing: boolean;
@@ -113,6 +122,10 @@ function initialState(): OpsState {
     processesInventoryPartial: false,
     processesNotice: null,
     usage: null,
+    chatUsage: null,
+    chatUsageLoading: false,
+    chatUsageError: null,
+    chatUsageUnsupported: false,
     mcpServers: [],
     mcpTestResults: {},
     refreshing: false,
@@ -150,18 +163,8 @@ function isUnsupportedRpcError(error: unknown): boolean {
   return typeof message === "string" && /method not found|-32601/i.test(message);
 }
 
-function errorMessage(error: unknown, fallback = "Unable to refresh ops status"): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (
-    error &&
-    typeof error === "object" &&
-    typeof (error as { message?: unknown }).message === "string" &&
-    (error as { message: string }).message.length > 0
-  ) {
-    return (error as { message: string }).message;
-  }
-  return fallback;
-}
+const errorMessage = (error: unknown, fallback = "Unable to refresh ops status") =>
+  describeError(error, fallback);
 
 function isRealSessionId(raw: unknown): raw is string {
   return typeof raw === "string" && raw.trim().length > 0 && !raw.trim().startsWith("creating:");
@@ -468,6 +471,7 @@ function collectProcessSessionIds(): { sessionIds: string[]; truncated: boolean 
 
 let state: OpsState = initialState();
 let activeRefresh: object | null = null;
+let activeChatUsage: object | null = null;
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -634,7 +638,7 @@ export const opsStore = {
       nextProcessesStale = false;
       nextProcessesInventoryPartial = truncated || processSourceFailed;
       nextProcessesNotice = nextProcessesInventoryPartial
-        ? "Process inventory is partial; additional sessions or processes may exist."
+        ? "This list may be incomplete. Other chats may have running processes."
         : null;
     } else if (processSourceFailed) {
       nextProcessesStale = state.processes.length > 0;
@@ -729,6 +733,33 @@ export const opsStore = {
       lastUpdatedAt: succeededCount > 0 ? Date.now() : state.lastUpdatedAt,
       error: succeededCount === 0 && errors.length > 0 ? errors[0] : null,
     });
+  },
+
+  async refreshChatUsage(epoch: number): Promise<void> {
+    if (appManager.getEndpointEpoch() !== epoch || activeChatUsage) return;
+    const flight = {};
+    activeChatUsage = flight;
+    setState({ ...state, chatUsageLoading: true });
+    let result: Partial<OpsState>;
+    try {
+      const chatUsage = parseChatUsage(
+        await appManager.request<unknown>("projects.tree", {
+          session_limit: CHAT_USAGE_LIMIT,
+          preview_limit: CHAT_USAGE_LIMIT,
+        }),
+      );
+      if (!chatUsage) throw new Error("Hermes sent an answer that this app cannot read.");
+      result = { chatUsage, chatUsageError: null, chatUsageUnsupported: false };
+    } catch (error) {
+      result = isUnsupportedRpcError(error)
+        ? { chatUsage: null, chatUsageError: null, chatUsageUnsupported: true }
+        : { chatUsageError: errorMessage(error, "Unable to load usage by chat.") };
+    }
+    // After a reset this belongs to another gateway.
+    if (activeChatUsage !== flight) return;
+    activeChatUsage = null;
+    if (appManager.getEndpointEpoch() !== epoch) result = {};
+    setState({ ...state, ...result, chatUsageLoading: false });
   },
 
   async runCronJob(
@@ -871,7 +902,7 @@ export const opsStore = {
       throw new Error("Target process is no longer in the process list. Refresh and try again.");
     }
     if (options?.expectedSessionId !== undefined && match.sessionId !== options.expectedSessionId) {
-      throw new Error("Target process session changed before confirmation. Refresh and try again.");
+      throw new Error("The process now belongs to another chat. Refresh and try again.");
     }
     if (options?.expectedCommand !== undefined && match.command !== options.expectedCommand) {
       throw new Error("Target process changed before confirmation. Refresh and try again.");
@@ -879,10 +910,13 @@ export const opsStore = {
 
     const sessionId = match.sessionId;
     if (!isRealSessionId(sessionId)) {
-      throw new Error("Target process has no valid session ID. Refresh and try again.");
+      throw new Error(
+        "Hermes did not say which chat the process belongs to. Refresh and try again.",
+      );
     }
 
     const sessionProcesses = state.processes.filter((proc) => proc.sessionId === sessionId);
+    const place = `in ${resolveSessionTitles().get(sessionId) || "Untitled chat"}`;
 
     const reconcileViaProcessList = async (
       action: "stop_session" | "force_kill",
@@ -899,8 +933,8 @@ export const opsStore = {
         const remainingInSession = verifiedForSession.length;
         const notice =
           remainingInSession > 0
-            ? `${baseMessage} Verified ${remainingInSession} still running in session ${sessionId}.`
-            : `${baseMessage} Confirmed no processes remaining in session ${sessionId}.`;
+            ? `${baseMessage} ${remainingInSession} still ${remainingInSession === 1 ? "runs" : "run"} ${place}.`
+            : `${baseMessage} Nothing runs ${place} any more.`;
         setState({
           ...state,
           processes: nextProcesses,
@@ -920,7 +954,7 @@ export const opsStore = {
         };
       } catch (refreshErr) {
         if (appManager.getEndpointEpoch() !== epoch) return null;
-        const staleMsg = `${baseMessage} Refresh failed (${errorMessage(refreshErr, "unable to verify")}); process list may be stale.`;
+        const staleMsg = `${baseMessage} The list could not be read again, so it may be old: ${errorMessage(refreshErr, "Hermes did not say why.")}`;
         setState({
           ...state,
           processesStale: true,
@@ -954,7 +988,7 @@ export const opsStore = {
           return reconcileViaProcessList(
             "force_kill",
             0,
-            "Force kill is unavailable on this gateway.",
+            "This gateway cannot force-kill a process.",
           );
         }
         throw error;
@@ -995,7 +1029,7 @@ export const opsStore = {
       return reconcileViaProcessList(
         "force_kill",
         0,
-        `Force kill returned status "${optionalString(killResult?.status) ?? "unknown"}".`,
+        `Hermes answered the force kill with "${optionalString(killResult?.status) ?? "unknown"}".`,
       );
     }
 
@@ -1009,7 +1043,7 @@ export const opsStore = {
         return reconcileViaProcessList(
           "stop_session",
           0,
-          "Session stop is unavailable on this gateway.",
+          "This gateway cannot stop the processes of a chat.",
         );
       }
       throw error;
@@ -1035,7 +1069,7 @@ export const opsStore = {
 
     if (fullyVerifiedCount) {
       const nextProcesses = state.processes.filter((proc) => proc.sessionId !== sessionId);
-      const msg = `Stopped ${killedCount} ${killedCount === 1 ? "process" : "processes"} in session ${sessionId}.`;
+      const msg = `Stopped ${killedCount} ${killedCount === 1 ? "process" : "processes"} ${place}.`;
       setState({
         ...state,
         processes: nextProcesses,
@@ -1056,10 +1090,10 @@ export const opsStore = {
 
     const reason =
       killedCount === null
-        ? "Session stop returned an ambiguous response."
+        ? "Hermes did not say how many processes it stopped."
         : killedCount === 0
-          ? `Session stop reported 0 processes stopped in session ${sessionId}.`
-          : `Session stop reported ${killedCount} of ${sessionProcesses.length} known processes stopped.`;
+          ? `Hermes stopped no process ${place}.`
+          : `Hermes stopped ${killedCount} of ${sessionProcesses.length} processes.`;
 
     return reconcileViaProcessList("stop_session", killedCount ?? 0, reason);
   },
@@ -1167,6 +1201,7 @@ export const opsStore = {
 
   reset(): void {
     activeRefresh = null;
+    activeChatUsage = null;
     setState(initialState());
   },
 };

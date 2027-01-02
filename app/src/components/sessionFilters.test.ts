@@ -3,12 +3,38 @@ import {
   chatAttentionKey,
   chatDraftKey,
   chatDraftAliases,
+  draftsWithOpenEdits,
+  emptyListText,
   filterSessions,
   projectLocalWork,
   sessionFlags,
 } from "./sessionFilters";
 
+it("says that the list is empty only when the gateway has answered", () => {
+  expect(emptyListText(undefined, true, "all", false)).toBe("Loading your chats…");
+  expect(emptyListText("failed", true, "all", false)).toMatch(/^Could not load your chats/);
+  expect(emptyListText(undefined, false, "all", false)).toMatch(/once Hermes is connected/);
+  expect(emptyListText("failed", false, "unread", false)).toMatch(/once Hermes is connected/);
+  expect(emptyListText(undefined, false, "running", false)).toMatch(/^Connect to see which/);
+  expect(emptyListText("loaded", false, "all", false)).toMatch(/^No chats yet/);
+  expect(emptyListText("loaded", true, "all", true)).toMatch(/^No chats match/);
+  expect(emptyListText("loaded", true, "drafts", false)).toMatch(/^No chats match/);
+});
+
 describe("session filters", () => {
+  it("counts a changed queued message as a draft, unless the chat has its own", () => {
+    const drafts = { a: "Draft", b: "  " };
+    const changed = { text: "New", original: "Old" };
+    expect(
+      draftsWithOpenEdits(drafts, {
+        a: changed,
+        b: changed,
+        c: { text: "Same", original: "Same" },
+      }),
+    ).toEqual({ a: "Draft", b: "New" });
+    expect(draftsWithOpenEdits(drafts, {})).toBe(drafts);
+  });
+
   it("projects orphaned local work beside a capped inventory without duplicating aliases", () => {
     const rows = Array.from({ length: 200 }, (_, i) => ({ id: `server-${i}`, title: `Chat ${i}` }));
     const chats: Record<
@@ -76,6 +102,23 @@ describe("session filters", () => {
         chatDraftAliases(chats),
       ).filter((row) => row.id === "caption"),
     ).toHaveLength(1);
+  });
+  it("lists chats that did not start first", () => {
+    const projected = projectLocalWork(
+      [{ id: "a", title: "Known" }],
+      { "creating:one": "My prompt", lost: "Saved text" },
+      '["creating:one"]',
+      [{ session_id: "creating:queued-by-0.4.3" }],
+      [],
+      "[]",
+      "[]",
+    );
+    expect(projected).toEqual([
+      { id: "creating:one", title: "New chat", local_recovery: true, unstarted: true },
+      { id: "a", title: "Known" },
+      { id: "creating:queued-by-0.4.3", title: "Local work", local_recovery: true },
+      { id: "lost", title: "Local work", local_recovery: true },
+    ]);
   });
   it("includes image-only drafts and updates a stable draft subscription when removed", () => {
     const rows = [
@@ -150,6 +193,9 @@ describe("session filters", () => {
     expect(filterSessions(rows, flags, "unread", "")).toEqual([rows[0]]);
   });
   it("does not change the attention snapshot for non-actionable streaming changes", () => {
+    expect(chatAttentionKey({ "creating:a": { createError: "Gateway busy" } })).toBe(
+      '["creating:a"]',
+    );
     expect(chatAttentionKey({ a: { pending: [{ status: "started" }] } })).toBe(
       chatAttentionKey({ a: { pending: [{ status: "queued" }] } }),
     );

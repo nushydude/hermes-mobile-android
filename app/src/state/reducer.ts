@@ -1,5 +1,8 @@
 import type { GatewayEvent, Snapshot } from "@hermes-mobile/protocol";
 import type { ChatState, SessionRow } from "../types";
+import { FAILED, noteDelivery, STOPPED } from "./deliveries";
+import { modelNotice } from "./modelNotice";
+import { withDeadlines } from "./promptDeadline";
 
 const obj = (v: unknown): Record<string, any> =>
   v && typeof v === "object" ? (v as Record<string, any>) : {};
@@ -36,6 +39,7 @@ export function appendActivity(blocks: GatewayEvent[], event: GatewayEvent): Gat
   }
   return [...blocks, event];
 }
+/** The same list when there is nothing to put together, so that it is not saved again. */
 export function compactActivity(events: GatewayEvent[]): GatewayEvent[] {
   const result: GatewayEvent[] = [];
   const positions = new Map<string, number>();
@@ -55,7 +59,7 @@ export function compactActivity(events: GatewayEvent[]): GatewayEvent[] {
     }
     result.push(event);
   }
-  return result;
+  return result.length === events.length ? events : result;
 }
 export const emptyChat = (): ChatState => ({
   snapshot: null,
@@ -85,6 +89,14 @@ export function historyRowKey(value: unknown): string | undefined {
   return `${row.row_kind === "compaction" ? "compaction" : "row"}:${row.row_id}`;
 }
 
+/** The messages that the chat shows. `archived` marks those of which Hermes has only a summary. */
+export function historyRows({ display_messages: shown, messages }: Record<string, any>): unknown[] {
+  const all: unknown[] = Array.isArray(messages) ? messages : [];
+  if (!Array.isArray(shown)) return all;
+  const archived = new Set(all.filter((row) => obj(row).archived).map((row) => obj(row).row_id));
+  if (!archived.size) return shown;
+  return shown.map((row) => (archived.has(obj(row).row_id) ? { ...row, archived: true } : row));
+}
 export function snapshotChat(
   snapshot: Snapshot,
   previous = emptyChat(),
@@ -96,11 +108,7 @@ export function snapshotChat(
     !s.running ||
     (previous.snapshot !== null &&
       previous.snapshot.execution_generation !== snapshot.execution_generation);
-  const rows = Array.isArray(s.display_messages)
-    ? s.display_messages
-    : Array.isArray(s.messages)
-      ? s.messages
-      : [];
+  const rows = historyRows(s);
   // Transcript rows live in `chat.messages`; avoid duplicating them inside `chat.snapshot`
   // so SQLite persistence and memory stay ~2x smaller.
   const { display_messages: _dm, messages: _m, ...leanSnapshot } = s;
@@ -126,12 +134,15 @@ export function snapshotChat(
     snapshot: leanSnapshot as Snapshot,
     messages: rows,
     pending: Array.isArray(s.pending) ? s.pending : [],
-    prompts: Array.isArray(s.prompts) ? s.prompts : [],
+    queueHeld: typeof s.queue_held === "boolean" ? s.queue_held : undefined,
+    prompts: Array.isArray(s.prompts) ? withDeadlines(s.prompts, previous.prompts ?? []) : [],
     running: !!s.running,
     usage: obj(s.info).usage ?? previous.usage,
     ...(clearStream
       ? { liveText: "", blocks: [], partialUnavailable: false, moaStatus: null }
       : {}),
+    // The events that ended it may be missing. While the change waits, Hermes asks again after this.
+    modelNotice: previous.modelNotice?.dismissed ? previous.modelNotice : undefined,
   };
 }
 function nextFallbackId(existing: Array<{ id: string }>, prefix: string): string {
@@ -196,6 +207,11 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
             }
           : x,
       );
+    for (const id of new Set([receipt.submission_id, event.admission_id]))
+      if (typeof id === "string")
+        next = noteDelivery(next, id, "finished", {
+          detail: p.status === "interrupted" ? STOPPED : p.status === "error" ? FAILED : undefined,
+        });
   } else if (type === "session.replay_gap")
     next = { ...next, liveText: "", blocks: [], partialUnavailable: true, moaStatus: null };
   else if (type === "session.info") {
@@ -203,12 +219,14 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
       next.snapshot = { ...next.snapshot, info: { ...obj(next.snapshot.info), ...p } };
     if (typeof p.running === "boolean") next.running = p.running;
     if (Array.isArray(p.pending)) next.pending = p.pending;
-    if (Array.isArray(p.prompts)) next.prompts = p.prompts;
-  } else if (type === "session.usage") next.usage = p;
+    if (typeof p.queue_held === "boolean") next.queueHeld = p.queue_held;
+    if (Array.isArray(p.prompts)) next.prompts = withDeadlines(p.prompts, next.prompts);
+  } else if (type === "session.updated") next.modelNotice = modelNotice(next.modelNotice, p);
+  else if (type === "session.usage") next.usage = p;
   else if (type === "approval.request" || type === "clarify.request")
     next.prompts = [
       ...next.prompts.filter((x) => obj(x).prompt_id !== p.prompt_id),
-      { ...p, kind: type.split(".")[0] },
+      ...withDeadlines([{ ...p, kind: type.split(".")[0] }], next.prompts),
     ];
   else if (["approval.settled", "approval.cancelled", "clarify.settled"].includes(type))
     next.prompts = next.prompts.filter((x) => obj(x).prompt_id !== p.prompt_id);
@@ -298,7 +316,7 @@ export function reduceEvent(chat: ChatState, event: GatewayEvent): ChatState {
     next.blocks = appendActivity(next.blocks, event);
   return next;
 }
-const time = (v: unknown) =>
+export const time = (v: unknown) =>
   typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) || Number(v) || 0 : 0;
 export function mergeSessions(live: SessionRow[], stored: SessionRow[]): SessionRow[] {
   const rows = new Map<string, SessionRow>();

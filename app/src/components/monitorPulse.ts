@@ -67,6 +67,8 @@ function latestRunningTool(chat: ChatState | undefined): string {
   return "";
 }
 
+export const needYou = (count: number) => `${count} ${count === 1 ? "needs" : "need"} you`;
+
 function formatAnonymousCounts(urgentCount: number, runningCount: number): string {
   const parts: string[] = [];
   if (urgentCount > 0) parts.push(`${urgentCount} waiting`);
@@ -75,7 +77,8 @@ function formatAnonymousCounts(urgentCount: number, runningCount: number): strin
 }
 
 export function formatMonitorPulse(
-  state: Pick<AppState, "connection" | "sessions" | "chats">,
+  state: Pick<AppState, "connection" | "sessions" | "chats"> &
+    Partial<Pick<AppState, "secureRequest" | "secureWaiting">>,
   options?: MonitorPulseOptions,
 ): MonitorPulse {
   const showTitles = options?.showTitles !== false;
@@ -88,7 +91,8 @@ export function formatMonitorPulse(
   }
   const runningCount = runningIds.size;
 
-  let chatUrgentCount = 0;
+  // A password, secret or code request also waits for the owner.
+  let chatUrgentCount = state.secureRequest ? 1 + (state.secureWaiting ?? 0) : 0;
   for (const chat of Object.values(state.chats)) {
     if (Array.isArray(chat?.prompts)) chatUrgentCount += chat.prompts.length;
   }
@@ -128,9 +132,11 @@ export function formatMonitorPulse(
           ? "Connecting to Hermes"
           : state.connection === "auth-failed"
             ? "Authentication required"
-            : state.connection === "incompatible"
-              ? "Gateway update required"
-              : "Waiting for connection";
+            : state.connection === "refused"
+              ? "Connection refused, trying again"
+              : state.connection === "incompatible"
+                ? "Gateway update required"
+                : "Waiting for connection";
     if (!showTitles) {
       const anon = formatAnonymousCounts(urgentCount, runningCount);
       return {
@@ -141,7 +147,7 @@ export function formatMonitorPulse(
       };
     }
     const counts: string[] = [];
-    if (urgentCount > 0) counts.push(`${urgentCount} needs you`);
+    if (urgentCount > 0) counts.push(needYou(urgentCount));
     if (runningCount > 0) counts.push(`${runningCount} running`);
     return {
       title,
@@ -154,8 +160,8 @@ export function formatMonitorPulse(
   if (urgentCount > 0) {
     const title =
       runningCount > 0
-        ? `Hermes · ${urgentCount} needs you · ${runningCount} running`
-        : `Hermes · ${urgentCount} needs you`;
+        ? `Hermes · ${needYou(urgentCount)} · ${runningCount} running`
+        : `Hermes · ${needYou(urgentCount)}`;
     if (!showTitles) {
       return {
         title,

@@ -17,8 +17,11 @@ export type PlaybackHandle = {
 export type PlaybackAdapter = {
   acquire: (text: string, signal: AbortSignal) => Promise<PlaybackHandle>;
 };
+/** "waiting" is an open program that has said all it has so far. */
+export type SpeechPhase = "idle" | "preparing" | "playing" | "waiting" | "paused" | "error";
+const LONGEST_PART = 2000;
 export type PlaybackState = {
-  phase: "idle" | "preparing" | "playing" | "paused" | "error";
+  phase: SpeechPhase;
   part: number;
   count: number;
   position: number;
@@ -43,6 +46,9 @@ export class VoicePlayback {
   private handle: PlaybackHandle | null = null;
   private unsubscribe: (() => void) | null = null;
   private parts: string[] = [];
+  /** Whether more parts can follow, and the last part that was asked from the adapter. */
+  private open = false;
+  private asked = -1;
   private next: {
     index: number;
     promise: Promise<PlaybackHandle | null>;
@@ -97,6 +103,7 @@ export class VoicePlayback {
   private prefetch(index: number, gen: number) {
     if (index >= this.parts.length) return;
     this.dropNext();
+    this.asked = Math.max(this.asked, index);
     const abort = new AbortController(),
       program = this.abort!.signal;
     const cancel = () => abort.abort();
@@ -139,10 +146,13 @@ export class VoicePlayback {
     this.reject = null;
     this.set({ phase: "idle", position: 0, duration: 0 });
   };
-  play(parts: string[], signal: AbortSignal): Promise<"finished" | "stopped"> {
+  /** An open program goes on until `finish`, and `append` adds to it. */
+  play(parts: string[], signal: AbortSignal, open = false): Promise<"finished" | "stopped"> {
     this.stop();
     this.paused = false;
-    this.parts = parts;
+    this.parts = parts.slice();
+    this.open = open;
+    this.asked = -1;
     this.durations = [];
     this.set({ count: parts.length, part: 0 });
     if (!parts.length) return Promise.resolve("finished");
@@ -169,8 +179,37 @@ export class VoicePlayback {
       else void this.load(0, 0, gen);
     });
   }
+  append = (parts: string[]) => {
+    if (!this.open || !this.resolve || !parts.length) return;
+    for (const part of parts) {
+      const last = this.parts.length - 1;
+      // One long part sounds better than many short ones.
+      if (last > this.asked && this.parts[last].length + part.length < LONGEST_PART)
+        this.parts[last] += ` ${part}`;
+      else this.parts.push(part);
+    }
+    this.set({ count: this.parts.length });
+    const next = this.state.part + 1;
+    if (this.state.phase === "waiting") void this.load(next, 0, this.generation);
+    else if (this.handle && !this.next) this.prefetch(next, this.generation);
+  };
+  /** No more parts follow. */
+  finish = () => {
+    if (!this.open) return;
+    this.open = false;
+    if (this.state.phase === "waiting") this.end();
+  };
+  private end() {
+    this.release();
+    this.set({ phase: "idle" });
+    const done = this.resolve;
+    this.resolve = null;
+    this.reject = null;
+    done?.("finished");
+  }
   private async load(index: number, position: number, gen: number) {
     const loadId = ++this.loadId;
+    this.asked = Math.max(this.asked, index);
     this.release();
     this.set({ phase: "preparing", part: index, position: 0, duration: 0 });
     try {
@@ -204,14 +243,10 @@ export class VoicePlayback {
         if (status.duration > 0) this.durations[index] = status.duration;
         if (status.finished) {
           if (index + 1 < this.parts.length) void this.load(index + 1, 0, gen);
-          else {
+          else if (this.open) {
             this.release();
-            this.set({ phase: "idle" });
-            const done = this.resolve;
-            this.resolve = null;
-            this.reject = null;
-            done?.("finished");
-          }
+            this.set({ phase: "waiting", position: 0, duration: 0 });
+          } else this.end();
           return;
         }
         if (status.playing) {

@@ -1,3 +1,13 @@
+const UNSAVED = ";base64,bytesNotSavedOnThisPhone";
+
+/** Leaves out the bytes of inline images, but keeps each image's place in the text. */
+export function withoutImageBytes(text: string): string {
+  return text.includes("data:image/")
+    ? text.replace(/(data:image\/[a-z0-9.+-]+);base64,[a-z0-9+/=_-]+/gi, `$1${UNSAVED}`)
+    : text;
+}
+export const isUnsavedImage = (uri: string) => uri.endsWith(UNSAVED);
+
 export function extractImages(value: unknown): {
   text: string;
   images: string[];
@@ -51,7 +61,9 @@ const nativeInputImage =
   /^(?:[a-z]:\/|\/)(?:[^/\u0000-\u001f]+\/)*cache\/documents\/native-inputs\/[a-f0-9]{64}\/[^/\u0000-\u001f]+\.(?:png|jpe?g|gif|webp)$/i;
 const legacyImageSuffix =
   /(?:^|\n\n)(\[Image attached at: [^\n]+\](?:\n\[Image attached at: [^\n]+\])*)((?:\n\[screenshot\])*)$/;
-const maxImageDataLength = Math.ceil((16 * 1024 * 1024) / 3) * 4 + "data:image/jpeg;base64,".length;
+/** 16 MB of image as a data URL. The gateway has the same limit. */
+export const maxImageDataLength =
+  Math.ceil((16 * 1024 * 1024) / 3) * 4 + "data:image/jpeg;base64,".length;
 
 export function extractUserImages(value: unknown): { text: string; images: (string | null)[] } {
   const extracted = extractImages(value);

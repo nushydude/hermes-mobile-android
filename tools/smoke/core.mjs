@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 export class RpcError extends Error {
   constructor(method, code, message, data) {
     super(`RPC ${method} failed (code ${code}): ${message}`);
@@ -19,6 +21,27 @@ export async function mutateWithRetry(call, params, observe = () => {}) {
     if ('expected_generation' in params || error.data.reason === 'stale_generation') next.expected_generation = error.data.execution_generation;
     observe(error.data);
     return await call('session.mutate', next);
+  }
+}
+
+// Runs a check in the chat that was created for it, and archives the chat afterwards, also when the
+// check failed. `connection` returns an open channel, because the check may have lost its own.
+export async function inOwnChat(sessionId, connection, check, observe = (_result) => {}) {
+  let failed = false;
+  try { return await check(); }
+  catch (error) { failed = true; throw error; }
+  finally {
+    try {
+      const channel = await connection();
+      const call = channel.call.bind(channel);
+      const {revision} = await call('session.resume', {session_id:sessionId,display_projection:true});
+      await mutateWithRetry(call, {session_id:sessionId,request_id:randomUUID(),expected_revision:revision,operation:'archive',payload:{archived:true}});
+      observe({session_id:sessionId,archived:true});
+    } catch (error) {
+      observe({session_id:sessionId,archived:false,reason:error.message,instructions:'Archive this chat by hand.'});
+      // The failure of the check itself is the one to report.
+      if (!failed) throw new Error(`Could not archive the test chat ${sessionId}`);
+    }
   }
 }
 

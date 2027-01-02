@@ -4,6 +4,7 @@ import type {
   AutomaticReadingsStatus,
 } from "./placeVisitsNative";
 export type {
+  StoppedRecording,
   PlaceKind,
   PlaceVisitSetting,
   PlaceVisitsNativeModule,
@@ -17,7 +18,15 @@ let status: PlaceVisitsStatus = {
   origin: "Home Dashboard (preview)",
   foregroundGranted: recovery !== "permission",
   backgroundGranted: recovery !== "permission",
-  places: [{ id: "work", name: "Work", kind: "work", radius: 100 }],
+  places: [
+    {
+      id: "work",
+      name: "Work",
+      kind: "work",
+      radius: 100,
+      briefs: { arriving: false, leaving: false },
+    },
+  ],
   recording: true,
   reason: null,
   pendingCount: recovery === "sync" ? 2 : 0,
@@ -57,6 +66,10 @@ const unavailable = async () => {
 export const placeVisitsNative: PlaceVisitsNativeModule = {
   status: async () => ({ ...status }),
   automaticStatus: async () => ({ ...automatic }),
+  stopped: async () => ({
+    visits: status.recovery ?? status.reason,
+    automatic: automatic.reason ?? automatic.captureReason ?? null,
+  }),
   pair: unavailable,
   addCurrentPlace: unavailable,
   setRecording: async (recording) => {
@@ -67,6 +80,12 @@ export const placeVisitsNative: PlaceVisitsNativeModule = {
   },
   removePlace: async (id) => {
     status = { ...status, places: status.places.filter((p) => p.id !== id) };
+  },
+  setBriefs: async (id, arriving, leaving) => {
+    status = {
+      ...status,
+      places: status.places.map((p) => (p.id === id ? { ...p, briefs: { arriving, leaving } } : p)),
+    };
   },
   openLocationSettings: async () => {
     status = { ...status, foregroundGranted: true, backgroundGranted: true };

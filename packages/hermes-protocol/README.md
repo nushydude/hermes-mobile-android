@@ -1,14 +1,16 @@
 # Hermes protocol client
 
 The private `@hermes-mobile/protocol` workspace provides the transport-independent canonical
-gateway client. It vendors seven TypeScript modules under `src/vendor/` with their original
+gateway client. It vendors nine TypeScript modules under `src/vendor/` with their original
 [MIT license](LICENSE.hermes).
 
 `npm run check:contract` compares the vendored modules and license byte-for-byte with a local
 Hermes source checkout. Set `HERMES_SOURCE` to that checkout, or use the default `hermes-agent/`
 under the Hermes home. The home resolves from `HERMES_HOME`, then `%LOCALAPPDATA%/hermes`, then
 `~/.hermes` when `LOCALAPPDATA` is unset. `npm run sync:contract` copies the upstream files and
-regenerates [SHA-256 provenance](src/vendor/provenance.json). Keep local protocol behavior in the
+regenerates [provenance](src/vendor/provenance.json): the upstream commit and the SHA-256 of each
+file. The commit is `null` if the source is not a Git checkout or has local changes to these files.
+A sync that stops leaves the old files in place, or a state that the next sync repairs. Keep local protocol behavior in the
 client layer and the local `session-http-mutations.ts` adapter. Run typecheck and tests after sync.
 
 React Native needs a UTF-8 `TextDecoder`, `URL` and a secure random source
@@ -34,8 +36,12 @@ The caller should merge a `resume` snapshot with still-running streamed content;
 snapshot replaces stale local state. Streamed delta offsets are UTF-16 units.
 If reconnect replay or resume receives the gateway's structured `4001` or `4004` / `not_found` refusal,
 the client removes that session and calls `onSessionUnavailable` once with its ID and sanitized
-reason and code. The caller should remove its associated recent-session state. Other failures still
-fail the connection attempt and follow the normal reconnect policy.
+reason and code. The caller should remove its associated recent-session state.
+Any other JSON-RPC refusal concerns that session alone: the connection and the other sessions stay
+up, the client keeps the refused session's cursor without a subscription, and `onSessionRefused`
+reports it. `openSession` or the next reconnect asks again. Until then, `submit` and `mutate`
+reject for that session and its events are dropped. A lost, timed-out or malformed reply still fails
+the connection attempt and follows the normal reconnect policy.
 If a rebuild snapshot says the turn is still running but the replay prefix is unavailable, the
 gateway may next emit a delta with a nonzero offset. `onPartialUnavailable` identifies the turn,
 segment and offset before that delta is delivered. Present the text as incomplete rather than

@@ -204,9 +204,11 @@ export function RiskAlertBanner({
 function BtwReplyCard({
   reply,
   onDismiss,
+  onTop,
 }: {
   reply: BtwReplyItem;
   onDismiss: (id: string) => void;
+  onTop?: (top: number) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -217,7 +219,12 @@ function BtwReplyCard({
     };
   }, []);
 
-  const headerTitle = reply.kind === "btw" ? "Side answer (/btw)" : "Background task";
+  const isCommand = reply.kind === "command";
+  const headerTitle = isCommand
+    ? (reply.command ?? "Command")
+    : reply.kind === "btw"
+      ? "Side answer (/btw)"
+      : "Background task";
 
   const handleCopy = async () => {
     try {
@@ -231,10 +238,20 @@ function BtwReplyCard({
   };
 
   return (
-    <View style={styles.btwCard}>
+    <View
+      accessibilityLiveRegion={isCommand ? "polite" : "none"}
+      onLayout={onTop && ((event) => onTop(event.nativeEvent.layout.y))}
+      style={styles.btwCard}
+    >
       <View style={styles.btwHeader}>
         <Ionicons
-          name={reply.kind === "btw" ? "chatbubble-ellipses-outline" : "layers-outline"}
+          name={
+            isCommand
+              ? "terminal-outline"
+              : reply.kind === "btw"
+                ? "chatbubble-ellipses-outline"
+                : "layers-outline"
+          }
           size={15}
           color={colors.lavender}
         />
@@ -246,14 +263,14 @@ function BtwReplyCard({
         )}
       </View>
       <ScrollView nestedScrollEnabled style={styles.btwBodyScroll}>
-        <Text selectable style={styles.btwBody}>
+        <Text selectable style={[styles.btwBody, isCommand && styles.commandBody]}>
           {reply.text || "(No output)"}
         </Text>
       </ScrollView>
       <View style={styles.cardFooter}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={copied ? "Copied side answer" : `Copy ${headerTitle}`}
+          accessibilityLabel={`${copied ? "Copied" : "Copy"} ${headerTitle}`}
           onPress={() => {
             void handleCopy();
           }}
@@ -284,16 +301,24 @@ function BtwReplyCard({
 export function BtwReplyDrawer({
   btwReplies,
   onDismiss,
+  onResultTop,
 }: {
   btwReplies?: ChatState["btwReplies"];
   onDismiss: (id: string) => void;
+  /** Where the result of a slash command starts, below the other replies. */
+  onResultTop?: (top: number) => void;
 }) {
   if (!btwReplies || btwReplies.length === 0) return null;
 
   return (
     <View style={styles.stack}>
       {btwReplies.map((reply) => (
-        <BtwReplyCard key={reply.id} reply={reply} onDismiss={onDismiss} />
+        <BtwReplyCard
+          key={reply.id}
+          reply={reply}
+          onDismiss={onDismiss}
+          onTop={reply.kind === "command" ? onResultTop : undefined}
+        />
       ))}
     </View>
   );
@@ -397,7 +422,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    minHeight: 42,
+    minHeight: 48,
   },
   todoSummary: {
     flex: 1,
@@ -555,7 +580,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   riskDismissBtn: {
-    minHeight: 36,
+    minHeight: 48,
     paddingHorizontal: 12,
     borderRadius: 10,
     backgroundColor: colors.raised,
@@ -609,11 +634,17 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
+  // Hermes lines up the columns of its commands with spaces.
+  commandBody: {
+    fontFamily: "monospace",
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
   btwActionBtn: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    minHeight: 34,
+    minHeight: 48,
     paddingHorizontal: 10,
     borderRadius: 10,
     backgroundColor: colors.raised,
@@ -648,7 +679,7 @@ const styles = StyleSheet.create({
     paddingLeft: 12,
     paddingRight: 6,
     paddingVertical: 8,
-    minHeight: 38,
+    minHeight: 48,
   },
   reviewCueText: {
     flex: 1,
@@ -663,8 +694,8 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   reviewCueDismiss: {
-    width: 38,
-    height: 38,
+    width: 48,
+    height: 48,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -677,7 +708,7 @@ const styles = StyleSheet.create({
   },
   reviewDetailRow: {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     gap: 8,
   },
   reviewDetailText: {
@@ -688,8 +719,8 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   reviewDetailDismiss: {
-    width: 28,
-    height: 28,
+    width: 48,
+    height: 48,
     alignItems: "center",
     justifyContent: "center",
   },

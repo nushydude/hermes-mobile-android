@@ -35,7 +35,7 @@ describe("formatMonitorPulse", () => {
     });
   });
 
-  it("formats offline, connecting, reconnecting, auth-failed, and incompatible states with counts", () => {
+  it("formats offline, connecting, reconnecting, auth-failed, refused, and incompatible states with counts", () => {
     expect(
       formatMonitorPulse({
         connection: "offline",
@@ -87,6 +87,11 @@ describe("formatMonitorPulse", () => {
     ).toMatchObject({
       title: "Hermes · Offline",
       body: "Authentication required",
+    });
+
+    expect(formatMonitorPulse({ connection: "refused", sessions: [], chats: {} })).toMatchObject({
+      title: "Hermes · Offline",
+      body: "Connection refused, trying again",
     });
 
     expect(
@@ -184,7 +189,7 @@ describe("formatMonitorPulse", () => {
       },
     });
     expect(pulse).toEqual({
-      title: "Hermes · 2 needs you · 1 running",
+      title: "Hermes · 2 need you · 1 running",
       body: "DB migration · Waiting for your approval or answer.",
       urgentCount: 2,
       runningCount: 1,
@@ -260,5 +265,17 @@ describe("formatMonitorPulse", () => {
       { showTitles: false },
     );
     expect(idleAnon.body).toBe("Connected and idle");
+  });
+
+  it("counts waiting password, secret and code requests", () => {
+    const pulse = formatMonitorPulse({
+      connection: "ready",
+      sessions: [],
+      chats: { s: makeChat({ prompts: [{ prompt_id: "p1" }] }) },
+      secureRequest: { id: 1, method: "sudo", params: { command: "rm -r /srv" } },
+      secureWaiting: 1,
+    });
+    expect(pulse.title).toBe("Hermes · 3 need you");
+    expect(pulse.body).not.toContain("rm -r");
   });
 });

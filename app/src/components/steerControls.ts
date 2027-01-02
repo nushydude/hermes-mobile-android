@@ -1,4 +1,5 @@
 import { JsonRpcGatewayError, jsonRpcErrorReason } from "@hermes-mobile/protocol";
+import { describeError } from "./describeError";
 
 export interface SteerUiInput {
   running: boolean;
@@ -87,10 +88,8 @@ const STEER_REASON_MESSAGES: Record<string, string> = {
   steer_unavailable:
     "The running turn cannot accept a steer right now. Your message stayed queued.",
   admission_started: "That queued message has already started.",
-  not_found: "This session or queued message is no longer available.",
-  permission_denied: "You do not have permission to steer this session.",
-  runtime_draining: "Hermes is restarting. Try again in a moment.",
-  runtime_retired: "Hermes is restarting. Try again in a moment.",
+  not_found: "This chat or queued message is no longer available.",
+  permission_denied: "You do not have permission to steer this chat.",
 };
 
 /** Format gateway and transport steer failures into concise user-facing text. */
@@ -101,10 +100,6 @@ export function formatSteerError(error: unknown): string {
     if (reason && reason in STEER_REASON_MESSAGES) {
       return STEER_REASON_MESSAGES[reason];
     }
-    return error.message || "Could not steer this turn.";
   }
-  if (error instanceof Error) {
-    return error.message || "Could not steer this turn.";
-  }
-  return String(error) || "Could not steer this turn.";
+  return describeError(error, "Could not steer this turn.");
 }

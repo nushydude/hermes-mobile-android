@@ -15,8 +15,22 @@ type FilterChat = {
   prompts?: readonly unknown[];
   pending?: readonly unknown[];
   localMessages?: readonly { status?: string }[];
+  createError?: string | null;
 };
 type RecoveryItem = { session_id: string; error?: unknown };
+
+/** Drafts plus the changed text of an open queued message, for chats that have no draft. */
+export function draftsWithOpenEdits(
+  drafts: Readonly<Record<string, string>>,
+  edits: Readonly<Record<string, { text: string; original: string }>>,
+): Readonly<Record<string, string>> {
+  const changed = Object.entries(edits).filter(
+    ([id, edit]) => edit.text !== edit.original && !drafts[id]?.trim(),
+  );
+  return changed.length
+    ? { ...drafts, ...Object.fromEntries(changed.map(([id, edit]) => [id, edit.text])) }
+    : drafts;
+}
 
 /** Alias drafts remain reachable from their canonical chat, not as fabricated sessions. */
 export function chatDraftAliases(
@@ -36,7 +50,7 @@ export function projectLocalWork<T extends FilterRow>(
   edits: readonly RecoveryItem[],
   imageDraftKey: string,
   aliasKey: string,
-): Array<T | (FilterRow & { local_recovery: true })> {
+): Array<T | (FilterRow & { local_recovery: true; unstarted?: true })> {
   const present = new Set(rows.map((row) => row.id));
   const aliases = new Set<string>(JSON.parse(aliasKey));
   const ids = new Set<string>([
@@ -46,11 +60,21 @@ export function projectLocalWork<T extends FilterRow>(
     ...outbox.map((item) => item.session_id),
     ...edits.map((item) => item.session_id),
   ]);
+  const missing = [...ids].filter((id) => !present.has(id) && !aliases.has(id)).sort();
+  // A chat that the gateway has not created is recent work, so it goes first. Older versions could
+  // queue a message under a temporary ID, which only the recovery view can show.
+  const queued = new Set([...outbox, ...edits].map((item) => item.session_id));
+  const unstarted = missing.filter((id) => id.startsWith("creating:") && !queued.has(id));
   return [
+    ...unstarted.map((id) => ({
+      id,
+      title: "New chat",
+      local_recovery: true as const,
+      unstarted: true as const,
+    })),
     ...rows,
-    ...[...ids]
-      .filter((id) => !present.has(id) && !aliases.has(id))
-      .sort()
+    ...missing
+      .filter((id) => !unstarted.includes(id))
       .map((id) => ({ id, title: "Local work", local_recovery: true as const })),
   ];
 }
@@ -69,7 +93,8 @@ export function chatAttentionKey(chats: Readonly<Record<string, FilterChat | und
               typeof value === "object" &&
               (value as { status?: unknown }).status === "unknown",
           ) ||
-          !!chat?.localMessages?.some((message) => message.status === "failed")
+          !!chat?.localMessages?.some((message) => message.status === "failed") ||
+          !!chat?.createError
         );
       })
       .sort(),
@@ -124,6 +149,26 @@ export function sessionFlags<T extends FilterRow>(
     if (draft) counts.drafts++;
   }
   return { flags, counts };
+}
+
+/** What the chat list says while it is empty. */
+/** `list` is what is known about the chats: "loaded" also when saved ones are shown. */
+export function emptyListText(
+  list: "loaded" | "failed" | undefined,
+  connected: boolean,
+  filter: SessionFilter,
+  narrowed: boolean,
+) {
+  if (filter === "running" && !connected) return "Connect to see which chats are running.";
+  if (list !== "loaded") {
+    if (!connected) return "Your chats appear here once Hermes is connected.";
+    return list === "failed"
+      ? "Could not load your chats. Pull down to try again."
+      : "Loading your chats…";
+  }
+  return narrowed || filter !== "all"
+    ? "No chats match this filter."
+    : "No chats yet. Start a new chat.";
 }
 
 export function filterSessions<T extends FilterRow>(

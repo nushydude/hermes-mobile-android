@@ -48,6 +48,20 @@ class ShareQuotaTest {
     } finally { dir.deleteRecursively() }
   }
 
+  @Test fun bytesThatAreWrittenLeaveTheFreeSpaceOnlyOnce() {
+    val dir = kotlin.io.path.createTempDirectory("share-quota-").toFile()
+    try {
+      val part = File(dir, "large.part")
+      val quota = ShareQuota(dir, 1000, 40) { 100 - part.length() }
+      val active = AtomicBoolean(true)
+      FileOutputStream(part).use { out ->
+        repeat(6) { quota.write(part, out, ByteArray(10), 10, active) }
+        try { quota.write(part, out, ByteArray(1), 1, active); fail("Expected low storage") } catch (_: ShareStorageFull) {}
+      }
+      assertEquals(60L, part.length())
+    } finally { dir.deleteRecursively() }
+  }
+
   @Test fun blockedOutputDoesNotBlockTimeoutCleanup() {
     val dir = kotlin.io.path.createTempDirectory("share-quota-").toFile()
     val release = java.util.concurrent.CountDownLatch(1)

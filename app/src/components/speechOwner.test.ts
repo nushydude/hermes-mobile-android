@@ -93,7 +93,6 @@ it("revoking a lease invalidates a pending controller permission before capture"
     start = vi.fn();
   const controller = new VoiceController({
     valid: () => voiceLeaseValid(old, () => true),
-    cancelPendingReply: vi.fn(),
     permission: () => permission,
     prepare: vi.fn(async () => {}),
     start,
@@ -104,7 +103,8 @@ it("revoking a lease invalidates a pending controller permission before capture"
     play: vi.fn(async () => {}),
     stopPlayback: old.stop,
   });
-  const work = controller.start();
+  controller.startConversation();
+  const work = controller.waitForCleanup();
   await Promise.resolve();
   owner.acquire();
   resolve(true);
@@ -123,27 +123,28 @@ it("revoking a lease ignores a pending transcription from the old voice owner", 
   });
   const owner = new SpeechOwner(new VoicePlayback({ acquire: vi.fn() })),
     old = owner.acquire(),
-    transcribe = vi.fn(() => transcription);
+    transcribe = vi.fn(() => transcription),
+    send = vi.fn(async () => {});
   const controller = new VoiceController({
     valid: () => voiceLeaseValid(old, () => true),
-    cancelPendingReply: vi.fn(),
     permission: vi.fn(async () => true),
     prepare: vi.fn(async () => {}),
     start: vi.fn(),
     stop: vi.fn(async () => "file"),
     discard: vi.fn(async () => {}),
     transcribe,
-    send: vi.fn(async () => {}),
+    send,
     play: vi.fn(async () => {}),
     stopPlayback: old.stop,
   });
-  await controller.start();
+  controller.startConversation();
+  await controller.waitForCleanup();
   const work = controller.stop();
   await vi.waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
   owner.acquire();
   resolve("stale");
   await work;
-  expect(controller.getState().text).toBe("");
+  expect(send).not.toHaveBeenCalled();
   controller.end();
   owner.dispose();
 });

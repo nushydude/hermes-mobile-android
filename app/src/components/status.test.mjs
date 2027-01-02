@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { connectionMessage, formatUsage, localMessageStatusLabel } from "./status.ts";
+import {
+  connectionMessage,
+  connectionNeedsSetup,
+  formatUsage,
+  localMessageStatusLabel,
+} from "./status.ts";
 
 test("accepted and terminal receipts do not claim a message is waiting to send", () => {
   assert.equal(localMessageStatusLabel("accepted"), "Accepted by Hermes");
@@ -8,8 +13,8 @@ test("accepted and terminal receipts do not claim a message is waiting to send",
   assert.equal(localMessageStatusLabel("pending"), "Waiting to send");
 });
 test("explains incompatible and rejected-token states", () => {
-  assert.match(connectionMessage("incompatible"), /shared sessions/);
-  assert.match(connectionMessage("auth-failed"), /Connection setup/);
+  assert.match(connectionMessage("incompatible"), /shared chats/);
+  assert.match(connectionMessage("auth-failed"), /set up the connection again with a new code/);
   assert.match(connectionMessage("offline"), /Tailscale/);
 });
 test("suggests connecting Tailscale only when the route and missing VPN are known", () => {
@@ -17,6 +22,13 @@ test("suggests connecting Tailscale only when the route and missing VPN are know
   assert.doesNotMatch(connectionMessage("reconnecting", true, null), /No VPN detected/);
   assert.doesNotMatch(connectionMessage("offline", false, false), /Tailscale/);
   assert.match(connectionMessage("auth-failed", true, false), /Token rejected/);
+  assert.match(connectionMessage("refused", true, false), /Trying again every minute/);
+});
+test("offers connection setup only where a retry alone may not help", () => {
+  for (const state of ["auth-failed", "refused", "incompatible"])
+    assert.equal(connectionNeedsSetup(state), true);
+  for (const state of ["ready", "offline", "connecting", "reconnecting"])
+    assert.equal(connectionNeedsSetup(state), false);
 });
 test("formats nested and direct usage without exposing unknown fields", () => {
   assert.equal(
@@ -66,11 +78,9 @@ test("chat feedback follows actual send, run and queue state", () => {
   assert.equal(chatStatus(base), null);
   assert.equal(chatStatus({ ...base, submitting: true })?.label, "Sending");
   assert.equal(chatStatus({ ...base, unsentCount: 1 })?.detail, "1 message waiting for delivery");
-  assert.equal(chatStatus({ ...base, running: true })?.label, "Hermes is working");
-  assert.equal(
-    chatStatus({ ...base, running: true, streaming: true, queuedCount: 2 })?.detail,
-    "2 messages queued",
-  );
+  assert.equal(chatStatus({ ...base, running: true })?.label, "Working");
+  assert.equal(chatStatus({ ...base, running: true, streaming: true })?.label, "Responding");
+  assert.equal(chatStatus({ ...base, queuedCount: 2 })?.detail, "2 messages waiting");
   assert.equal(chatStatus({ ...base, acceptedCount: 1 })?.label, "Accepted by Hermes");
   assert.equal(chatStatus({ ...base, acceptedCount: 1 })?.spinning, false);
 });
@@ -95,10 +105,19 @@ test("offline and attention states do not claim work is running", () => {
     chatStatus({ ...base, connection: "offline", submitting: true, unsentCount: 1 })?.detail,
     "Preparing request…",
   );
-  assert.equal(chatStatus({ ...base, failedCount: 1, running: true })?.label, "Hermes is working");
+  assert.equal(chatStatus({ ...base, failedCount: 1, running: true })?.label, "Working");
   assert.equal(chatStatus({ ...base, failedCount: 1 })?.label, "Saved item needs attention");
   assert.equal(chatStatus({ ...base, connection: "auth-failed" })?.label, "Token rejected");
   assert.equal(chatStatus({ ...base, connection: "incompatible" })?.label, "Gateway incompatible");
+  assert.equal(
+    chatStatus({
+      ...base,
+      connection: "refused",
+      gatewayUsesTailscale: true,
+      vpnActive: false,
+    })?.label,
+    "Connection refused",
+  );
   assert.equal(chatStatus({ ...base, promptCount: 1, running: true })?.label, "Response needed");
   assert.equal(
     chatStatus({ ...base, unknownCount: 1, queuedCount: 1 })?.label,

@@ -1,8 +1,23 @@
 """Private tooling configuration; never include supplied URLs in errors."""
+import hashlib
+import json
 import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
+
+HERE = Path(__file__).resolve().parent
+# To update the server, change ntfy.json. The checksums of a release are in its checksums.txt.
+NTFY = json.loads((HERE / 'ntfy.json').read_text(encoding='utf-8'))
+NTFY_EXE = HERE.parents[1] / '.toolchain' / 'ntfy' / NTFY['executable']
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as file:
+        while part := file.read(1 << 20):
+            digest.update(part)
+    return digest.hexdigest()
 
 
 def https_origin(name):

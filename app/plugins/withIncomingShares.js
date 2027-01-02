@@ -1,11 +1,14 @@
 const { withAndroidManifest, AndroidConfig } = require("expo/config-plugins");
 
-/** Register only text and image shares on the existing exported launcher activity. */
+/** Register only text, PDF and image shares on the existing exported launcher activity. */
 function addIncomingShareFilters(activity) {
   const filters = activity["intent-filter"] || (activity["intent-filter"] = []);
   const definitions = [
-    ["android.intent.action.SEND", "text/plain"],
+    ["android.intent.action.SEND", "text/*"],
+    ["android.intent.action.SEND", "application/pdf"],
+    ["android.intent.action.SEND", "application/json"],
     ["android.intent.action.SEND", "image/*"],
+    ["android.intent.action.SEND_MULTIPLE", "application/pdf"],
     ["android.intent.action.SEND_MULTIPLE", "image/*"],
   ];
   for (const [action, mime] of definitions) {

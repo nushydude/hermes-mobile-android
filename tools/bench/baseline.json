@@ -1,0 +1,20 @@
+{
+  "1. Streamed reply, delta every 100 ms: cache writes": 2,
+  "1. Streamed reply, delta every 100 ms: chars serialized": 85304,
+  "1. Streamed reply, delta every 20 ms: cache writes": 1,
+  "1. Streamed reply, delta every 20 ms: chars serialized": 71053,
+  "2. Send, before prompt.submit: cache writes": 2,
+  "2. Send, before prompt.submit: chars serialized": 5805,
+  "2. Send, prompt.submit to ack: cache writes": 1,
+  "2. Send, prompt.submit to ack: chars serialized": 2916,
+  "3. Open uncached chat: chars before session.resume": 0,
+  "3. Open recent cached chat: chars before client open": 0,
+  "3. Open recent cached chat: session.resume sent": 0,
+  "4. Live text, delta every 100 ms: emissions changing liveText": 101,
+  "4. Live text, delta every 100 ms: sum of liveText.length": 202000,
+  "4. Live text, delta every 20 ms: emissions changing liveText": 34,
+  "4. Live text, delta every 20 ms: sum of liveText.length": 66000,
+  "5. Typing 80 characters: cache writes": 25,
+  "5. Typing 80 characters: chars serialized": 3779,
+  "5. Typing 80 characters: emissions changing drafts": 80
+}

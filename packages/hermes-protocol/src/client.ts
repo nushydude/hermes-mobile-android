@@ -10,7 +10,19 @@ import type { GatewayEvent } from "./vendor/gateway-events.js";
 import type { CanonicalRpcMethods } from "./vendor/gateway-contract.generated.js";
 
 export type ConnectionState =
-  "offline" | "connecting" | "ready" | "reconnecting" | "auth-failed" | "incompatible";
+  | "offline"
+  | "connecting"
+  | "ready"
+  | "reconnecting"
+  /** The ticket request got a 401. Only reconnectNow({ manual: true }) asks again. */
+  | "auth-failed"
+  /** The ticket request got a 403, which can be temporary. The client keeps asking, slowly. */
+  | "refused"
+  /** The gateway cannot share sessions. Only reconnectNow({ manual: true }) asks again. */
+  | "incompatible";
+
+/** Delay before asking again after a 403. */
+const REFUSED_RETRY_MS = 60_000;
 export interface SocketLike {
   readonly readyState: number;
   readonly protocol: string;
@@ -57,6 +69,9 @@ export interface ClientOptions {
   onSnapshot?: (sessionId: string, snapshot: Snapshot, reason: "resume" | "rebuild") => void;
   /** A session was definitively unavailable during acquisition or reconnect. */
   onSessionUnavailable?: (sessionId: string, detail: { reason: "not_found"; code: number }) => void;
+  /** The gateway refused to resume a session that was open, so its events have
+   * stopped. Other sessions are unaffected. Call openSession to ask again. */
+  onSessionRefused?: (sessionId: string) => void;
   /** An active turn's earlier streamed text is unavailable after a gap. The
    * following delta retains its original non-zero offset; do not claim the
    * visible stream is complete until the authoritative completion arrives. */
@@ -83,6 +98,8 @@ export interface ClientOptions {
   heartbeatIntervalMs?: number;
   heartbeatDeadlineMs?: number;
   backoff?: (attempt: number) => number;
+  /** Delay before asking again after a 403. */
+  refusedRetryMs?: number;
 }
 type RecordValue = Record<string, unknown>;
 interface SessionState {
@@ -91,33 +108,42 @@ interface SessionState {
   replayEpoch: string | null;
   revision: number;
   generation: number;
+  /** Absent until the first resume succeeds, and again after the gateway refuses one. */
   snapshot?: Snapshot;
   hold: GatewayEvent[] | null;
   rebuilding?: Promise<void>;
   cancelled: boolean;
   opening?: Promise<Snapshot>;
-  pendingResume?: { promise: Promise<Snapshot>; generation: number; initial: boolean };
+  pendingResume?: { promise: Promise<Snapshot>; generation: number };
   subscriptionGeneration?: number;
   release?: { key: string; promise: Promise<void> };
   allowMissingPrefix: boolean;
   /** Per turn+segment text, in UTF-16 units, retained across reconnects. */
   segments: Map<string, { start: number; text: string }>;
   completedTurns: Set<string>;
+  /** A branch that got no answer. Hermes answers the same request again with the same copy. */
+  unansweredBranch?: { params: CanonicalRpcMethods["session.mutate"]["params"]; until: number };
 }
+/** How long the same branch means the same copy. Later, the owner may have found it and gone on in it. */
+const BRANCH_REPEAT_MS = 5 * 60_000;
 class SessionDetachedError extends Error {
   constructor() {
     super("Session was detached");
   }
 }
-class InitialResumeMissingError extends Error {
-  constructor(readonly code: number) {
-    super("Session is unavailable");
+/** Two IDs that are open here turned out to be one session. */
+class SessionMergedError extends Error {
+  constructor(
+    readonly owner: SessionState,
+    readonly snapshot: Snapshot,
+  ) {
+    super("Resolved session is already open");
   }
 }
 /** An initial acquisition was refused because the requested session is unavailable. */
 export class SessionUnavailableError extends Error {
   constructor() {
-    super("Session is unavailable");
+    super("This chat is unavailable");
   }
 }
 const bridge =
@@ -145,7 +171,7 @@ export class CanonicalClient {
   /** A resolved-owner ID is not known until resume returns. While a detach is
    * unresolved, serialize new opens so the old cleanup cannot release a new
    * acquisition on the same socket, even through a different stored alias. */
-  private readonly detachments = new Set<Promise<void>>();
+  private readonly detachments = new Set<Promise<unknown>>();
   private socket: SocketLike | null = null;
   private desired = false;
   private generation = 0;
@@ -159,6 +185,8 @@ export class CanonicalClient {
   private readyWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
   private state: ConnectionState = "offline";
   private descriptor?: RuntimeDescription;
+  /** The latest dial ended with a 403. */
+  private ticketRefused = false;
 
   constructor(options: ClientOptions) {
     this.opts = options;
@@ -195,12 +223,16 @@ export class CanonicalClient {
   getSession(id: string): Snapshot | undefined {
     return this.sessions.get(this.aliases.get(id) ?? id)?.snapshot;
   }
+  /** Asking again cannot help until the owner changes something. */
+  private get parked(): boolean {
+    return this.state === "auth-failed" || this.state === "incompatible";
+  }
   private setState(state: ConnectionState): void {
     if (state !== this.state) {
       this.state = state;
       this.opts.onState?.(state);
     }
-    if (state === "auth-failed" || state === "incompatible") {
+    if (this.parked) {
       for (const waiter of this.readyWaiters) waiter.reject(new Error(`Gateway ${state}`));
       this.readyWaiters.clear();
     }
@@ -218,7 +250,9 @@ export class CanonicalClient {
       this.retryTimer = null;
     }
     if (this.connecting) return this.connecting;
-    this.setState(this.attempt || this.state === "reconnecting" ? "reconnecting" : "connecting");
+    // A slow retry after a 403 keeps saying "refused" until something changes.
+    if (this.state !== "refused")
+      this.setState(this.attempt || this.state === "reconnecting" ? "reconnecting" : "connecting");
     const work = this.dial();
     this.connecting = work;
     try {
@@ -233,6 +267,7 @@ export class CanonicalClient {
 
   private async dial(): Promise<void> {
     const generation = ++this.generation;
+    this.ticketRefused = false;
     const token = await this.opts.getToken();
     if (!this.desired || generation !== this.generation) throw new Error("Connection cancelled");
     const controller = new AbortController();
@@ -258,12 +293,13 @@ export class CanonicalClient {
           },
         );
         if (!response.ok) {
-          if (
-            !controller.signal.aborted &&
-            generation === this.generation &&
-            (response.status === 401 || response.status === 403)
-          )
-            this.setState("auth-failed");
+          if (!controller.signal.aborted && generation === this.generation) {
+            if (response.status === 401) this.setState("auth-failed");
+            if (response.status === 403) {
+              this.ticketRefused = true;
+              this.setState("refused");
+            }
+          }
           throw new Error(`WebSocket ticket request failed (${response.status})`);
         }
         return object(await response.json());
@@ -339,7 +375,7 @@ export class CanonicalClient {
       this.unboundEvents = [];
       this.abortServerRequests();
       socket.close();
-      if (this.desired && this.state !== "incompatible" && this.state !== "auth-failed") {
+      if (this.desired && !this.parked) {
         if (isStableOpen(this.openedAt)) this.attempt = 0;
         this.openedAt = null;
         this.scheduleReconnect();
@@ -367,9 +403,13 @@ export class CanonicalClient {
       )
         throw new Error("Invalid runtime description");
       this.descriptor = description;
+      const released = new Set<SessionState>();
       await Promise.all(
-        [...this.sessions.values()].map((session) => this.recoverSession(session, generation)),
+        [...this.sessions.values()].map((session) =>
+          this.recoverSession(session, generation, released),
+        ),
       );
+      for (const owner of released) await this.recoverSession(owner, generation, released);
       if (!this.desired || generation !== this.generation || this.socket !== socket)
         throw new Error("Connection cancelled");
       this.openedAt = Date.now();
@@ -400,7 +440,7 @@ export class CanonicalClient {
     this.unboundEvents = [];
     this.abortServerRequests();
     socket.close();
-    if (this.desired && this.state !== "incompatible" && this.state !== "auth-failed") {
+    if (this.desired && !this.parked) {
       if (isStableOpen(this.openedAt)) this.attempt = 0;
       this.openedAt = null;
       if (schedule) this.scheduleReconnect();
@@ -409,15 +449,12 @@ export class CanonicalClient {
   }
 
   private scheduleReconnect(): void {
-    if (
-      !this.desired ||
-      this.retryTimer ||
-      this.state === "incompatible" ||
-      this.state === "auth-failed"
-    )
-      return;
-    this.setState("reconnecting");
-    const wait = Math.max(0, (this.opts.backoff ?? reconnectBackoffDelayMs)(this.attempt++));
+    if (!this.desired || this.retryTimer || this.parked) return;
+    let wait = this.opts.refusedRetryMs ?? REFUSED_RETRY_MS;
+    if (!this.ticketRefused) {
+      this.setState("reconnecting");
+      wait = Math.max(0, (this.opts.backoff ?? reconnectBackoffDelayMs)(this.attempt++));
+    }
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       // An earlier dial's finally must have cleared its in-flight promise first.
@@ -451,14 +488,17 @@ export class CanonicalClient {
     this.readyWaiters.clear();
   }
 
-  /** Bypass backoff, probe a ready socket, or replace a transport opened before the network route changed. */
+  /** Bypass backoff, probe a ready socket, or replace a transport opened before the network route changed.
+   * Set `manual` only when a person asks: it starts a new connection from any state, including after
+   * a rejected token or an incompatible gateway, where automatic callers must not repeat the request. */
   reconnectNow({
     networkChanged = false,
     probeIfReady = false,
-  }: { networkChanged?: boolean; probeIfReady?: boolean } = {}): Promise<void> {
-    if (this.state === "auth-failed" || this.state === "incompatible") return Promise.resolve();
+    manual = false,
+  }: { networkChanged?: boolean; probeIfReady?: boolean; manual?: boolean } = {}): Promise<void> {
+    if (this.parked && !manual) return Promise.resolve();
     if (!this.desired) return this.connect();
-    if (networkChanged) {
+    if (networkChanged || manual) {
       this.resetTransport();
       this.openedAt = null;
       this.attempt = 0;
@@ -506,8 +546,7 @@ export class CanonicalClient {
 
   private waitForReady(): Promise<void> {
     if (this.state === "ready") return Promise.resolve();
-    if (!this.desired || this.state === "auth-failed" || this.state === "incompatible")
-      return Promise.reject(new Error("Gateway is not available"));
+    if (!this.desired || this.parked) return Promise.reject(new Error("Gateway is not available"));
     return new Promise((resolve, reject) => this.readyWaiters.add({ resolve, reject }));
   }
 
@@ -529,7 +568,7 @@ export class CanonicalClient {
     const contract = this.descriptor?.session_create;
     if (!contract?.sources.includes("gui"))
       throw new Error("Gateway does not support GUI sessions");
-    const params: RecordValue = { ...options, source: "gui", request_id: this.id() };
+    const params: RecordValue = { request_id: this.id(), ...options, source: "gui" };
     if (contract.parameters.includes("client"))
       params.client = this.opts.clientIdentity ?? { name: "hermes-mobile", version: "0.1.0" };
     for (const key of Object.keys(params))
@@ -602,7 +641,7 @@ export class CanonicalClient {
     };
     this.sessions.set(id, session);
     session.hold = [];
-    const opening = this.finishOpen(session, !!existing);
+    const opening = this.finishOpen(session);
     session.opening = opening;
     try {
       return await opening;
@@ -618,7 +657,7 @@ export class CanonicalClient {
     id = this.aliases.get(id) ?? id;
     const session = this.sessions.get(id);
     if (!session || session.cancelled || generation !== this.generation || this.state !== "ready")
-      throw new Error("Session is unavailable");
+      throw new Error("This chat is unavailable");
     if (session.opening) return session.opening;
     if (session.rebuilding) await session.rebuilding;
     if (
@@ -627,10 +666,10 @@ export class CanonicalClient {
       this.state !== "ready" ||
       this.sessions.get(session.id) !== session
     )
-      throw new Error("Session is unavailable");
+      throw new Error("This chat is unavailable");
     if (session.opening) return session.opening;
     session.hold = [];
-    const work = this.finishOpen(session, true);
+    const work = this.finishOpen(session);
     session.opening = work;
     try {
       return await work;
@@ -639,67 +678,145 @@ export class CanonicalClient {
     }
   }
 
-  private async finishOpen(session: SessionState, existing: boolean): Promise<Snapshot> {
+  /** Whether the current socket already holds a subscription for this session. */
+  private isSubscribed(session: SessionState): boolean {
+    return !!session.snapshot && session.subscriptionGeneration === this.generation;
+  }
+
+  /** Forget a session the gateway no longer has. Returns its ID followed by its aliases. */
+  private dropMissing(session: SessionState): string[] {
+    this.sessions.delete(session.id);
+    session.cancelled = true;
+    session.hold = null;
+    const ids = [session.id];
+    for (const [alias, target] of this.aliases)
+      if (target === session.id) {
+        ids.push(alias);
+        this.aliases.delete(alias);
+      }
+    this.unboundEvents = this.unboundEvents.filter(
+      (event) => !event.session_id || !ids.includes(event.session_id),
+    );
+    this.routeUnboundEvents();
+    return ids;
+  }
+
+  /** A stored ID resolved to a session that is already open. Keep that owner, and make this ID an
+   * alias for it. Returns whether the owner has to subscribe again: the gateway may keep one
+   * subscription per connection, so releasing the second one can also end the first. */
+  private async absorb(
+    session: SessionState,
+    { owner, snapshot }: SessionMergedError,
+    generation: number,
+  ): Promise<boolean> {
+    this.sessions.delete(session.id);
+    session.cancelled = true;
+    session.hold = null;
+    for (const [alias, target] of this.aliases)
+      if (target === session.id) this.aliases.set(alias, owner.id);
+    this.aliases.set(session.id, owner.id);
+    this.routeUnboundEvents();
+    // An owner that is still opening subscribes with its own resume.
+    if (!this.isSubscribed(owner) || owner.snapshot?.subscription_id === snapshot.subscription_id)
+      return false;
+    owner.subscriptionGeneration = undefined;
+    try {
+      await this.releaseSnapshot(session, snapshot, generation);
+    } catch (error) {
+      if (!(error instanceof JsonRpcGatewayError)) throw error;
+    }
+    return true;
+  }
+
+  /** For an owner whose subscription ended when a duplicate of it was released. */
+  private async resubscribe(owner: SessionState): Promise<Snapshot> {
+    const socketGeneration = this.generation;
+    try {
+      return await this.refreshSession(owner.id);
+    } catch (error) {
+      // Its chat must offer Retry.
+      if (
+        error instanceof JsonRpcGatewayError &&
+        this.sessions.get(owner.id) === owner &&
+        socketGeneration === this.generation &&
+        !this.isSubscribed(owner)
+      )
+        this.opts.onSessionRefused?.(owner.id);
+      throw error;
+    }
+  }
+
+  /** The gateway answered, and refused this session. Nothing was acquired, so the
+   * socket and every other session stay usable. Keep the cursor: a later open or
+   * reconnect asks again and continues from the last delivered event. */
+  private markRefused(session: SessionState): void {
+    session.snapshot = undefined;
+    session.subscriptionGeneration = undefined;
+    session.hold = null;
+    this.unboundEvents = this.unboundEvents.filter((event) => event.session_id !== session.id);
+    this.routeUnboundEvents();
+  }
+
+  private async finishOpen(session: SessionState): Promise<Snapshot> {
     const previousCursor = session.cursor;
     const previousEpoch = session.replayEpoch;
     const socketGeneration = this.generation;
     const socket = this.socket;
+    const subscribed = this.isSubscribed(session);
+    let resumeRefused = false;
     try {
       let snapshot: Snapshot;
       try {
-        snapshot = await this.resumeSnapshot(session, !existing);
+        snapshot = await this.resumeSnapshot(session);
       } catch (error) {
         if (
-          !existing &&
-          error instanceof InitialResumeMissingError &&
+          error instanceof JsonRpcGatewayError &&
           socketGeneration === this.generation &&
           this.socket === socket &&
           this.channel.connected
         ) {
+          // finishDetach owns the cleanup of a view that was closed meanwhile.
           if (session.cancelled) throw new SessionDetachedError();
-          if (this.sessions.get(session.id) === session) {
-            this.sessions.delete(session.id);
-            session.cancelled = true;
-            const ids = [session.id];
-            for (const [alias, target] of this.aliases) {
-              if (target === session.id) {
-                ids.push(alias);
-                this.aliases.delete(alias);
-              }
-            }
-            this.unboundEvents = this.unboundEvents.filter(
-              (event) => !event.session_id || !ids.includes(event.session_id),
-            );
-            this.routeUnboundEvents();
-            for (const id of ids)
+          if (!isMissingSession(error)) resumeRefused = true;
+          else if (!subscribed) {
+            for (const id of this.dropMissing(session))
               this.opts.onSessionUnavailable?.(id, { reason: "not_found", code: error.code });
             throw new SessionUnavailableError();
           }
         }
         throw error;
       }
-      const reconstruct = !existing || previousEpoch !== snapshot.replay_epoch;
-      this.applySnapshot(session, snapshot, reconstruct && existing ? "rebuild" : "resume");
+      const reconstruct = previousEpoch !== snapshot.replay_epoch;
+      this.applySnapshot(session, snapshot, reconstruct && previousEpoch ? "rebuild" : "resume");
       this.routeUnboundEvents();
       // Refresh keeps the consumer's current baseline and only replays newer
       // events. Initial joins (and changed epochs) reconstruct from the ring.
       if (snapshot.running === true || (!reconstruct && previousCursor < snapshot.last_sequence)) {
         const cursor = reconstruct ? 0 : previousCursor;
-        const replay = await this.channel.request<Replay>("session.events.since", {
-          session_id: session.id,
-          last_sequence: cursor,
-          replay_epoch: snapshot.replay_epoch,
-        } satisfies CanonicalRpcMethods["session.events.since"]["params"]);
+        let replay: Replay | null;
+        try {
+          replay = await this.channel.request<Replay>("session.events.since", {
+            session_id: session.id,
+            last_sequence: cursor,
+            replay_epoch: snapshot.replay_epoch,
+          } satisfies CanonicalRpcMethods["session.events.since"]["params"]);
+          if (
+            !Array.isArray(replay?.events) ||
+            typeof replay.snapshot_required !== "boolean" ||
+            typeof replay.truncated !== "boolean" ||
+            typeof replay.replay_epoch !== "string" ||
+            !numeric(replay.last_sequence)
+          )
+            throw new Error("Invalid replay response");
+        } catch (error) {
+          // The resume succeeded, so this session is subscribed and its durable
+          // transcript is current. A refused replay costs only the live prefix.
+          if (!(error instanceof JsonRpcGatewayError)) throw error;
+          replay = null;
+        }
         if (session.cancelled) throw new SessionDetachedError();
         if (
-          !Array.isArray(replay?.events) ||
-          typeof replay.snapshot_required !== "boolean" ||
-          typeof replay.truncated !== "boolean" ||
-          typeof replay.replay_epoch !== "string" ||
-          !numeric(replay.last_sequence)
-        )
-          throw new Error("Invalid replay response");
-        if (
+          replay &&
           !replay.snapshot_required &&
           !replay.truncated &&
           replay.replay_epoch === snapshot.replay_epoch
@@ -708,12 +825,13 @@ export class CanonicalClient {
           for (const event of replay.events)
             if (!reconstruct || event.execution_generation === snapshot.execution_generation)
               this.applyEvent(event);
-        } else {
+        } else if (snapshot.running === true) {
+          // An idle session has no live text to miss: its transcript is complete.
           session.allowMissingPrefix = true;
           this.opts.onEvent?.({
             type: "session.replay_gap",
             session_id: session.id,
-            payload: { replay_epoch: replay.replay_epoch },
+            payload: { replay_epoch: replay?.replay_epoch ?? snapshot.replay_epoch },
           });
         }
       } else if (!reconstruct) session.cursor = previousCursor;
@@ -722,6 +840,24 @@ export class CanonicalClient {
       session.cursor = Math.max(session.cursor, snapshot.last_sequence);
       return snapshot;
     } catch (error) {
+      if (error instanceof SessionMergedError) {
+        const { owner } = error;
+        const released = await this.absorb(session, error, socketGeneration).catch((failure) => {
+          // The release may have ended the owner's subscription too. Start over.
+          if (socketGeneration === this.generation && this.channel.connected) this.retireSocket();
+          throw failure;
+        });
+        // The caller asked for the current state, and the owner's snapshot can be older.
+        return released ? this.resubscribe(owner) : this.refreshSession(owner.id);
+      }
+      if (resumeRefused) {
+        // A refused refresh leaves the earlier subscription live, so deliver
+        // what it sent meanwhile. Otherwise there is no subscription to keep.
+        if (subscribed) this.flushHold(session);
+        else this.markRefused(session);
+        this.routeUnboundEvents();
+        throw error;
+      }
       // Resume may have acquired a subscription even when its reply was lost,
       // malformed, or later replay failed. Retire that socket before dropping
       // ownership; closing also prevents unfenced events from that acquisition.
@@ -732,7 +868,7 @@ export class CanonicalClient {
         this.channel.connected
       )
         this.retireSocket();
-      if (!existing && this.sessions.get(session.id) === session) {
+      if (!previousEpoch && this.sessions.get(session.id) === session) {
         this.sessions.delete(session.id);
         this.unboundEvents = this.unboundEvents.filter((event) => event.session_id !== session.id);
       } else {
@@ -761,37 +897,58 @@ export class CanonicalClient {
     // racing ahead of the barrier registration.
     const detaching = Promise.resolve().then(() => this.finishDetach(session, pending));
     this.detachments.add(detaching);
+    const generation = this.generation;
+    let owner: SessionState | undefined;
     try {
-      await detaching;
+      owner = await detaching;
     } finally {
       this.detachments.delete(detaching);
     }
+    if (!owner) return;
+    while (this.detachments.size || owner.opening)
+      await Promise.allSettled([...this.detachments, owner.opening]);
+    // The app may have closed it meanwhile. A new connection subscribes by itself.
+    if (this.sessions.get(owner.id) !== owner || generation !== this.generation) return;
+    owner.subscriptionGeneration = undefined;
+    await this.resubscribe(owner);
   }
 
+  /** Returns the open session that lost its subscription to this one, which was the same session. */
   private async finishDetach(
     session: SessionState,
     pending: SessionState["pendingResume"],
-  ): Promise<void> {
+  ): Promise<SessionState | undefined> {
     if (pending) {
-      let receivedSnapshot = false;
       try {
-        const snapshot = await pending.promise;
-        receivedSnapshot = true;
-        if (!this.sessions.has(snapshot.session_id))
-          this.unboundEvents = this.unboundEvents.filter(
-            (event) => event.session_id !== snapshot.session_id,
-          );
-        await this.releaseSnapshot(session, snapshot, pending.generation);
+        let snapshot: Snapshot | undefined;
+        try {
+          snapshot = await pending.promise;
+        } catch (error) {
+          // A refused resume acquired nothing. Only an earlier subscription on
+          // this socket, if there is one, still has to be released.
+          if (!(error instanceof JsonRpcGatewayError)) throw error;
+          snapshot = this.isSubscribed(session) ? session.snapshot : undefined;
+        }
+        if (snapshot) {
+          const id = snapshot.session_id;
+          const owner = this.sessions.get(id);
+          if (!owner)
+            this.unboundEvents = this.unboundEvents.filter((event) => event.session_id !== id);
+          // One that still opens may have asked before this one did, and then lost it too.
+          const replaced =
+            !!owner &&
+            (!!owner.opening ||
+              (this.isSubscribed(owner) &&
+                owner.snapshot?.subscription_id !== snapshot.subscription_id));
+          if (replaced) owner.subscriptionGeneration = undefined;
+          await this.releaseSnapshot(session, snapshot, pending.generation);
+          if (replaced) return owner;
+        }
       } catch (error) {
         // If a resume times out on a still-live socket, its server-side
         // subscription may have committed without a reply. Closing that socket
         // is the only way to ensure the abandoned subscription is released.
-        if (
-          !(pending.initial && !receivedSnapshot && isMissingSession(error)) &&
-          pending.generation === this.generation &&
-          this.channel.connected
-        )
-          this.socket?.close();
+        if (pending.generation === this.generation && this.channel.connected) this.socket?.close();
         throw error;
       } finally {
         this.unresolvedDetached.delete(session);
@@ -816,6 +973,15 @@ export class CanonicalClient {
     generation: number,
   ): Promise<void> {
     if (generation !== this.generation || !this.channel.connected) return Promise.resolve();
+    // The same session is also open under its own ID, and still needs this subscription.
+    const owner = this.sessions.get(snapshot.session_id);
+    if (
+      owner &&
+      owner !== session &&
+      this.isSubscribed(owner) &&
+      owner.snapshot?.subscription_id === snapshot.subscription_id
+    )
+      return Promise.resolve();
     const key = `${generation}:${snapshot.session_id}:${snapshot.subscription_id}`;
     if (session.release?.key === key) return session.release.promise;
     const release = this.channel
@@ -828,21 +994,15 @@ export class CanonicalClient {
     return release;
   }
 
-  private async resumeSnapshot(session: SessionState, initial = false): Promise<Snapshot> {
+  private async resumeSnapshot(session: SessionState): Promise<Snapshot> {
     const generation = this.generation;
     const promise = this.channel.request<Snapshot>("session.resume", {
       session_id: session.id,
       display_projection: true,
     } satisfies CanonicalRpcMethods["session.resume"]["params"]);
-    session.pendingResume = { promise, generation, initial };
+    session.pendingResume = { promise, generation };
     try {
-      let snapshot: Snapshot;
-      try {
-        snapshot = await promise;
-      } catch (error) {
-        if (initial && isMissingSession(error)) throw new InitialResumeMissingError(error.code);
-        throw error;
-      }
+      const snapshot = await promise;
       if (session.cancelled) {
         await this.releaseSnapshot(session, snapshot, generation);
         throw new SessionDetachedError();
@@ -875,7 +1035,7 @@ export class CanonicalClient {
     if (snapshot.session_id !== session.id) {
       const previous = session.id;
       const other = this.sessions.get(snapshot.session_id);
-      if (other && other !== session) throw new Error("Resolved session is already open");
+      if (other && other !== session) throw new SessionMergedError(other, snapshot);
       this.sessions.delete(previous);
       for (const [alias, target] of this.aliases)
         if (target === previous) this.aliases.set(alias, snapshot.session_id);
@@ -899,25 +1059,39 @@ export class CanonicalClient {
     this.opts.onSnapshot?.(session.id, snapshot, reason);
   }
 
-  private async recoverSession(session: SessionState, generation: number): Promise<void> {
+  /** Adds to `released` each session that must be recovered again after another merged into it. */
+  private async recoverSession(
+    session: SessionState,
+    generation: number,
+    released: Set<SessionState>,
+  ): Promise<void> {
     if (session.cancelled) return;
     session.hold = [];
     let rebuild = !session.replayEpoch;
     try {
       if (session.replayEpoch) {
-        const replay = await this.channel.request<Replay>("session.events.since", {
-          session_id: session.id,
-          last_sequence: session.cursor,
-          replay_epoch: session.replayEpoch,
-        } satisfies CanonicalRpcMethods["session.events.since"]["params"]);
+        let replay: Replay | null;
+        try {
+          replay = await this.channel.request<Replay>("session.events.since", {
+            session_id: session.id,
+            last_sequence: session.cursor,
+            replay_epoch: session.replayEpoch,
+          } satisfies CanonicalRpcMethods["session.events.since"]["params"]);
+          if (!Array.isArray(replay?.events)) throw new Error("Invalid replay response");
+        } catch (error) {
+          // Without a replay the resume below can still rebuild this session. A
+          // missing session needs no second request to prove that it is gone.
+          if (!(error instanceof JsonRpcGatewayError) || isMissingSession(error)) throw error;
+          replay = null;
+        }
         if (generation !== this.generation) throw new Error("Connection changed during replay");
         if (session.cancelled) return;
-        if (!Array.isArray(replay?.events)) throw new Error("Invalid replay response");
         rebuild =
+          !replay ||
           replay.snapshot_required === true ||
           replay.truncated === true ||
           replay.replay_epoch !== session.replayEpoch;
-        if (!rebuild) for (const event of replay.events) this.applyEvent(event);
+        if (replay && !rebuild) for (const event of replay.events) this.applyEvent(event);
       }
       if (generation !== this.generation) throw new Error("Connection changed during replay");
       const snapshot = await this.resumeSnapshot(session);
@@ -928,33 +1102,39 @@ export class CanonicalClient {
       const replayedCursor = session.cursor;
       this.applySnapshot(session, snapshot, rebuild ? "rebuild" : "resume");
       if (!rebuild) session.cursor = replayedCursor;
+      // A session that was refused before can resolve to another ID only now.
+      this.routeUnboundEvents();
       this.flushHold(session);
       if (session.rebuilding) await session.rebuilding;
     } catch (error) {
       if (generation !== this.generation) throw error;
       session.hold = null;
       if (error instanceof SessionDetachedError) return;
-      // Only the gateway's structured, specific not-found refusal proves this
-      // session is gone. Other RPC, protocol and transport failures must still
-      // fail the dial and follow the normal reconnect policy.
-      if (
-        error instanceof JsonRpcGatewayError &&
-        (error.code === 4001 || error.code === 4004) &&
-        object(error.data).reason === "not_found"
-      ) {
-        if (session.cancelled) return;
-        if (generation !== this.generation || this.sessions.get(session.id) !== session)
-          throw error;
-        this.sessions.delete(session.id);
-        session.cancelled = true;
-        for (const [alias, target] of this.aliases)
-          if (target === session.id) this.aliases.delete(alias);
-        this.unboundEvents = this.unboundEvents.filter((event) => event.session_id !== session.id);
-        this.routeUnboundEvents();
-        this.opts.onSessionUnavailable?.(session.id, { reason: "not_found", code: error.code });
+      if (error instanceof SessionMergedError) {
+        if (await this.absorb(session, error, generation)) released.add(error.owner);
         return;
       }
-      throw error;
+      // A refusal is the gateway's answer about this session alone, so it must
+      // not keep the others disconnected. Lost, malformed and timed-out replies
+      // still fail the dial and follow the normal reconnect policy.
+      if (!(error instanceof JsonRpcGatewayError)) {
+        // A session that never opened has no state worth another failed dial.
+        if (!session.replayEpoch && this.sessions.get(session.id) === session)
+          this.sessions.delete(session.id);
+        throw error;
+      }
+      if (session.cancelled) return;
+      if (this.sessions.get(session.id) !== session) throw error;
+      // Only the structured, specific not-found refusal proves the session is
+      // gone. Any other refusal may be temporary: the next open or reconnect
+      // asks again.
+      if (isMissingSession(error)) {
+        this.dropMissing(session);
+        this.opts.onSessionUnavailable?.(session.id, { reason: "not_found", code: error.code });
+      } else {
+        this.markRefused(session);
+        this.opts.onSessionRefused?.(session.id);
+      }
     }
   }
 
@@ -978,6 +1158,9 @@ export class CanonicalClient {
       session.hold.push(event);
       return;
     }
+    // The gateway refused this session, so nothing it still sends can be trusted
+    // to continue what the consumer already shows.
+    if (session && !session.snapshot) return;
     // A resolved owner can emit events before the resume response reveals its
     // ID. Hold these until a pending initial mount can match them to its owner.
     if (
@@ -1124,7 +1307,21 @@ export class CanonicalClient {
       this.applySnapshot(session, snapshot, "rebuild");
       this.flushHold(session);
     } catch (error) {
-      if (!(error instanceof SessionDetachedError)) throw error;
+      if (error instanceof SessionDetachedError) return;
+      if (error instanceof SessionMergedError) {
+        // The owner has to be subscribed again. A reconnect does that for every session.
+        if (await this.absorb(session, error, this.generation)) throw error;
+        return;
+      }
+      if (!(error instanceof JsonRpcGatewayError) || isMissingSession(error)) throw error;
+      if (session.cancelled) return;
+      // The gap cannot be filled. Staying subscribed would continue a transcript
+      // with rows missing, so release this session and let the consumer retry.
+      const { snapshot, subscriptionGeneration } = session;
+      this.markRefused(session);
+      if (snapshot && subscriptionGeneration !== undefined)
+        await this.releaseSnapshot(session, snapshot, subscriptionGeneration);
+      if (!session.cancelled) this.opts.onSessionRefused?.(session.id);
     }
   }
 
@@ -1132,7 +1329,7 @@ export class CanonicalClient {
     submission: Omit<PendingSubmission, "submission_id"> & { submission_id?: string },
   ): Promise<unknown> {
     const id = this.aliases.get(submission.session_id) ?? submission.session_id;
-    if (!this.sessions.has(id)) throw new Error("Resume the session before submitting");
+    if (!this.sessions.get(id)?.snapshot) throw new Error("Resume the session before submitting");
     const pending: PendingSubmission = {
       ...submission,
       session_id: id,
@@ -1182,8 +1379,11 @@ export class CanonicalClient {
   ): Promise<RecordValue> {
     id = this.aliases.get(id) ?? id;
     const session = this.sessions.get(id);
-    if (!session) throw new Error("Resume the session before mutating");
-    const params: CanonicalRpcMethods["session.mutate"]["params"] = {
+    if (!session?.snapshot) throw new Error("Resume the session before mutating");
+    const branching = operation === "branch";
+    const earlier = branching ? session.unansweredBranch : undefined;
+    let until = Date.now() + BRANCH_REPEAT_MS;
+    let params: CanonicalRpcMethods["session.mutate"]["params"] = {
       session_id: id,
       request_id: this.id(),
       expected_revision: session.revision,
@@ -1191,8 +1391,25 @@ export class CanonicalClient {
       payload,
     };
     if (includeGeneration) params.expected_generation = session.generation;
+    // Only while no newer turn makes another copy worth having.
+    if (
+      earlier &&
+      earlier.until > Date.now() &&
+      earlier.params.session_id === id &&
+      earlier.params.expected_generation === session.generation &&
+      JSON.stringify(earlier.params.payload) === JSON.stringify(payload)
+    )
+      ({ params, until } = earlier);
     const send = async (): Promise<RecordValue> => {
-      const result = await this.request<RecordValue>("session.mutate", { ...params });
+      if (branching) session.unansweredBranch = { params: { ...params }, until };
+      const result = await this.request<RecordValue>("session.mutate", { ...params }).catch(
+        (error: unknown) => {
+          if (branching && error instanceof JsonRpcGatewayError)
+            session.unansweredBranch = undefined;
+          throw error;
+        },
+      );
+      if (branching) session.unansweredBranch = undefined;
       if (numeric(result.revision)) session.revision = Math.max(session.revision, result.revision);
       if (numeric(result.execution_generation)) session.generation = result.execution_generation;
       return result;
@@ -1209,6 +1426,8 @@ export class CanonicalClient {
         throw error;
       session.revision = data.revision;
       session.generation = data.execution_generation;
+      // The chat has moved on, so this would remove more than the caller has seen.
+      if (operation === "rewind") throw error;
       params.expected_revision = data.revision;
       if (includeGeneration || data.reason === "stale_generation")
         params.expected_generation = data.execution_generation;

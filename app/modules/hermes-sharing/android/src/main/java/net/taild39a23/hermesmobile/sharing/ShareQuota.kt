@@ -49,7 +49,9 @@ internal class ShareQuota(
           val overQuota = used > maxBytes || count.toLong() > maxBytes - used
           val lowDisk = free < reserveBytes ||
             notYetVisible > free - reserveBytes || count.toLong() > free - reserveBytes - notYetVisible
-          if (overQuota && !forceScan && existingSizes != null) {
+          // Sizes from an earlier scan miss bytes that were written since, and those also left the
+          // free space. Look again before refusing, or they count twice.
+          if ((overQuota || lowDisk) && !forceScan && existingSizes != null) {
             retryWithScan = true
             false
           } else if (overQuota || lowDisk) {

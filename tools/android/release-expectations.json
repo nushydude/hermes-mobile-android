@@ -1,0 +1,78 @@
+{
+  "signer": {
+    "sha256": "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c",
+    "reason": "The certificate of the installed Preview. A build with another one cannot update it"
+  },
+  "abi": "arm64-v8a",
+  "permissions": {
+    "android.permission.ACCESS_BACKGROUND_LOCATION": "Place Visits records with the app closed",
+    "android.permission.ACCESS_COARSE_LOCATION": "Place Visits",
+    "android.permission.ACCESS_FINE_LOCATION": "Place Visits",
+    "android.permission.ACCESS_NETWORK_STATE": "Notices when the VPN or network returns",
+    "android.permission.ACCESS_WIFI_STATE": "Added by NetInfo",
+    "android.permission.BROADCAST_CLOSE_SYSTEM_DIALOGS (up to SDK 30)": "Added by Notifee",
+    "android.permission.CAMERA": "Scans the setup QR code and takes photos to send",
+    "android.permission.FOREGROUND_SERVICE": "Keeps voice and alert services running",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK": "Plays spoken replies in the background",
+    "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING": "Stays connected for alerts",
+    "android.permission.INTERNET": "Connects to the gateway",
+    "android.permission.MODIFY_AUDIO_SETTINGS": "Voice recording and playback",
+    "android.permission.POST_NOTIFICATIONS": "Shows alerts",
+    "android.permission.RECEIVE_BOOT_COMPLETED": "Resumes Place Visits and notifications after a restart",
+    "android.permission.RECORD_AUDIO": "Records voice messages",
+    "android.permission.USE_BIOMETRIC": "Added by SecureStore",
+    "android.permission.USE_FINGERPRINT": "Added by SecureStore",
+    "android.permission.VIBRATE": "Haptic feedback and alerts",
+    "android.permission.WAKE_LOCK": "Finishes background work",
+    "android.permission.WRITE_EXTERNAL_STORAGE (up to SDK 28)": "Expo asks for it before it opens the camera on Android 9 and older",
+    "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE": "Added by expo-application",
+    "net.taild39a23.hermesmobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION": "Added by AndroidX to keep receivers private"
+  },
+  "exported": {
+    "net.taild39a23.hermesmobile.MainActivity": "Opens the app, its links and what other apps share with it",
+    "net.taild39a23.hermesmobile.missioncontrol.HermesQuickTileService (needs android.permission.BIND_QUICK_SETTINGS_TILE)": "Quick Settings tile; only Android can bind it",
+    "net.taild39a23.hermesmobile.missioncontrol.HermesWidgetProvider": "Home-screen widget; the launcher asks it to redraw",
+    "net.taild39a23.hermesmobile.placevisits.PlaceVisitBootReceiver": "Resumes Place Visits after a restart or an update; it ignores other actions",
+    "androidx.profileinstaller.ProfileInstallReceiver (needs android.permission.DUMP)": "Added by AndroidX for start-up profiles; only adb and Android can call it",
+    "androidx.work.impl.background.systemjob.SystemJobService (needs android.permission.BIND_JOB_SERVICE)": "Added by WorkManager; only Android can bind it",
+    "androidx.work.impl.diagnostics.DiagnosticsReceiver (needs android.permission.DUMP)": "Added by WorkManager; only adb and Android can call it",
+    "app.notifee.core.AlarmPermissionBroadcastReceiver": "Added by Notifee for exact alarms, which the app does not use",
+    "app.notifee.core.NotificationReceiverActivity": "Added by Notifee; opens the app from a notification"
+  },
+  "intents": {
+    "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED": "Added by Notifee for exact alarms, which the app does not use",
+    "android.appwidget.action.APPWIDGET_UPDATE": "Redraws the widget",
+    "android.intent.action.BOOT_COMPLETED": "Resumes Place Visits; only Android can send it",
+    "android.intent.action.MAIN": "The app icon",
+    "android.intent.action.MY_PACKAGE_REPLACED": "Resumes Place Visits after an update; only Android can send it",
+    "android.intent.action.SEND mimeType=application/json": "Shares a JSON file to a chat",
+    "android.intent.action.SEND mimeType=application/pdf": "Shares a PDF to a chat",
+    "android.intent.action.SEND mimeType=image/*": "Shares a picture to a chat",
+    "android.intent.action.SEND mimeType=text/*": "Shares text, a link or a text file to a chat",
+    "android.intent.action.SEND_MULTIPLE mimeType=application/pdf": "Shares several PDFs to a chat",
+    "android.intent.action.SEND_MULTIPLE mimeType=image/*": "Shares several pictures to a chat",
+    "android.intent.action.VIEW scheme=exp+hermes-mobile": "Added by expo-dev-client for development builds",
+    "android.intent.action.VIEW scheme=hermesmobile": "Links from the widget, the tile, shortcuts and notifications"
+  },
+  "foregroundServices": {
+    "app.notifee.core.ForegroundService (type 0x200)": "Remote messaging: stays connected for alerts",
+    "expo.modules.audio.service.AudioControlsService (type 0x2)": "Media playback: reads replies aloud in the background, when the owner turned that on"
+  },
+  "fonts": {
+    "raw/_node_modules_expo_vectoricons_build_vendor_reactnativevectoricons_fonts_ionicons": "Every icon in the app"
+  },
+  "files": {
+    "assets/index.android.bundle": "The app's own code",
+    "lib/arm64-v8a/libhermesvm.so": "Runs that code",
+    "lib/arm64-v8a/libexpo-modules-core.so": "Loads the native modules",
+    "lib/arm64-v8a/libexpo-sqlite.so": "Saved chats and settings",
+    "lib/arm64-v8a/libbarhopper_v3.so": "Reads the setup QR code"
+  },
+  "constructors": {
+    "androidx.work.impl.WorkDatabase_Impl": "()V",
+    "app.notifee.core.database.NotifeeCoreDatabase_Impl": "()V",
+    "net.taild39a23.hermesmobile.placevisits.AutomaticReadingExpiryWorker": "(Landroid/content/Context;Landroidx/work/WorkerParameters;)V",
+    "net.taild39a23.hermesmobile.placevisits.AutomaticReadingWorker": "(Landroid/content/Context;Landroidx/work/WorkerParameters;)V",
+    "net.taild39a23.hermesmobile.placevisits.PlaceVisitSyncWorker": "(Landroid/content/Context;Landroidx/work/WorkerParameters;)V"
+  }
+}

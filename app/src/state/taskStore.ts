@@ -1,4 +1,5 @@
 import * as SQLite from "expo-sqlite";
+import { SECURE_DELETE } from "../secureDelete";
 import { appManager } from "./index";
 import {
   projectTaskEvent,
@@ -12,7 +13,8 @@ try {
   const cache = SQLite.openDatabaseSync("hermes-tasks.db");
   try {
     cache.execSync(
-      "CREATE TABLE IF NOT EXISTS task_cache (origin TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
+      SECURE_DELETE +
+        "CREATE TABLE IF NOT EXISTS task_cache (origin TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
     );
   } catch (error) {
     try {
@@ -187,6 +189,24 @@ appManager.subscribeVoiceEvents((event) => {
     );
 });
 export const taskStore = {
+  /** Removes the tasks of a gateway that is no longer connected. */
+  erase: (target: string): Promise<void> => {
+    if (origin === target) {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      pendingWrite = null;
+      switchOrigin("");
+    }
+    const work = writeTail
+      .catch(() => {})
+      .then(async () => {
+        if (!db) throw new Error("Local storage is unavailable");
+        await db.runAsync("DELETE FROM task_cache WHERE origin = ?", target);
+        await db.execAsync("VACUUM").catch(() => {});
+      });
+    writeTail = work.catch(() => {});
+    return work;
+  },
   subscribe: (fn: () => void) => {
     listeners.add(fn);
     return () => {

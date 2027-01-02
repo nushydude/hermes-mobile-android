@@ -1,101 +1,50 @@
-export const MAX_FILE_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+/** Hermes takes no more in one file. */
+export const MAX_FILE_BYTES = 16 * 1024 * 1024;
 
-export type FileAttachmentKind = "pdf" | "file";
-
-export type ClassifiedFileAttachment = {
-  kind: FileAttachmentKind;
-  mime: string;
-  safeName: string;
-};
-
-export type FileAttachmentValidation =
-  ({ ok: true } & ClassifiedFileAttachment) | { ok: false; error: string };
-
-const EXTENSION_MIME_MAP: Record<string, string> = {
-  pdf: "application/pdf",
-  txt: "text/plain",
-  md: "text/markdown",
-  json: "application/json",
-  csv: "text/csv",
-  xml: "application/xml",
-  yaml: "application/x-yaml",
-  yml: "application/x-yaml",
-  html: "text/html",
-  htm: "text/html",
-  zip: "application/zip",
-};
-
-function sanitizeFilename(name: string): string {
-  const withoutControls = name.replace(/[\u0000-\u001f\u007f]+/g, "");
-  if (!withoutControls.replace(/[/\\\s]+/g, "")) {
-    return "";
-  }
-  const normalized = withoutControls.replace(/[/\\]+/g, "_").trim();
-  if (!normalized || normalized === "." || normalized === "..") {
-    return "";
-  }
-  return normalized;
+/** A file of the phone, for a chat. */
+export interface PhoneFile {
+  name: string;
+  size: number;
+  bytes: () => Promise<Uint8Array>;
 }
 
-function normalizeMime(mime?: string | null): string {
-  if (typeof mime !== "string") return "";
-  const cleaned = mime.replace(/[\u0000-\u001f\u007f]+/g, "").trim();
-  if (!cleaned) return "";
-  return cleaned.split(";")[0].trim().toLowerCase();
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function extensionOf(filename: string): string {
-  const dot = filename.lastIndexOf(".");
-  if (dot <= 0 || dot === filename.length - 1) return "";
-  return filename.slice(dot + 1).toLowerCase();
+/**
+ * The name for a file on the PC. Hermes keeps only these characters, and puts a dash in place of
+ * others, so an accent would cost its letter.
+ */
+export function uploadName(name: string): string {
+  const plain = name
+    .normalize("NFKD")
+    .replace(/\p{M}+/gu, "")
+    .replace(/[^A-Za-z0-9._-]+/g, "-");
+  const [, stem, ending] = /^(.*?)(\.[A-Za-z0-9]{1,10})?$/.exec(plain)!;
+  return (stem.slice(0, 100).replace(/^[.-]+|[.-]+$/g, "") || "attachment") + (ending ?? "");
 }
 
-export function classifyFileAttachment(
-  name: string,
-  mime?: string | null,
-): ClassifiedFileAttachment {
-  const safeName = sanitizeFilename(name);
-  const normalizedMime = normalizeMime(mime);
-  const ext = extensionOf(safeName);
-
-  if (
-    normalizedMime === "application/pdf" ||
-    normalizedMime === "application/x-pdf" ||
-    ext === "pdf"
-  ) {
-    return {
-      kind: "pdf",
-      mime: "application/pdf",
-      safeName,
-    };
-  }
-
-  const resolvedMime = normalizedMime || EXTENSION_MIME_MAP[ext] || "application/octet-stream";
-
-  return {
-    kind: "file",
-    mime: resolvedMime,
-    safeName,
-  };
+/** The body of a form with one file. The `name` must come from `uploadName`. */
+export function fileForm(name: string, content: Uint8Array, boundary: string): Uint8Array {
+  const encoder = new TextEncoder();
+  const head = encoder.encode(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+  );
+  const tail = encoder.encode(`\r\n--${boundary}--\r\n`);
+  const body = new Uint8Array(head.length + content.length + tail.length);
+  body.set(head);
+  body.set(content, head.length);
+  body.set(tail, head.length + content.length);
+  return body;
 }
 
-export function validateFileAttachment(
-  name: string,
-  sizeBytes: number,
-  mime?: string | null,
-): FileAttachmentValidation {
-  const classified = classifyFileAttachment(name, mime);
-  if (!classified.safeName) {
-    return { ok: false, error: "File name is required." };
-  }
-  if (!Number.isFinite(sizeBytes) || sizeBytes < 0) {
-    return { ok: false, error: "Invalid file size." };
-  }
-  if (sizeBytes > MAX_FILE_ATTACHMENT_BYTES) {
-    return { ok: false, error: "File exceeds the 25 MiB attachment limit." };
-  }
-  return {
-    ok: true,
-    ...classified,
-  };
-}
+/** How Hermes names an attached file in a message. */
+export const isFileReference = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 8192 && /^@file:[^\p{Cc}]+$/u.test(value);
+
+/** Puts references to files on lines of their own after a text. The space ends the last one. */
+export const withFiles = (text: string, references: string[]): string =>
+  references.length ? [text.trimEnd(), ...references].filter(Boolean).join("\n") + " " : text;

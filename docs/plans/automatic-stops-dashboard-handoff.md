@@ -40,12 +40,13 @@ These values are synthetic. `capturedAt` is UTC Unix milliseconds. Validate UUID
   enrollment and an enabled capability response. Capture requests balanced-power Android location
   updates every two minutes with batch delivery allowed up to ten minutes. Android controls actual
   delivery.
-- The backup-excluded queue prunes readings older than 72 hours on store activity and keeps at most
-  2,160 readings. WorkManager requests periodic work every 15 minutes without a network
-  constraint so it can prune offline. A manual upload retry requires connectivity. A batch
+- The backup-excluded queue prunes readings older than 72 hours on store activity, and every six hours
+  without a network. It keeps at most 2,160 readings. WorkManager runs one periodic upload every 15 minutes while the phone has a
+  connection. After failures it waits longer, from 30 seconds up to 5 hours. Retry, opening the app
+  or the VPN returning starts it at once, unless an upload is running. A batch
   holds up to 32 rows. An exact success acknowledgement clears those rows.
-- Transient transport failures, 429 and 5xx retry. A TLS handshake or peer verification error
-  stops upload and surfaces recovery. A 401 invalidates the matching enrollment. A 403 or 404
+- Transient transport failures, 429 and 5xx retry. A certificate or host name
+  error stops upload and surfaces recovery. A 401 invalidates the matching enrollment. A 403 or 404
   from upload disables Automatic Stops and drops its unsent readings. Manual pause also drops
   unsent readings and fences new uploads. A request already in flight can still reach Dashboard.
   Capture registration and upload have separate recovery controls.

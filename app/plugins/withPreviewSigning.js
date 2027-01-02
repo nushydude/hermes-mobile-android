@@ -1,11 +1,12 @@
 const { withAppBuildGradle } = require("expo/config-plugins");
+const setGradleBlock = require("./gradleBlock");
 
 module.exports = function withPreviewSigning(config) {
   return withAppBuildGradle(config, (mod) => {
-    const marker = "// Hermes Mobile: protected preview signing";
-    if (!mod.modResults.contents.includes(marker)) {
-      mod.modResults.contents += `
-${marker}
+    mod.modResults.contents = setGradleBlock(
+      mod.modResults.contents,
+      "protected preview signing",
+      `
 def hermesPreviewKeystore = System.getenv("HERMES_PREVIEW_KEYSTORE")
 if (hermesPreviewKeystore) {
     android.signingConfigs.create("hermesPreview") {
@@ -16,8 +17,8 @@ if (hermesPreviewKeystore) {
     }
     android.buildTypes.release.signingConfig = android.signingConfigs.hermesPreview
 }
-`;
-    }
+`,
+    );
     return mod;
   });
 };

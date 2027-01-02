@@ -47,6 +47,8 @@ const mocks = vi.hoisted(() => ({
   >(),
   nextRowId: 1,
   netListener: null as null | ((state: { isConnected: boolean | null }) => void),
+  vpnState: null as boolean | null,
+  vpnListener: null as null | ((event: { active: boolean | null; routeChanged?: boolean }) => void),
   sqliteFail: false,
   sqliteWriteFail: false,
 }));
@@ -124,6 +126,16 @@ vi.mock("expo-sqlite", () => ({
   },
 }));
 
+vi.mock("./state/vpnStatus", () => ({
+  vpnStatus: {
+    getVpnState: async () => mocks.vpnState,
+    addListener: (_name: string, listener: NonNullable<typeof mocks.vpnListener>) => {
+      mocks.vpnListener = listener;
+      return { remove: () => {} };
+    },
+  },
+}));
+
 vi.mock("@react-native-community/netinfo", () => ({
   default: {
     addEventListener: vi.fn((cb: (state: { isConnected: boolean | null }) => void) => {
@@ -144,6 +156,8 @@ beforeEach(() => {
   mocks.failedFrames.clear();
   mocks.nextRowId = 1;
   mocks.netListener = null;
+  mocks.vpnListener = null;
+  mocks.vpnState = null;
   mocks.sqliteFail = false;
   mocks.sqliteWriteFail = false;
   MockWebSocket.instances = [];
@@ -165,6 +179,8 @@ describe("ntfyClient", () => {
       hostLabel: null,
       status: "unconfigured",
       errorMessage: null,
+      changedAt: null,
+      failingSince: null,
     });
     expect(MockWebSocket.instances).toHaveLength(0);
   });
@@ -192,6 +208,8 @@ describe("ntfyClient", () => {
       hostLabel: "pc.tailnet.ts.net:9121",
       status: "connected",
       errorMessage: null,
+      changedAt: expect.any(Number),
+      failingSince: null,
     });
 
     firstSocket.emitMessage({
@@ -236,6 +254,207 @@ describe("ntfyClient", () => {
     expect(client.getNtfyState().status).toBe("connecting");
   });
 
+  it("leaves a healthy connection alone however long it stays quiet", async () => {
+    vi.useFakeTimers();
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_1");
+    const client = await import("./ntfyClient");
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+    // On this endpoint ntfy sends one "open" message and then only ping frames,
+    // which never reach JavaScript.
+    MockWebSocket.instances[0].emitMessage({ event: "open", time: 1_000 });
+    const connectedAt = Date.now();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    client.checkNtfyConnection();
+    mocks.netListener?.({ isConnected: true });
+    mocks.vpnListener?.({ active: true });
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(client.getNtfyState()).toMatchObject({ status: "connected", changedAt: connectedAt });
+  });
+
+  it("replaces a connection that the native ping failed and receives the missed alert once", async () => {
+    vi.useFakeTimers();
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_1");
+    const client = await import("./ntfyClient");
+    const onMessage = vi.fn();
+    client.setNtfyHandlers({ onMessage });
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+    MockWebSocket.instances[0].emitMessage({ event: "open", time: 1_000 });
+
+    await vi.advanceTimersByTimeAsync(600_000);
+    MockWebSocket.instances[0].emitError();
+    const lostAt = Date.now();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(client.getNtfyState()).toMatchObject({ status: "reconnecting", changedAt: lostAt });
+    expect(MockWebSocket.instances).toHaveLength(2);
+    const second = MockWebSocket.instances[1];
+    // No alert has arrived yet, so there is no ID to resume from.
+    expect(second.url).toBe("wss://pc.tailnet.ts.net/topic_1/ws?since=1000");
+    second.emitMessage({ event: "open", time: 1_605 });
+    second.emitMessage({ event: "message", id: "missed", message: "Reply ready", priority: 3 });
+    expect(onMessage).toHaveBeenCalledTimes(1);
+
+    second.emitClose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(MockWebSocket.instances[2].url).toBe("wss://pc.tailnet.ts.net/topic_1/ws?since=missed");
+  });
+
+  it("asks again for alerts that a connection lost before delivering them", async () => {
+    vi.useFakeTimers();
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_1");
+    const client = await import("./ntfyClient");
+    client.setNtfyHandlers({ onMessage: () => Promise.reject(new Error("display failed")) });
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+    const since = async () => {
+      MockWebSocket.instances.at(-1)!.emitClose();
+      await vi.advanceTimersByTimeAsync(5_000);
+      return new URL(MockWebSocket.instances.at(-1)!.url).searchParams.get("since");
+    };
+    MockWebSocket.instances[0].emitMessage({ event: "open", time: 1_000 });
+    expect(await since()).toBe("1000");
+    // Missed alerts come after "open", so its later time must not replace the older one.
+    MockWebSocket.instances[1].emitMessage({ event: "open", time: 2_000 });
+    expect(await since()).toBe("1000");
+    // Nor may an alert that could not be shown be skipped.
+    MockWebSocket.instances[2].emitMessage({ event: "message", id: "a", message: "x" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await since()).toBe("1000");
+  });
+
+  it("replaces a connection attempt that never opens", async () => {
+    vi.useFakeTimers();
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_1");
+    const client = await import("./ntfyClient");
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+    await vi.advanceTimersByTimeAsync(33_000);
+    expect(MockWebSocket.instances[0].closed).toBe(true);
+    expect(MockWebSocket.instances).toHaveLength(2);
+  });
+
+  it("retries at once when the app, network or VPN comes back", async () => {
+    vi.useFakeTimers();
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_1");
+    // Tailscale was off before this listener started, so only the snapshot says so.
+    mocks.vpnState = false;
+    const client = await import("./ntfyClient");
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+    const sockets = () => MockWebSocket.instances.length;
+    const open = () => MockWebSocket.instances.at(-1)!.emitMessage({ event: "open" });
+    const lose = () => MockWebSocket.instances.at(-1)!.emitClose();
+
+    mocks.vpnListener?.({ active: true });
+    expect(sockets()).toBe(2);
+    for (const comesBack of [
+      () => client.checkNtfyConnection(),
+      () => mocks.netListener?.({ isConnected: true }),
+      () => mocks.vpnListener?.({ active: true }),
+    ]) {
+      open();
+      const before = sockets();
+      comesBack();
+      expect(sockets()).toBe(before);
+      lose();
+      mocks.netListener?.({ isConnected: false });
+      mocks.vpnListener?.({ active: null });
+      expect(sockets()).toBe(before);
+      comesBack();
+      expect(sockets()).toBe(before + 1);
+    }
+
+    // The open socket belongs to the earlier VPN.
+    open();
+    const before = sockets();
+    mocks.vpnListener?.({ active: false });
+    expect(sockets()).toBe(before);
+    mocks.vpnListener?.({ active: true });
+    expect(sockets()).toBe(before + 1);
+    open();
+    mocks.vpnListener?.({ active: true, routeChanged: true });
+    expect(sockets()).toBe(before + 2);
+
+    client.setNtfyActive(false);
+    client.checkNtfyConnection();
+    mocks.vpnListener?.({ active: true, routeChanged: true });
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(sockets()).toBe(before + 2);
+  });
+
+  it("tells since when it tries without success, also across a pause", async () => {
+    vi.useFakeTimers();
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_1");
+    const client = await import("./ntfyClient");
+    const latest = () => MockWebSocket.instances.at(-1)!;
+    const since = () => client.getNtfyState().failingSince;
+    await client.initializeNtfy();
+    expect(since()).toBeNull();
+    client.setNtfyActive(true);
+    const start = Date.now();
+    latest().emitClose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    client.retryNtfyNow();
+    expect(since()).toBe(start);
+    client.setNtfyActive(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    client.setNtfyActive(true);
+    expect(since()).toBe(start);
+    latest().emitMessage({ event: "open", time: 1_000 });
+    expect(since()).toBeNull();
+    client.setNtfyActive(false);
+    expect(since()).toBeNull();
+    client.setNtfyActive(true);
+    latest().emitClose();
+    expect(since()).toBe(Date.now());
+    await vi.advanceTimersByTimeAsync(60_000);
+    await client.saveNtfySubscription("https://new.tailnet.ts.net/topic_2");
+    expect(since()).toBe(Date.now());
+  });
+
+  it("reports when alerts stopped, and starts again for a new subscription", async () => {
+    vi.useFakeTimers();
+    mocks.secure.set("hermes_ntfy_subscription_v1", "https://pc.tailnet.ts.net/topic_1");
+    const client = await import("./ntfyClient");
+    const latest = () => MockWebSocket.instances.at(-1)!;
+    client.setNtfyActive(true);
+    await client.initializeNtfy();
+    expect(client.getNtfyState().changedAt).toBeNull();
+    latest().emitMessage({ event: "open", time: 1_000 });
+
+    // The app goes to the background without the monitor, and opens an hour later.
+    await vi.advanceTimersByTimeAsync(60_000);
+    client.setNtfyActive(false);
+    const pausedAt = Date.now();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    client.setNtfyActive(true);
+    expect(client.getNtfyState()).toMatchObject({ status: "connecting", changedAt: pausedAt });
+
+    // Failed and repeated attempts do not move the time.
+    latest().emitClose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    client.retryNtfyNow();
+    expect(client.getNtfyState().changedAt).toBe(pausedAt);
+    expect(latest().url).toContain("?since=1000");
+    latest().emitMessage({ event: "open", time: 4_700 });
+    expect(client.getNtfyState()).toMatchObject({ status: "connected", changedAt: Date.now() });
+
+    // Another server has its own clock and its own connection time.
+    await client.saveNtfySubscription("https://new.tailnet.ts.net/topic_2");
+    expect(client.getNtfyState()).toMatchObject({ status: "connecting", changedAt: null });
+    expect(latest().url).toBe("wss://new.tailnet.ts.net/topic_2/ws");
+    latest().emitMessage({ event: "open", time: 9_000 });
+    latest().emitClose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(latest().url).toContain("?since=9000");
+
+    await client.clearNtfySubscription();
+    await client.saveNtfySubscription("https://pc.tailnet.ts.net/topic_1");
+    expect(latest().url).toBe("wss://pc.tailnet.ts.net/topic_1/ws");
+    expect(client.getNtfyState().changedAt).toBeNull();
+  });
+
   it("atomically replaces subscription only after validation and clears cursor on replace/disconnect", async () => {
     mocks.secure.set("hermes_ntfy_subscription_v1", "https://old.tailnet.ts.net/old_topic");
     mocks.meta.set("last_ntfy_id", "old-msg-1");
@@ -275,6 +494,8 @@ describe("ntfyClient", () => {
       hostLabel: null,
       status: "unconfigured",
       errorMessage: null,
+      changedAt: null,
+      failingSince: null,
     });
   });
 

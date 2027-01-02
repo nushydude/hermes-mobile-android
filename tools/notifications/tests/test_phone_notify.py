@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
 path = pathlib.Path(__file__).parents[1] / "plugin" / "phone-notify" / "__init__.py"
@@ -21,7 +22,7 @@ class Tests(unittest.TestCase):
         ctx = Context()
         plugin.register(ctx)
         self.addCleanup(plugin._notifier.close)
-        self.assertEqual(set(ctx.hooks), {"on_human_input_request", "on_human_input_resolved", "post_llm_call", "on_session_end", "on_cron_failed", "on_subagent_failed"})
+        self.assertEqual(set(ctx.hooks), {"on_human_input_request", "on_human_input_resolved", "post_llm_call", "on_session_end", "on_cron_failed", "subagent_stop"})
 
     def test_registration_tolerates_older_registry(self):
         core = {"on_human_input_request", "on_human_input_resolved", "post_llm_call", "on_session_end"}
@@ -49,6 +50,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(n.queue.get_nowait()[0], "clear")
         n.human_resolved(session_id="s", request_id="r")
         self.assertTrue(n.queue.empty())
+
+    def test_the_turn_of_a_child_agent_is_silent(self):
+        n = plugin.Notifier(start=False)
+        n.post_llm(session_id="child", turn_id="t", user_message="Read the docs", platform="subagent")
+        n.session_end(session_id="child", turn_id="t", completed=True, platform="subagent")
+        n.session_end(session_id="child", turn_id="t2", failed=True, platform="subagent")
+        self.assertTrue(n.queue.empty())
+        self.assertFalse(n.pending)
+        n.post_llm(session_id="s", turn_id="t", user_message="hello", platform="tui")
+        n.session_end(session_id="s", turn_id="t", completed=True, platform="tui")
+        self.assertEqual(n.queue.get_nowait()[1], "s")
 
     def test_final_turn_filter_and_dedup(self):
         n = plugin.Notifier(start=False)
@@ -232,39 +244,65 @@ class Tests(unittest.TestCase):
         self.assertTrue(non_ascii_only_title.isascii())
         self.assertEqual(non_ascii_only_title, "Hermes")
 
-    def test_cron_failed_and_subagent_failed(self):
+    def test_cron_failed(self):
         n = plugin.Notifier(start=False)
         n.cron_failed(job_id="nightly", run_id="run-1", session_title="Nightly backup")
         n.cron_failed(job_id="nightly", run_id="run-1", session_title="Nightly backup")
-        n.subagent_failed(session_id="sess-9", task_id="sub-7", session_title="Refactor parser")
-        n.subagent_failed(session_id="sess-9", task_id="sub-7", session_title="Refactor parser")
-        self.assertEqual(n.queue.qsize(), 2)
-        items = [n.queue.get_nowait() for _ in range(2)]
-        reqs = self._capture_send(
+        self.assertEqual(n.queue.qsize(), 1)
+        request = self._capture_send(
             {"publish_url": "http://127.0.0.1:9130", "topic": "a", "include_session_title": True},
-            items,
-        )
-        self.assertEqual(reqs[0].data, b"Hermes scheduled job failed")
-        self.assertEqual(reqs[0].get_header("Priority"), "high")
-        cron_tags = (reqs[0].get_header("Tags") or "").split(",")
-        self.assertEqual(cron_tags[0], "warning")
-        expected_cron = plugin.Notifier._correlation_digest("", "cron", "run-1")
-        self.assertEqual(reqs[0].get_header("X-sequence-id"), f"cron-{expected_cron}")
-        self.assertIn(f"hermes-event:cron:{expected_cron}", cron_tags)
-        self.assertEqual(reqs[0].get_header("Title"), "Hermes - Nightly backup")
-        self.assertTrue(reqs[0].get_header("Title").isascii())
-        self.assertEqual(reqs[0].get_header("Click"), "hermesmobile://ops")
+            [n.queue.get_nowait()],
+        )[0]
+        self.assertEqual(request.data, b"Hermes scheduled job failed")
+        self.assertEqual(request.get_header("Priority"), "high")
+        tags = (request.get_header("Tags") or "").split(",")
+        self.assertEqual(tags[0], "warning")
+        expected = plugin.Notifier._correlation_digest("", "cron", "run-1")
+        self.assertEqual(request.get_header("X-sequence-id"), f"cron-{expected}")
+        self.assertIn(f"hermes-event:cron:{expected}", tags)
+        self.assertEqual(request.get_header("Title"), "Hermes - Nightly backup")
+        self.assertTrue(request.get_header("Title").isascii())
+        self.assertEqual(request.get_header("Click"), "hermesmobile://ops")
 
-        self.assertEqual(reqs[1].data, b"Hermes background task failed")
-        self.assertEqual(reqs[1].get_header("Priority"), "high")
-        sub_tags = (reqs[1].get_header("Tags") or "").split(",")
-        self.assertEqual(sub_tags[0], "warning")
-        expected_sub = plugin.Notifier._correlation_digest("sess-9", "subagent", "sub-7")
-        self.assertEqual(reqs[1].get_header("X-sequence-id"), f"subagent-{expected_sub}")
-        self.assertIn(f"hermes-event:subagent:{expected_sub}", sub_tags)
-        self.assertEqual(reqs[1].get_header("Title"), "Hermes - Refactor parser")
-        self.assertTrue(reqs[1].get_header("Title").isascii())
-        self.assertEqual(reqs[1].get_header("Click"), "hermesmobile://session/sess-9")
+    def test_a_failed_background_task_alerts_and_opens_its_chat(self):
+        # The fields of Hermes 062877be89, agent/subagents/results.py.
+        stopped = {
+            "parent_session_id": "sess-9", "parent_turn_id": "turn-1", "child_session_id": "child-7",
+            "child_role": "leaf", "child_summary": "private summary",
+            "tool_call_history": [{"tool_name": "private_tool"}], "duration_ms": 1234,
+        }
+        for status in ("failed", "error", "timeout"):
+            with self.subTest(status=status):
+                n = plugin.Notifier(start=False)
+                n.subagent_stop(**stopped, child_status=status)
+                self.assertEqual(n.queue.qsize(), 1)
+                item = n.queue.get_nowait()
+                self.assertNotIn("private", repr(item))
+                request = self._capture_send({"publish_url": "http://127.0.0.1:9130", "topic": "a"}, [item])[0]
+                self.assertEqual(request.data, b"Hermes background task failed")
+                self.assertEqual(request.get_header("Priority"), "high")
+                expected = plugin.Notifier._correlation_digest("", "subagent", "child-7")
+                self.assertEqual(request.get_header("X-sequence-id"), f"subagent-{expected}")
+                self.assertEqual(request.get_header("Tags"), f"warning,hermes-event:subagent:{expected}")
+                self.assertEqual(request.get_header("Click"), "hermesmobile://session/sess-9")
+
+    def test_a_background_task_that_did_not_fail_is_silent(self):
+        n = plugin.Notifier(start=False)
+        for status in ("completed", "interrupted", "", None, 5, ["failed"]):
+            n.subagent_stop(parent_session_id="sess-9", child_session_id="child-7", child_status=status)
+        self.assertEqual(n.queue.qsize(), 0)
+
+    def test_each_failure_of_a_job_alerts_when_no_run_id_is_sent(self):
+        for ids in ({"job_id": "nightly"}, {"id": "nightly"}, {"session_id": "cron-session", "job_id": "nightly"}):
+            with self.subTest(ids=ids):
+                n = plugin.Notifier(start=False)
+                for _ in range(3):
+                    n.cron_failed(**ids)
+                items = [n.queue.get_nowait() for _ in range(n.queue.qsize())]
+                self.assertEqual(len(items), 3)
+                self.assertEqual(len({item[2] for item in items}), 3)  # none replaces another on the phone
+                self.assertEqual({item[1] for item in items}, {ids.get("session_id")})
+                self.assertNotIn("nightly", repr(items))
 
     def test_distinct_events_same_session_have_distinct_opaque_correlation_ids(self):
         n = plugin.Notifier(start=False)
@@ -272,9 +310,11 @@ class Tests(unittest.TestCase):
         n.session_end(session_id="sess-shared", turn_id="turn-secret-42", completed=True)
         n.human_request(session_id="sess-shared", request_id="req-secret-99", kind="approval", prompt="secret")
         n.cron_failed()
+        n.cron_failed()
+        n.subagent_stop(child_status="failed")
         items = [n.queue.get_nowait() for _ in range(n.queue.qsize())]
         reqs = self._capture_send({"publish_url": "http://127.0.0.1:9130", "topic": "a"}, items)
-        self.assertEqual(len(reqs), 3)
+        self.assertEqual(len(reqs), 5)
         end_seq = reqs[0].get_header("X-sequence-id")
         req_seq = reqs[1].get_header("X-sequence-id")
         self.assertNotEqual(end_seq, req_seq)
@@ -284,7 +324,83 @@ class Tests(unittest.TestCase):
             self.assertNotIn("turn-secret-42", raw_headers)
             self.assertNotIn("req-secret-99", raw_headers)
             self.assertNotIn("secret", raw_headers)
-        self.assertIsNone(reqs[2].get_header("X-sequence-id"))
+        # Failures without an ID stay separate alerts, and each keeps one ID for its retries.
+        random_ids = [req.get_header("X-sequence-id") for req in reqs[2:]]
+        self.assertEqual(len(set(random_ids)), 3)
+        for value, prefix in zip(random_ids, ("cron", "cron", "subagent")):
+            self.assertRegex(value, f"^{prefix}-[0-9a-f]{{32}}$")
         self.assertEqual(reqs[2].get_header("Tags"), "warning")
+
+
+class RetryTests(unittest.TestCase):
+    """The worker thread against a local server that answers with the given statuses, then 200."""
+
+    def start(self, statuses, delays=(0, 0, 0)):
+        received = []
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                status = statuses.pop(0) if statuses else 200
+                received.append((self.command, self.headers.get("X-Sequence-ID"), status))
+                if status is None:
+                    self.close_connection = True  # no answer at all
+                    return
+                self.send_response(status)
+                self.end_headers()
+            do_POST = do_PUT = answer
+            def log_message(self, *args): pass
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        serving = threading.Thread(target=server.serve_forever)
+        serving.start()
+        self.addCleanup(serving.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        config = pathlib.Path(folder.name) / "config.json"
+        config.write_text(json.dumps({"publish_url": f"http://127.0.0.1:{server.server_port}", "topic": "a"}))
+        patcher = patch.object(plugin, "_RETRY_DELAYS", delays)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        n = plugin.Notifier(config)
+        self.addCleanup(n.thread.join, 5)
+        self.addCleanup(n.close)
+        return n, received
+
+    def settle(self, n, received, count):
+        deadline = time.monotonic() + 5
+        while (len(received) < count or n.retries or n.queue.unfinished_tasks) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.5)  # long enough for one more, unwanted, try
+
+    def test_urgent_alert_arrives_once_after_two_refusals(self):
+        n, received = self.start([None, 503])
+        n.human_request(session_id="s", request_id="r", kind="approval")
+        self.settle(n, received, 3)
+        seq = plugin.Notifier._request_sequence("s", "r")
+        self.assertEqual(received, [("POST", seq, None), ("POST", seq, 503), ("POST", seq, 200)])
+
+    def test_urgent_alert_is_given_up_after_a_few_tries(self):
+        n, received = self.start([503] * 20)
+        n.human_request(session_id="s", request_id="r", kind="approval")
+        self.settle(n, received, 4)
+        self.assertEqual(len(received), 1 + len(plugin._RETRY_DELAYS))
+
+    def test_refused_credentials_and_ordinary_alerts_are_not_retried(self):
+        n, received = self.start([403, 503])
+        n.human_request(session_id="s", request_id="r", kind="approval")
+        n.session_end(session_id="s", turn_id="t", interrupted=True)
+        self.settle(n, received, 2)
+        self.assertEqual([status for _, _, status in received], [403, 503])
+
+    def test_answered_request_does_not_alert_later(self):
+        n, received = self.start([503], delays=(1,))
+        n.human_request(session_id="s", request_id="r", kind="approval")
+        deadline = time.monotonic() + 5
+        while not n.retries and time.monotonic() < deadline: time.sleep(0.01)
+        n.human_resolved(session_id="s", request_id="r")
+        self.settle(n, received, 2)
+        self.assertEqual([(method, status) for method, _, status in received], [("POST", 503), ("PUT", 200)])
+
 
 if __name__ == "__main__": unittest.main()

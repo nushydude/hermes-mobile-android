@@ -4,7 +4,6 @@ export type VoicePhase =
   | "permission"
   | "recording"
   | "transcribing"
-  | "review"
   | "sending"
   | "sent"
   | "playing"
@@ -12,58 +11,65 @@ export type VoicePhase =
   | "paused"
   | "cooldown";
 export class DefiniteVoiceSendError extends Error {}
-export type VoiceOutcome = "interrupted" | "error" | "empty" | "timeout";
+type VoiceImages = Array<{ path: string; mime: string }>;
 export type VoiceState = {
   phase: VoicePhase;
-  text: string;
   error: string | null;
   notice: string | null;
   activity: VadFeedback | null;
-  sentText: string;
 };
 export type VoiceAdapters = {
   valid: () => boolean;
-  shouldSpeak?: () => boolean;
-  automaticReady?: () => boolean;
+  /** Whether the chat can go on, so that listening makes sense. */
+  ready?: () => boolean;
+  /** Whether a message can be sent now. */
   captureReady?: () => boolean;
-  cancelPendingReply: () => void;
+  /** Whether the chat shows that the turn of the last message has ended. */
+  turnOver?: () => boolean;
+  /** Stops waiting for the reply to the last message. */
+  forgetTurn?: () => void;
   permission: () => Promise<boolean>;
   prepare: () => Promise<void>;
   start: () => void;
   stop: () => Promise<string | null>;
   discard: () => Promise<void>;
   transcribe: (uri: string, signal: AbortSignal) => Promise<string>;
-  send: (
-    text: string,
-    valid: () => boolean,
-    images?: Array<{ path: string; mime: string }>,
-  ) => Promise<void>;
+  send: (text: string, valid: () => boolean, images?: VoiceImages) => Promise<void>;
   play: (text: string, signal: AbortSignal) => Promise<void | "finished" | "stopped">;
+  /** Speaks words that `addSpeech` can add to, until `finishSpeech`. */
+  speak?: (words: string, signal: AbortSignal) => Promise<void | "finished" | "stopped">;
+  addSpeech?: (words: string) => void;
+  finishSpeech?: () => void;
   stopPlayback: () => void;
 };
+const NEEDS_ATTENTION = "Conversation paused because the chat needs attention.";
+const NO_SPEECH = "No speech detected. Tap Resume to try again.";
+const STILL_WORKING =
+  "Hermes is still working on your message. Tap Resume when its reply is in the chat.";
+/** How often a new turn waits for the chat to be free, after the last one was spoken. */
+const REARM_TRIES = 10;
+
+/** A hands-free conversation, or without one only the reading of a reply. */
 export class VoiceController {
   private generation = 0;
   private earlyReply: string | null = null;
   private controller: AbortController | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private operation: Promise<void> = Promise.resolve();
-  private automatic = false;
+  private conversation = false;
   private pending = false;
+  private saving = false;
+  /** Words that came while the message was still being saved. */
+  private earlyWords: string[] = [];
+  /** Whether Hermes is spoken while it writes, and whether the user has interrupted that. */
+  private speaksEarly = false;
+  private interrupted = false;
   private silenceRetries = 0;
   private vad: VoiceActivity | null = null;
-  private pendingOutcome: VoiceOutcome | null = null;
-  private state: VoiceState = {
-    phase: "idle",
-    text: "",
-    error: null,
-    notice: null,
-    activity: null,
-    sentText: "",
-  };
+  private state: VoiceState = { phase: "idle", error: null, notice: null, activity: null };
   private listeners = new Set<() => void>();
   constructor(private adapter: VoiceAdapters) {}
   getState = () => this.state;
-  isAutomatic = () => this.automatic;
   hasPending = () => this.pending;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -87,41 +93,35 @@ export class VoiceController {
       await this.adapter.discard();
     } catch {}
   }
-  end = () => {
+  /** Stops what runs. The next capture waits until the recorder is free. */
+  private halt() {
     this.generation++;
     this.controller?.abort();
     this.controller = null;
     this.clearTimer();
-    this.adapter.cancelPendingReply();
-    this.adapter.stopPlayback();
-    const prior = this.operation,
-      cleanup = this.discard();
-    this.operation = Promise.all([prior.catch(() => {}), cleanup]).then(() => {});
-    this.pendingOutcome = null;
-    this.earlyReply = null;
-    this.automatic = false;
-    this.pending = false;
     this.vad = null;
-    this.set({ phase: "idle", text: "", error: null, notice: null, activity: null, sentText: "" });
+    this.speaksEarly = false;
+    this.interrupted = false;
+    this.adapter.stopPlayback();
+    const prior = this.operation;
+    const cleanup = this.discard();
+    this.operation = Promise.all([prior.catch(() => {}), cleanup]).then(() => {});
+  }
+  end = () => {
+    this.halt();
+    this.earlyReply = null;
+    this.conversation = false;
+    this.pending = false;
+    this.set({ phase: "idle", error: null, notice: null, activity: null });
     return this.operation;
   };
-  start = async () => {
-    if (!["idle", "review", "error", "sent"].includes(this.state.phase) || !this.adapter.valid())
-      return;
+  private start = async () => {
+    if (this.state.phase !== "idle" || !this.adapter.valid()) return;
     const gen = ++this.generation;
     this.controller?.abort();
     this.controller = new AbortController();
-    if (!this.automatic) this.adapter.cancelPendingReply();
     this.adapter.stopPlayback();
-    this.pendingOutcome = null;
-    this.set({
-      phase: "permission",
-      error: null,
-      text: "",
-      notice: null,
-      activity: null,
-      sentText: "",
-    });
+    this.set({ phase: "permission", error: null, notice: null, activity: null });
     const work = this.operation
       .catch(() => {})
       .then(async () => {
@@ -130,8 +130,7 @@ export class VoiceController {
           const allowed = await this.adapter.permission();
           if (!this.current(gen)) return;
           if (!allowed) {
-            if (this.automatic) this.pause("Microphone permission is needed.");
-            else this.set({ phase: "error", error: "Microphone permission is needed to record." });
+            this.pause("Microphone permission is needed.");
             return;
           }
           await this.adapter.prepare();
@@ -144,33 +143,38 @@ export class VoiceController {
             await this.discard();
             return;
           }
-          this.vad = this.automatic ? new VoiceActivity() : null;
+          this.vad = new VoiceActivity();
           this.set({ phase: "recording" });
           this.timer = setTimeout(() => {
-            if (this.automatic && !this.vad?.hasSpeech()) void this.noSpeech();
-            else void this.stop();
+            if (this.vad?.hasSpeech()) void this.stop();
+            else void this.noSpeech();
           }, 60000);
         } catch {
           await this.discard();
-          if (this.current(gen)) {
-            if (this.automatic) this.pause("Could not start recording. Tap Resume to try again.");
-            else
-              this.set({ phase: "error", error: "Could not start recording. Please try again." });
-          }
+          if (this.current(gen)) this.pause("Could not start recording. Tap Resume to try again.");
         }
       });
     this.operation = work;
     await work;
   };
   private ready() {
-    return this.adapter.valid() && (this.adapter.automaticReady?.() ?? true);
+    return this.adapter.valid() && (this.adapter.ready?.() ?? true);
   }
   private canCapture() {
     return this.ready() && (this.adapter.captureReady?.() ?? true);
   }
+  /** Whether the reply to the last message is still to come. Its end can be missed, but the chat shows it. */
+  private waits() {
+    if (this.pending && !this.saving && this.canCapture() && this.adapter.turnOver?.()) {
+      this.pending = false;
+      // Its timeout would otherwise end the next recording.
+      this.adapter.forgetTurn?.();
+    }
+    return this.pending;
+  }
   startConversation = () => {
-    this.automatic = true;
-    if (this.pending || !this.canCapture()) {
+    this.conversation = true;
+    if (this.waits() || !this.canCapture()) {
       this.set({
         phase: "paused",
         notice: "Resolve the pending turn or return to a ready chat before resuming.",
@@ -181,35 +185,37 @@ export class VoiceController {
     void this.start();
   };
   resume = () => {
-    if (!this.automatic || this.pending || !this.canCapture()) return;
+    if (!this.conversation) return;
+    const waits = this.waits();
+    if (waits) this.set({ notice: STILL_WORKING });
+    if (waits || !this.canCapture()) return;
     this.silenceRetries = 0;
     this.set({ phase: "idle", notice: null, error: null });
     void this.start();
   };
   pause = (reason = "Conversation paused. Tap Resume to continue.") => {
-    if (!this.automatic) return;
-    this.generation++;
-    this.controller?.abort();
-    this.controller = null;
-    this.clearTimer();
-    this.vad = null;
-    this.adapter.stopPlayback();
-    const prior = this.operation;
-    const cleanup = this.discard();
-    this.operation = Promise.all([prior.catch(() => {}), cleanup]).then(() => {});
+    if (!this.conversation) return;
+    this.halt();
     this.set({ phase: "paused", notice: reason, error: null, activity: null });
     return this.operation;
   };
   interruptAndSpeak = () => {
-    if (!this.automatic || this.state.phase !== "playing") return;
+    if (this.state.phase !== "playing") return;
+    if (this.pending) {
+      // Hermes still works on the turn, so a new message has to wait for its end.
+      this.halt();
+      this.interrupted = true;
+      this.set({ phase: "sent", notice: "I will listen as soon as Hermes is done." });
+      return;
+    }
     this.pause();
     this.resume();
   };
   waitForCleanup = () => this.operation;
   meter = (now: number, level: number | undefined) => {
-    if (!this.automatic || this.state.phase !== "recording" || !this.vad) return;
+    if (this.state.phase !== "recording" || !this.vad) return;
     if (!this.ready()) {
-      this.pause("Conversation paused because the chat needs attention.");
+      this.pause(NEEDS_ATTENTION);
       return;
     }
     const result = this.vad.sample(now, level);
@@ -219,6 +225,15 @@ export class VoiceController {
     else if (result === "endpoint") void this.stop();
     else if (result === "no-speech") void this.noSpeech();
   };
+  /** Listens again, but not without an end. */
+  private listenAgain() {
+    if (++this.silenceRetries > 2) {
+      this.pause(NO_SPEECH);
+      return;
+    }
+    this.set({ phase: "idle" });
+    void this.start();
+  }
   private noSpeech = () => {
     if (this.state.phase !== "recording") return;
     this.clearTimer();
@@ -226,23 +241,19 @@ export class VoiceController {
     const gen = this.generation;
     const work = (async () => {
       await this.discard();
-      if (!this.current(gen)) return;
-      if (++this.silenceRetries > 2) {
-        this.pause("No speech detected. Tap Resume to try again.");
-        return;
-      }
-      this.set({ phase: "idle" });
-      void this.start();
+      if (this.current(gen)) this.listenAgain();
     })();
     this.operation = work;
     return work;
   };
+  /** Ends the recording and sends what was said. */
   stop = async () => {
     if (this.state.phase !== "recording") return;
     const gen = this.generation,
       signal = this.controller!.signal;
     this.clearTimer();
     this.set({ phase: "transcribing", error: null, activity: null });
+    let said = "";
     const work = this.operation
       .catch(() => {})
       .then(async () => {
@@ -254,202 +265,163 @@ export class VoiceController {
           if (!this.current(gen)) return;
           await this.discard();
           if (!this.current(gen)) return;
-          if (!text.trim()) {
-            if (this.automatic) {
-              if (++this.silenceRetries > 2)
-                this.pause("No speech detected. Tap Resume to try again.");
-              else {
-                this.set({ phase: "idle" });
-                void this.start();
-              }
-            } else
-              this.set({ phase: "error", error: "No speech was detected. Try recording again." });
-            return;
-          }
-          this.set({ phase: "review", text, error: null });
+          if (text.trim()) said = text;
+          else this.listenAgain();
         } catch {
-          if (this.current(gen)) {
-            if (this.automatic) this.pause("Could not transcribe. Tap Resume to try again.");
-            else
-              this.set({
-                phase: "error",
-                error: "Could not transcribe this recording. Please try again.",
-              });
-          }
+          if (this.current(gen)) this.pause("Could not transcribe. Tap Resume to try again.");
         } finally {
           await this.discard();
         }
       });
     this.operation = work;
     await work;
-    if (this.current(gen) && this.automatic && this.getState().phase === "review") {
-      if (!this.canCapture()) {
-        this.pause("Conversation paused because the chat needs attention.");
-        return;
-      }
-      this.silenceRetries = 0;
-      await this.send();
-    }
-  };
-  edit = (text: string) => {
-    if (this.state.phase === "review") this.set({ text });
-  };
-  waitingLonger = (valid: () => boolean) => {
-    if (valid() && this.adapter.valid() && this.state.phase === "sent")
-      this.set({ notice: "Hermes is still working. Audio starts after the full reply is ready." });
-  };
-  private applyOutcome(outcome: VoiceOutcome) {
-    const notice =
-      outcome === "interrupted"
-        ? "The turn stopped. See chat for details."
-        : outcome === "error"
-          ? "The turn ended. See chat for details."
-          : outcome === "empty"
-            ? "The reply finished without spoken text. See chat."
-            : "The reply is taking longer. Continue in chat.";
-    this.set({ phase: "idle", text: "", error: null, notice });
-  }
-  settle = (valid: () => boolean, outcome: VoiceOutcome) => {
-    if (!valid()) return;
-    if (outcome !== "timeout") this.pending = false;
-    if (!this.adapter.valid()) return;
-    if (this.automatic) {
-      this.pause("The reply ended or timed out. Check chat before resuming.");
+    if (!said || !this.current(gen)) return;
+    if (!this.canCapture()) {
+      this.pause(NEEDS_ATTENTION);
       return;
     }
-    if (this.state.phase === "sending") this.pendingOutcome = outcome;
-    else if (this.state.phase === "sent") this.applyOutcome(outcome);
+    this.silenceRetries = 0;
+    await this.submit(said);
   };
-  send = async () => {
-    if (this.state.phase !== "review" || !this.state.text.trim()) return false;
-    return this.submit(this.state.text);
+  /** The turn ended without a reply to speak, or takes too long. */
+  settle = (timedOut = false) => {
+    if (!this.conversation) return;
+    if (!timedOut) this.pending = false;
+    if (this.adapter.valid())
+      this.pause("The reply ended or timed out. Check chat before resuming.");
   };
-  sendImages = async (images: Array<{ path: string; mime: string }>) => {
+  sendImages = async (images: VoiceImages) => {
     if (
       !images.length ||
-      !this.automatic ||
+      !this.conversation ||
       this.state.phase !== "paused" ||
-      this.pending ||
+      this.waits() ||
       !this.canCapture()
     )
       return false;
     return this.submit("", images);
   };
-  private submit = async (text: string, images?: Array<{ path: string; mime: string }>) => {
-    if (!this.adapter.valid()) return false;
+  private submit = async (text: string, images?: VoiceImages) => {
     const gen = this.generation;
-    this.pendingOutcome = null;
-    if (this.automatic) this.pending = true;
+    this.pending = this.saving = true;
+    this.earlyReply = null;
+    this.earlyWords = [];
+    this.speaksEarly = false;
+    this.interrupted = false;
     this.set({ phase: "sending", error: null, notice: null });
     try {
       await this.adapter.send(text, () => this.current(gen), images);
+      this.saving = false;
       if (this.current(gen)) {
-        const outcome = this.pendingOutcome;
-        this.pendingOutcome = null;
-        if (outcome) this.applyOutcome(outcome);
-        else {
-          this.set({ phase: "sent", text: "", error: null, sentText: text });
-          const reply = this.earlyReply;
-          this.earlyReply = null;
-          if (reply) void this.reply(reply);
-        }
+        this.set({ phase: "sent" });
+        const reply = this.earlyReply;
+        const words = this.earlyWords.join(" ");
+        this.earlyReply = null;
+        this.earlyWords = [];
+        if (reply) void this.reply(reply);
+        else if (words) this.speakEarly(words);
       }
       return true;
     } catch (error) {
-      if (error instanceof DefiniteVoiceSendError) this.pending = false;
-      if (this.current(gen)) {
-        this.pendingOutcome = null;
-        if (this.automatic)
-          this.pause(
-            error instanceof DefiniteVoiceSendError
-              ? "Could not save the message. Tap Resume to try again."
-              : "The message may still be pending. Check chat before resuming.",
-          );
-        else this.set({ phase: "review", error: "Could not save this message. Please try again." });
-      }
+      this.saving = false;
+      const definite = error instanceof DefiniteVoiceSendError;
+      if (definite) this.pending = false;
+      if (this.current(gen))
+        this.pause(
+          definite
+            ? "Could not save the message. Tap Resume to try again."
+            : "The message may still be pending. Check chat before resuming.",
+        );
       return false;
     }
   };
-  stopSpeaking = () => {
-    if (this.state.phase !== "playing") return;
-    if (this.automatic) {
-      this.pause();
-      return;
-    }
+  stopReading = () => {
+    if (this.conversation || this.state.phase !== "playing") return;
     this.generation++;
     this.controller?.abort();
     this.controller = null;
     this.adapter.stopPlayback();
     this.set({ phase: "idle", error: null });
   };
-  private rearm(gen: number) {
+  private rearm(gen: number, tries = REARM_TRIES) {
     this.clearTimer();
     this.set({ phase: "cooldown", error: null });
     this.timer = setTimeout(() => {
-      if (this.current(gen) && this.canCapture()) {
+      if (!this.current(gen)) return;
+      if (this.canCapture()) {
         this.set({ phase: "idle" });
         void this.start();
-      } else if (this.current(gen))
-        this.pause("Conversation paused because the chat needs attention.");
+      } else if (tries > 0 && this.ready()) this.rearm(gen, tries - 1);
+      else this.pause(NEEDS_ATTENTION);
     }, 400);
   }
-  mute = () => this.stopSpeaking();
-  reply = async (text: string) => {
+  /** Speaks the next words of a turn that goes on. */
+  speakEarly = (words: string) => {
+    if (!words || !this.conversation || !this.pending || this.interrupted) return;
+    if (this.state.phase === "sending") this.earlyWords.push(words);
+    else if (this.speaksEarly) this.adapter.addSpeech?.(words);
+    else if (this.state.phase === "sent" && this.ready() && this.adapter.speak) {
+      this.speaksEarly = true;
+      void this.play(words, this.adapter.speak, "Tap the orb to stop the voice.");
+    }
+  };
+  /**
+   * Speaks the reply to what was said, and then listens again. `rest` is what is left of it when
+   * Hermes was spoken while it wrote.
+   */
+  reply = async (text: string, rest = "") => {
+    if (!this.conversation) return;
+    if (!text.trim() && !this.speaksEarly && !this.interrupted) {
+      this.settle();
+      return;
+    }
+    this.pending = false;
     if (this.state.phase === "sending") {
       this.earlyReply = text;
       return;
     }
-    this.pending = false;
-    if (this.automatic && this.state.phase === "paused") return;
-    if (!this.ready() && this.automatic) {
-      this.pause("Conversation paused because the chat needs attention.");
+    if (this.state.phase === "paused") return;
+    if (this.interrupted) {
+      this.interrupted = false;
+      this.rearm(this.generation);
       return;
     }
-    if (this.adapter.shouldSpeak?.() === false) {
-      if (this.automatic) this.rearm(++this.generation);
-      else this.set({ phase: "idle", error: null });
+    if (this.speaksEarly) {
+      this.speaksEarly = false;
+      this.set({ notice: null });
+      if (rest) this.adapter.addSpeech?.(rest);
+      this.adapter.finishSpeech?.();
       return;
     }
-    if (!this.automatic) {
-      await this.play(text);
+    if (!this.ready()) {
+      this.pause(NEEDS_ATTENTION);
       return;
     }
-    await this.play(text, true);
+    await this.play(text);
   };
-  replay = async (text: string) => {
-    if (this.state.phase === "playing") this.stopSpeaking();
-    await this.play(text, false, true);
+  /** Reads a reply outside a conversation, from its start. */
+  read = async (text: string) => {
+    if (this.conversation) return;
+    this.stopReading();
+    await this.play(text);
   };
-  play = async (text: string, autoReply = false, replay = false) => {
-    if (
-      !this.adapter.valid() ||
-      (!["idle", "sent", "error"].includes(this.state.phase) &&
-        !(replay && this.automatic && this.state.phase === "paused"))
-    )
-      return;
+  private play = async (text: string, speak = this.adapter.play, notice: string | null = null) => {
+    if (!this.adapter.valid() || !["idle", "sent", "error"].includes(this.state.phase)) return;
     const gen = ++this.generation;
     this.controller?.abort();
     this.controller = new AbortController();
     this.adapter.stopPlayback();
-    this.set({ phase: "playing", error: null });
+    this.set({ phase: "playing", error: null, notice });
     try {
-      const result = await this.adapter.play(text, this.controller.signal);
-      if (this.current(gen)) {
-        if (autoReply && this.automatic && result !== "finished") {
-          this.pause("Speech stopped. Tap Resume to continue.");
-          return;
-        }
-        if (autoReply && this.automatic) {
-          this.rearm(gen);
-        } else if (replay && this.automatic)
-          this.set({ phase: "paused", notice: "Conversation paused. Tap Resume to continue." });
-        else this.set({ phase: "idle" });
-      }
+      const result = await speak(text, this.controller.signal);
+      if (!this.current(gen)) return;
+      if (!this.conversation) this.set({ phase: "idle" });
+      else if (result === "finished") this.rearm(gen);
+      else this.pause("Speech stopped. Tap Resume to continue.");
     } catch {
-      if (this.current(gen)) {
-        if (this.automatic) this.pause("Could not play the reply. Tap Resume to continue.");
-        else this.set({ phase: "error", error: "Could not play this reply. Please try again." });
-      }
+      if (!this.current(gen)) return;
+      if (this.conversation) this.pause("Could not play the reply. Tap Resume to continue.");
+      else this.set({ phase: "error", error: "Could not play this reply. Please try again." });
     }
   };
 }

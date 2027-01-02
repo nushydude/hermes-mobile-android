@@ -13,28 +13,32 @@ import {
   Image,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import {
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  setAudioModeAsync,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from "expo-audio";
-import { File } from "expo-file-system";
 import { conversationDiagnostics } from "../state/conversationDiagnostics";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { appManager, useAppStore } from "../state";
+import { getSpeakEarly } from "../preferences";
 import { Button, Card, ui } from "./UI";
 import { Sheet } from "./Sheet";
 import { colors } from "../theme";
+import { SecureWaitingBar } from "./SecureWaitingBar";
+import { AppLockCover, unlessLocked } from "./AppLockCover";
 import { VoiceController, DefiniteVoiceSendError } from "./voiceController";
 import { VoiceMeterBridge } from "./voiceMeterBridge";
 import { voiceVisualLevel } from "./voiceVisual";
 import { roomMotion, roomMotionSpec } from "./voiceRoomMotion";
-import { VoiceCorrelation } from "./voiceCorrelation";
+import { useScreenOn, voiceNeedsScreen } from "./screenAwake";
+import { turnIsOver, VoiceCorrelation } from "./voiceCorrelation";
+import { StreamedReply } from "./streamingTts";
 import { speechParts, speechText } from "./voiceText";
 import { voiceLeaseValid, type SpeechOwner, type SpeechLease } from "./speechOwner";
 import { queueVoiceAudioMode, registerVoiceCleanup, waitVoiceCleanup } from "./voiceAudioMode";
+import {
+  mayRecord,
+  readRecording,
+  removeRecording,
+  setVoiceAudioMode,
+  useVoiceRecorder,
+} from "./voiceCapture";
 
 type Props = {
   sessionId: string;
@@ -54,13 +58,6 @@ type Props = {
   onAttach: (camera: boolean) => Promise<void>;
   onRemoveImage: (image: { uri: string; path: string; mime: string }) => void;
   onImagesSent: (images: { uri: string; path: string; mime: string }[]) => void;
-};
-const remove = (uri: string | null | undefined) => {
-  if (!uri) return;
-  try {
-    const file = new File(uri);
-    if (file.exists) file.delete();
-  } catch {}
 };
 export function VoiceSheet({
   sessionId,
@@ -83,19 +80,12 @@ export function VoiceSheet({
 }: Props) {
   const insets = useSafeAreaInsets();
   const traceRef = useRef<number | null>(null);
-  const recorder = useAudioRecorder({
-    ...RecordingPresets.HIGH_QUALITY,
-    sampleRate: 16000,
-    numberOfChannels: 1,
-    bitRate: 32000,
-    isMeteringEnabled: true,
-  });
+  const [recorder, recording] = useVoiceRecorder();
   const promptCount = useAppStore((s) => s.chats[sessionId]?.prompts.length ?? 0);
-  const recording = useAudioRecorderState(recorder, 100);
   const recordingRef = useRef(recording);
   recordingRef.current = recording;
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- A new recorder starts without a measure.
   const meterBridge = useMemo(() => new VoiceMeterBridge(), [recorder]);
-  const lastReply = useRef<string | undefined>(reply);
   const recordedFile = useRef<string | null>(null);
   const stopping = useRef<Promise<string | null> | null>(null),
     watch = useRef<(() => void) | null>(null);
@@ -111,6 +101,8 @@ export function VoiceSheet({
   const scopeValid = () => AppState.currentState === "active" && identityValid();
   const playback = owner.playback;
   useEffect(() => () => lease.release(), [lease]);
+  // One controller for the whole conversation. All that it uses belongs to its lease and its chat.
+  /* oxlint-disable react-hooks/exhaustive-deps */
   const controller = useMemo(() => {
     const stopPlayback = lease.stop;
     const stopRecorder = () => {
@@ -136,14 +128,14 @@ export function VoiceSheet({
     };
     const discard = async () => {
       const uri = await stopRecorder();
-      remove(uri);
+      removeRecording(uri);
       if (recordedFile.current === uri) recordedFile.current = null;
     };
+    let submitted: string | null = null;
     let instance: VoiceController;
     instance = new VoiceController({
       valid: scopeValid,
-      shouldSpeak: () => true,
-      automaticReady: () => {
+      ready: () => {
         const s = appManager.getState(),
           chat = s.chats[sessionId];
         return (
@@ -164,14 +156,12 @@ export function VoiceSheet({
           !s.outbox.some((item) => item.session_id === sessionId)
         );
       },
-      cancelPendingReply: () => {
-        watch.current?.();
-        watch.current = null;
-      },
-      permission: async () => (await requestRecordingPermissionsAsync()).granted,
+      turnOver: () => turnIsOver(appManager.getState().chats[sessionId]?.localMessages, submitted),
+      forgetTurn: () => watch.current?.(),
+      permission: mayRecord,
       prepare: async () => {
         await waitVoiceCleanup();
-        await queueVoiceAudioMode(setAudioModeAsync, true, scopeValid);
+        await queueVoiceAudioMode(setVoiceAudioMode, true, scopeValid);
         await recorder.prepareToRecordAsync();
       },
       start: () => {
@@ -187,9 +177,7 @@ export function VoiceSheet({
       transcribe: async (uri, signal) => {
         const trace = traceRef.current;
         conversationDiagnostics.mark(trace, "transcription_start");
-        const file = new File(uri);
-        if (!file.exists || file.size < 128 || file.size > 5 * 1024 * 1024) throw new Error();
-        const b64 = await file.base64();
+        const b64 = await readRecording(uri);
         if (signal.aborted || !scopeValid()) throw new Error();
         const result = await appManager.transcribeAudio(
           "data:audio/mp4;base64," + b64,
@@ -217,6 +205,15 @@ export function VoiceSheet({
           if (timeout) clearTimeout(timeout);
           if (watch.current === close) watch.current = null;
         };
+        /** Two minutes without news from Hermes end the wait, but do not stop its voice. */
+        const wait = () => {
+          if (timeout) clearTimeout(timeout);
+          timeout = setTimeout(() => {
+            if (["preparing", "playing"].includes(playback.getState().phase)) wait();
+            else instance.settle(true);
+          }, 120000);
+        };
+        const written = getSpeakEarly() ? new StreamedReply() : null;
         const correlation = new VoiceCorrelation(
           sessionId,
           (submission) =>
@@ -234,29 +231,29 @@ export function VoiceSheet({
             conversationDiagnostics.mark(trace, "reply_complete");
             setPlaybackTrace(trace);
             close();
-            if (status === "complete" && spoken.trim()) {
-              lastReply.current = spoken;
+            const rest = written?.complete(spoken, event.payload?.response_previewed === true);
+            if (status === "complete") {
               setTimeout(() => {
-                if (identityValid() && (instance.isAutomatic() || valid()))
-                  void instance.reply(spoken);
+                if (identityValid()) void instance.reply(spoken, rest);
               }, 0);
-            } else
-              instance.settle(
-                instance.isAutomatic() ? identityValid : valid,
-                status === "complete"
-                  ? "empty"
-                  : status === "interrupted" || status === "cancelled"
-                    ? "interrupted"
-                    : "error",
-              );
+            } else instance.settle();
           },
+          written
+            ? (event) => {
+                if (timeout) wait();
+                const text = event.payload?.text;
+                const words =
+                  event.type === "message.delta"
+                    ? written.delta(text ?? null)
+                    : written.interim(text ?? "");
+                if (!words || !identityValid()) return;
+                setPlaybackTrace(trace);
+                instance.speakEarly(words);
+              }
+            : undefined,
         );
         unsubEvent = appManager.subscribeVoiceEvents((event) => {
-          if (
-            event.session_id === sessionId &&
-            event.type === "session.replay_gap" &&
-            instance.isAutomatic()
-          )
+          if (event.session_id === sessionId && event.type === "session.replay_gap")
             instance.pause("Conversation paused because chat events were missed.");
           correlation.event(event);
         });
@@ -271,33 +268,29 @@ export function VoiceSheet({
             diagnosticTrace: trace,
           });
           if (!result) throw new Error();
-          submission = result;
+          submission = submitted = result;
           conversationDiagnostics.mark(trace, "submission_saved");
         } catch {
           close();
           throw new DefiniteVoiceSendError();
         }
         correlation.bind(submission);
-        if (!closed && valid())
-          timeout = setTimeout(
-            () => {
-              if (instance.isAutomatic()) instance.settle(scopeValid, "timeout");
-              else instance.waitingLonger(valid);
-            },
-            instance.isAutomatic() ? 120000 : 30000,
-          );
+        if (!closed && valid()) wait();
         else if (!identityValid()) close();
       },
       play: async (text, signal) => {
-        lastReply.current = text;
         const parts = speechParts(speechText(text));
         if (!parts.length) throw new Error("No speakable text");
         return lease.play(parts, signal);
       },
+      speak: (words, signal) => lease.play(speechParts(words), signal, true),
+      addSpeech: (words) => lease.append(speechParts(words)),
+      finishSpeech: lease.finish,
       stopPlayback,
     });
     return instance;
   }, [sessionId, origin, endpointEpoch, recorder, lease]);
+  /* oxlint-enable react-hooks/exhaustive-deps */
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.getState,
@@ -325,7 +318,10 @@ export function VoiceSheet({
       subscription.remove();
     };
   }, []);
-  const motion = roomMotion(state.phase, state.activity, reduceMotion),
+  const audio = useSyncExternalStore(playback.subscribe, playback.getState, playback.getState);
+  /** Between two things that Hermes says while it still works, the conversation waits. */
+  const phase = state.phase === "playing" && audio.phase === "waiting" ? "sent" : state.phase;
+  const motion = roomMotion(phase, state.activity, reduceMotion),
     motionSpec = roomMotionSpec[motion];
   useEffect(() => {
     pulse.stopAnimation();
@@ -387,7 +383,6 @@ export function VoiceSheet({
       const s = appManager.getState(),
         chat = s.chats[sessionId];
       if (
-        controller.isAutomatic() &&
         controller.getState().phase !== "paused" &&
         (s.connection !== "ready" ||
           !chat ||
@@ -406,7 +401,6 @@ export function VoiceSheet({
       if (
         event.session_id === sessionId &&
         event.type === "session.replay_gap" &&
-        controller.isAutomatic() &&
         controller.getState().phase !== "paused"
       )
         controller.pause("Conversation paused because chat events were missed.");
@@ -444,86 +438,68 @@ export function VoiceSheet({
       unsub();
       watch.current?.();
       registerVoiceCleanup(controller.end());
-      remove(recordedFile.current);
+      removeRecording(recordedFile.current);
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Running this again would end the conversation.
   }, [controller]);
   const close = () => {
     watch.current?.();
     registerVoiceCleanup(controller.end());
     onClose();
   };
-  const audio = useSyncExternalStore(playback.subscribe, playback.getState, playback.getState);
+  useScreenOn(voiceNeedsScreen(state.phase, audio.phase));
   const replay = () => {
-    const text = lastReply.current;
     setPlaybackTrace(null);
-    if (text) void controller.replay(text);
+    if (reply) void controller.read(reply);
   };
   const [waitingSeconds, setWaitingSeconds] = useState(0);
   useEffect(() => {
     setWaitingSeconds(0);
-    if (state.phase !== "sent") return;
+    if (phase !== "sent") return;
     const timer = setInterval(() => setWaitingSeconds((n) => n + 1), 1000);
     return () => clearInterval(timer);
-  }, [state.phase]);
+  }, [phase]);
   const clock = (seconds: number) =>
     `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
-  const canRead = ["idle", "error", "sent"].includes(state.phase);
+  /** The large button while one reply is read. */
   const central =
-    state.phase === "recording"
+    state.phase === "playing"
       ? {
-          label: handsFree ? "Finish speaking" : "Stop recording",
-          icon: "stop" as const,
-          action: () => void controller.stop(),
+          label: audio.phase === "paused" ? "Resume speaking" : "Pause speaking",
+          icon: audio.phase === "paused" ? ("play" as const) : ("pause" as const),
+          action: lease.toggle,
         }
-      : handsFree && state.phase !== "playing"
-        ? null
-        : state.phase === "playing"
-          ? {
-              label: audio.phase === "paused" ? "Resume speaking" : "Pause speaking",
-              icon: audio.phase === "paused" ? ("play" as const) : ("pause" as const),
-              action: lease.toggle,
-            }
-          : reply && canRead
-            ? { label: "Read reply", icon: "play" as const, action: replay }
-            : !reply && ["idle", "error", "sent", "review"].includes(state.phase)
-              ? {
-                  label: state.phase === "review" ? "Record again" : "Record",
-                  icon: "mic" as const,
-                  action: () => void controller.start(),
-                }
-              : null;
+      : { label: "Read reply", icon: "play" as const, action: replay };
   const status =
     state.phase === "recording"
-      ? handsFree && (!state.activity || state.activity.phase === "calibrating")
+      ? !state.activity || state.activity.phase === "calibrating"
         ? "Getting the mic ready"
-        : handsFree && state.activity?.phase === "pause"
+        : state.activity.phase === "pause"
           ? "Finishing your sentence"
-          : handsFree && state.activity?.phase === "speaking"
+          : state.activity.phase === "speaking"
             ? "I hear you"
             : "I'm listening"
       : state.phase === "transcribing"
         ? "Transcribing"
-        : state.phase === "review"
-          ? "Review your words"
-          : state.phase === "sent"
-            ? waitingSeconds >= 20
-              ? "Still waiting for the reply"
-              : "Waiting for Hermes"
-            : state.phase === "playing"
-              ? audio.phase === "preparing"
-                ? "Preparing audio"
-                : audio.phase === "paused"
-                  ? "Paused"
-                  : "Hermes is speaking"
-              : state.phase === "permission"
-                ? "Preparing microphone"
-                : state.phase === "sending"
-                  ? "Saving message"
-                  : state.phase === "paused"
-                    ? "Conversation paused"
-                    : state.phase === "cooldown"
-                      ? "Getting ready to listen"
-                      : "Ready when you are";
+        : phase === "sent"
+          ? waitingSeconds >= 20
+            ? "Still waiting for the reply"
+            : "Waiting for Hermes"
+          : state.phase === "playing"
+            ? audio.phase === "preparing"
+              ? "Preparing audio"
+              : audio.phase === "paused"
+                ? "Paused"
+                : "Hermes is speaking"
+            : state.phase === "permission"
+              ? "Preparing microphone"
+              : state.phase === "sending"
+                ? "Saving message"
+                : state.phase === "paused"
+                  ? "Conversation paused"
+                  : state.phase === "cooldown"
+                    ? "Getting ready to listen"
+                    : "Ready when you are";
   const orbScale = useMemo(
     () =>
       Animated.add(
@@ -554,11 +530,11 @@ export function VoiceSheet({
     const hearing =
       state.phase === "recording" &&
       (state.activity?.phase === "speaking" || state.activity?.phase === "pause");
-    const processing = ["transcribing", "sending", "sent", "cooldown"].includes(state.phase);
+    const processing = ["transcribing", "sending", "sent", "cooldown"].includes(phase);
     const orbColor =
-      state.phase === "paused"
+      phase === "paused"
         ? "#60786a"
-        : state.phase === "playing"
+        : phase === "playing"
           ? "#d2f3df"
           : hearing
             ? "#c9f0d5"
@@ -588,238 +564,251 @@ export function VoiceSheet({
       );
     };
     return (
-      <Modal visible animationType="slide" onRequestClose={requestEnd}>
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: colors.bg,
-            paddingTop: insets.top + 12,
-            paddingBottom: insets.bottom + 20,
-            paddingHorizontal: 24,
-          }}
-        >
+      <Modal visible animationType="slide" onRequestClose={unlessLocked(requestEnd)}>
+        <AppLockCover>
           <View
-            style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}
-          >
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: colors.muted, fontSize: 11, letterSpacing: 2 }}>
-                VOICE CONVERSATION
-              </Text>
-              <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16, marginTop: 4 }}>
-                {title}
-              </Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="New conversation"
-              onPress={() => {
-                controller.pause();
-                Alert.alert(
-                  "Start a new conversation?",
-                  "This chat and its work will remain available.",
-                  [
-                    { text: "Cancel", style: "cancel" },
-                    {
-                      text: "Start new",
-                      onPress: () => {
-                        controller.pause();
-                        void controller.waitForCleanup().then(() => {
-                          if (scopeValid()) return onNewConversation();
-                        });
-                      },
-                    },
-                  ],
-                );
-              }}
-              style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
-            >
-              <Ionicons name="create-outline" size={22} color={colors.text} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="End voice"
-              onPress={requestEnd}
-              style={{
-                minWidth: 48,
-                minHeight: 48,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Text style={{ color: colors.muted }}>End</Text>
-            </Pressable>
-          </View>
-          <ScrollView
-            style={{ flex: 1, minHeight: 0 }}
-            contentContainerStyle={{
-              flexGrow: 1,
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 24,
-              paddingVertical: 20,
+            style={{
+              flex: 1,
+              backgroundColor: colors.bg,
+              paddingTop: insets.top + 12,
+              paddingBottom: insets.bottom + 20,
+              paddingHorizontal: 24,
             }}
           >
-            <View
-              style={{
-                width: 230,
-                height: 230,
-                borderRadius: 115,
-                backgroundColor: "#b7e8cb0d",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Animated.View
-                style={{
-                  transform: [{ scale: orbScale }, { rotate: orbRotate }],
-                }}
-              >
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={state.phase === "playing" ? "Interrupt and speak" : status}
-                  disabled={state.phase !== "playing"}
-                  onPress={() => controller.interruptAndSpeak()}
-                  style={{
-                    width: 142,
-                    height: 142,
-                    borderRadius: 71,
-                    backgroundColor: orbColor,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    opacity: state.phase === "paused" ? 0.55 : 1,
-                  }}
-                >
-                  <Ionicons
-                    name={
-                      state.phase === "paused"
-                        ? "pause"
-                        : state.phase === "playing"
-                          ? "volume-high"
-                          : processing
-                            ? "ellipsis-horizontal"
-                            : "mic"
-                    }
-                    size={36}
-                    color={colors.ink}
-                  />
-                </Pressable>
-              </Animated.View>
-            </View>
-            <View style={{ alignItems: "center", gap: 8 }}>
-              <Text
-                accessibilityLiveRegion="polite"
-                style={{ color: colors.text, fontSize: 27, textAlign: "center" }}
-              >
-                {status}
-              </Text>
-              <Text style={{ color: colors.muted, textAlign: "center", maxWidth: 285 }}>
-                {state.phase === "playing"
-                  ? "Tap the orb to interrupt and speak."
-                  : state.phase === "recording"
-                    ? hearing
-                      ? "I hear you. Keep talking."
-                      : "Speak when you are ready."
-                    : state.notice ||
-                      state.error ||
-                      (processing
-                        ? "Hermes is working on your message."
-                        : "Keep this screen open to talk.")}
-              </Text>
-            </View>
-          </ScrollView>
-          {!!images.length && (
+            <SecureWaitingBar />
             <View
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 8,
-                marginBottom: 12,
-                maxHeight: 88,
+                justifyContent: "space-between",
               }}
             >
-              <ScrollView
-                horizontal
-                style={{ flex: 1 }}
-                contentContainerStyle={{ gap: 8, alignItems: "center" }}
-              >
-                {images.map((image, index) => (
-                  <View
-                    key={image.path}
-                    style={{ width: 96, height: 72, justifyContent: "center" }}
-                  >
-                    <Image
-                      source={{ uri: image.uri }}
-                      style={{ width: 56, height: 56, borderRadius: 8 }}
-                    />
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Remove image ${index + 1}`}
-                      disabled={mediaBusy}
-                      onPress={() => onRemoveImage(image)}
-                      style={{
-                        position: "absolute",
-                        right: 0,
-                        top: 0,
-                        width: 48,
-                        height: 48,
-                        borderRadius: 24,
-                        backgroundColor: colors.raised,
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
-                      <Ionicons name="close" size={18} color={colors.text} />
-                    </Pressable>
-                  </View>
-                ))}
-              </ScrollView>
-              <Button
-                label={mediaBusy ? "Sending…" : "Send"}
-                disabled={mediaBusy}
-                onPress={() => {
-                  if (mediaFlight.current) return;
-                  mediaFlight.current = true;
-                  setMediaBusy(true);
-                  const selected = images.slice();
-                  void controller
-                    .sendImages(selected.map(({ path, mime }) => ({ path, mime })))
-                    .then((sent) => {
-                      if (sent) onImagesSent(selected);
-                      else
-                        Alert.alert(
-                          "Could not send images",
-                          "Your images remain in the draft. Check the chat is ready.",
-                        );
-                    })
-                    .finally(() => {
-                      mediaFlight.current = false;
-                      setMediaBusy(false);
-                    });
-                }}
-              />
-            </View>
-          )}
-          <View style={{ alignItems: "center", gap: 14 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 24 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.muted, fontSize: 11, letterSpacing: 2 }}>
+                  VOICE CONVERSATION
+                </Text>
+                <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16, marginTop: 4 }}>
+                  {title}
+                </Text>
+              </View>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Add image"
-                onPress={addMedia}
+                accessibilityLabel="New conversation"
+                onPress={() => {
+                  controller.pause();
+                  Alert.alert(
+                    "Start a new conversation?",
+                    "This chat and its work will remain available.",
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Start new",
+                        onPress: () => {
+                          controller.pause();
+                          void controller.waitForCleanup().then(() => {
+                            if (scopeValid()) return onNewConversation();
+                          });
+                        },
+                      },
+                    ],
+                  );
+                }}
                 style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
               >
-                <Ionicons name="add" size={26} color={colors.text} />
+                <Ionicons name="create-outline" size={22} color={colors.text} />
               </Pressable>
-              <Button
-                label={active ? "Pause" : "Resume"}
-                disabled={!active && (mediaBusy || !!images.length)}
-                onPress={() => (active ? controller.pause() : controller.resume())}
-              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="End voice"
+                onPress={requestEnd}
+                style={{
+                  minWidth: 48,
+                  minHeight: 48,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Text style={{ color: colors.muted }}>End</Text>
+              </Pressable>
             </View>
-            <Text style={{ color: colors.muted, fontSize: 12, textAlign: "center" }}>
-              Voice is active only while this screen is open.
-            </Text>
+            <ScrollView
+              style={{ flex: 1, minHeight: 0 }}
+              contentContainerStyle={{
+                flexGrow: 1,
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 24,
+                paddingVertical: 20,
+              }}
+            >
+              <View
+                style={{
+                  width: 230,
+                  height: 230,
+                  borderRadius: 115,
+                  backgroundColor: "#b7e8cb0d",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Animated.View
+                  style={{
+                    transform: [{ scale: orbScale }, { rotate: orbRotate }],
+                  }}
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      phase !== "playing"
+                        ? status
+                        : state.notice
+                          ? "Stop the voice"
+                          : "Interrupt and speak"
+                    }
+                    disabled={phase !== "playing"}
+                    onPress={() => controller.interruptAndSpeak()}
+                    style={{
+                      width: 142,
+                      height: 142,
+                      borderRadius: 71,
+                      backgroundColor: orbColor,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      opacity: state.phase === "paused" ? 0.55 : 1,
+                    }}
+                  >
+                    <Ionicons
+                      name={
+                        state.phase === "paused"
+                          ? "pause"
+                          : phase === "playing"
+                            ? "volume-high"
+                            : processing
+                              ? "ellipsis-horizontal"
+                              : "mic"
+                      }
+                      size={36}
+                      color={colors.ink}
+                    />
+                  </Pressable>
+                </Animated.View>
+              </View>
+              <View style={{ alignItems: "center", gap: 8 }}>
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={{ color: colors.text, fontSize: 27, textAlign: "center" }}
+                >
+                  {status}
+                </Text>
+                <Text style={{ color: colors.muted, textAlign: "center", maxWidth: 285 }}>
+                  {phase === "playing"
+                    ? (state.notice ?? "Tap the orb to interrupt and speak.")
+                    : state.phase === "recording"
+                      ? hearing
+                        ? "I hear you. Keep talking."
+                        : "Speak when you are ready."
+                      : (phase === state.phase && state.notice) ||
+                        state.error ||
+                        (processing
+                          ? "Hermes is working on your message."
+                          : "Keep this screen open to talk.")}
+                </Text>
+              </View>
+            </ScrollView>
+            {!!images.length && (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  marginBottom: 12,
+                  maxHeight: 88,
+                }}
+              >
+                <ScrollView
+                  horizontal
+                  style={{ flex: 1 }}
+                  contentContainerStyle={{ gap: 8, alignItems: "center" }}
+                >
+                  {images.map((image, index) => (
+                    <View
+                      key={image.path}
+                      style={{ width: 96, height: 72, justifyContent: "center" }}
+                    >
+                      <Image
+                        source={{ uri: image.uri }}
+                        style={{ width: 56, height: 56, borderRadius: 8 }}
+                      />
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove image ${index + 1}`}
+                        disabled={mediaBusy}
+                        onPress={() => onRemoveImage(image)}
+                        style={{
+                          position: "absolute",
+                          right: 0,
+                          top: 0,
+                          width: 48,
+                          height: 48,
+                          borderRadius: 24,
+                          backgroundColor: colors.raised,
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        <Ionicons name="close" size={18} color={colors.text} />
+                      </Pressable>
+                    </View>
+                  ))}
+                </ScrollView>
+                <Button
+                  label={mediaBusy ? "Sending…" : "Send"}
+                  disabled={mediaBusy}
+                  onPress={() => {
+                    if (mediaFlight.current) return;
+                    mediaFlight.current = true;
+                    setMediaBusy(true);
+                    const selected = images.slice();
+                    void controller
+                      .sendImages(selected.map(({ path, mime }) => ({ path, mime })))
+                      .then((sent) => {
+                        if (sent) onImagesSent(selected);
+                        else
+                          Alert.alert(
+                            "Could not send images",
+                            "Your images remain in the draft. Check the chat is ready.",
+                          );
+                      })
+                      .finally(() => {
+                        mediaFlight.current = false;
+                        setMediaBusy(false);
+                      });
+                  }}
+                />
+              </View>
+            )}
+            <View style={{ alignItems: "center", gap: 14 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 24 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Add image"
+                  onPress={addMedia}
+                  style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
+                >
+                  <Ionicons name="add" size={26} color={colors.text} />
+                </Pressable>
+                <Button
+                  label={active ? "Pause" : "Resume"}
+                  disabled={!active && (mediaBusy || !!images.length)}
+                  onPress={() => (active ? controller.pause() : controller.resume())}
+                />
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 12, textAlign: "center" }}>
+                Voice is active only while this screen is open.
+              </Text>
+            </View>
           </View>
-        </View>
+        </AppLockCover>
       </Modal>
     );
   }
@@ -867,12 +856,10 @@ export function VoiceSheet({
           >
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={central?.label ?? status}
-              accessibilityState={{
-                disabled: !central || audio.phase === "preparing",
-              }}
-              disabled={!central || audio.phase === "preparing"}
-              onPress={() => central?.action()}
+              accessibilityLabel={central.label}
+              accessibilityState={{ disabled: audio.phase === "preparing" }}
+              disabled={audio.phase === "preparing"}
+              onPress={() => central.action()}
               style={{
                 width: 104,
                 height: 104,
@@ -880,10 +867,9 @@ export function VoiceSheet({
                 alignItems: "center",
                 justifyContent: "center",
                 backgroundColor: colors.accent,
-                opacity: central ? 1 : 0.5,
               }}
             >
-              <Ionicons name={central?.icon ?? "play"} size={40} color={colors.ink} />
+              <Ionicons name={central.icon} size={40} color={colors.ink} />
             </Pressable>
           </View>
           <Text accessibilityLiveRegion="polite" style={[ui.heading, { fontSize: 22 }]}>
@@ -944,7 +930,7 @@ export function VoiceSheet({
               {
                 label: "Stop",
                 accessibilityLabel: "Stop speaking",
-                action: controller.stopSpeaking,
+                action: controller.stopReading,
                 availableDuringPreparation: true,
               },
             ].map((item) => (
@@ -981,11 +967,6 @@ export function VoiceSheet({
             style={{ color: colors.warning }}
           >
             {state.error}
-          </Text>
-        )}
-        {!!state.notice && (
-          <Text accessibilityLiveRegion="polite" style={ui.muted}>
-            {state.notice}
           </Text>
         )}
       </ScrollView>

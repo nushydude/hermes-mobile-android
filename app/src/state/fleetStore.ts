@@ -1,5 +1,8 @@
+import { describeError } from "../components/describeError";
 import { useSyncExternalStore } from "react";
 import { appManager } from "./index";
+import { readAgentRequest, type AgentRequest } from "../components/agentRequest";
+import { MAX_APPROVAL_SESSIONS } from "../components/alertCoverage";
 
 export interface FleetRosterCounts {
   subagents: number;
@@ -22,13 +25,23 @@ export interface FleetApprovalItem {
   question?: string;
   choices?: unknown[];
   multi_select?: boolean;
-  questions?: Array<{ id?: string; question: string; choices?: unknown[]; locked?: boolean }>;
+  questions?: AgentRequest["questions"];
+  facts?: AgentRequest["facts"];
+  change?: AgentRequest["change"];
+  jobs?: AgentRequest["jobs"];
   execution_generation?: number;
   origin?: string;
   source?: "canonical" | "legacy";
   verified?: boolean;
   stale?: boolean;
   lastCheckedAt?: number | null;
+}
+
+export interface UnwatchedApprovals {
+  /** Running chats that send the app no live events. */
+  running: string[];
+  /** The approvals of each of those chats that this check asked about and that answered. */
+  answers: Array<{ sessionId: string; title: string; approvals: FleetApprovalItem[] }>;
 }
 
 export interface FleetState {
@@ -51,7 +64,6 @@ export interface FleetState {
 }
 
 const MAX_RECEIVED_ACK_KEYS = 500;
-const MAX_APPROVAL_SESSIONS = 12;
 const MAX_APPROVAL_CONCURRENCY = 4;
 
 function initialState(): FleetState {
@@ -98,17 +110,8 @@ function isUnsupportedRpcError(error: unknown): boolean {
   return typeof message === "string" && /method not found|-32601/i.test(message);
 }
 
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (
-    error &&
-    typeof error === "object" &&
-    typeof (error as { message?: unknown }).message === "string"
-  ) {
-    return (error as { message: string }).message;
-  }
-  return "Unable to refresh fleet status";
-}
+const errorMessage = (error: unknown, fallback = "Unable to refresh fleet status") =>
+  describeError(error, fallback);
 
 function parseRoster(raw: unknown): {
   roster: Record<string, FleetRosterCounts>;
@@ -157,10 +160,11 @@ function parseApprovals(
     const promptId = typeof promptIdRaw === "string" ? promptIdRaw.trim() : "";
     if (!sessionId || !promptId) continue;
 
+    const { kind, questions, facts, change, jobs } = readAgentRequest(row);
     const item: FleetApprovalItem = {
       session_id: sessionId,
       prompt_id: promptId,
-      kind: row.kind === "clarify" ? "clarify" : "approval",
+      kind,
       source: "legacy",
       verified: false,
       stale: false,
@@ -181,22 +185,10 @@ function parseApprovals(
     if (Array.isArray(row.choices)) item.choices = row.choices;
     if (typeof row.multi_select === "boolean") item.multi_select = row.multi_select;
 
-    if (Array.isArray(row.questions)) {
-      const questions: NonNullable<FleetApprovalItem["questions"]> = [];
-      for (const q of row.questions) {
-        if (!q || typeof q !== "object" || Array.isArray(q)) continue;
-        const qRow = q as Record<string, unknown>;
-        if (typeof qRow.question !== "string") continue;
-        const parsedQ: NonNullable<FleetApprovalItem["questions"]>[number] = {
-          question: qRow.question,
-        };
-        if (typeof qRow.id === "string") parsedQ.id = qRow.id;
-        if (Array.isArray(qRow.choices)) parsedQ.choices = qRow.choices;
-        if (typeof qRow.locked === "boolean") parsedQ.locked = qRow.locked;
-        questions.push(parsedQ);
-      }
-      if (questions.length > 0) item.questions = questions;
-    }
+    if (questions) item.questions = questions;
+    if (facts) item.facts = facts;
+    if (change) item.change = change;
+    if (jobs) item.jobs = jobs;
 
     if (
       typeof row.execution_generation === "number" &&
@@ -279,6 +271,7 @@ async function mapWithConcurrency<T, R>(
 let state: FleetState = initialState();
 let activeRefresh: object | null = null;
 let rotationCursor = 0;
+let unwatchedCursor = 0;
 const receivedApprovals = new Set<string>();
 const listeners = new Set<() => void>();
 
@@ -392,7 +385,7 @@ function reconcileApprovalResults(params: {
         nextCoverage[sid] = {
           lastCheckedAt: priorEntry?.lastCheckedAt ?? null,
           status: "unchecked",
-          error: "Cross-session prompt discovery is not supported by this gateway",
+          error: "This gateway cannot list the requests of all chats",
           pendingCount: staleItems.length,
         };
       } else if (priorEntry) {
@@ -425,7 +418,7 @@ function reconcileApprovalResults(params: {
       nextCoverage[sid] = {
         lastCheckedAt: priorEntry?.lastCheckedAt ?? null,
         status: "unchecked",
-        error: "Cross-session prompt discovery is not supported by this gateway",
+        error: "This gateway cannot list the requests of all chats",
         pendingCount: staleItems.length,
       };
     } else {
@@ -637,7 +630,7 @@ export const fleetStore = {
       reconciled.errors[0] ??
       (summary.failedSessionIds.length > 0
         ? (reconciled.nextCoverage[summary.failedSessionIds[0]]?.error ??
-          "Unable to check fleet sessions")
+          "Could not check the chats")
         : null);
 
     activeRefresh = null;
@@ -656,6 +649,38 @@ export const fleetStore = {
       lastUpdatedAt: reconciled.succeededCount > 0 ? now : state.lastUpdatedAt,
       error: remainingError,
     });
+  },
+
+  /**
+   * Look for approvals in running chats that send the app no live events. One call makes one list
+   * request and at most MAX_APPROVAL_SESSIONS approval requests. With more chats, the next call
+   * continues where this one stopped.
+   */
+  async findUnwatchedApprovals(epoch: number): Promise<UnwatchedApprovals | null> {
+    if (appManager.getEndpointEpoch() !== epoch || state.approvalDiscoverySupported === false)
+      return null;
+    const rows = (await appManager.listUnwatchedRunning()).sort((a, b) => (a.id < b.id ? -1 : 1));
+    if (appManager.getEndpointEpoch() !== epoch) return null;
+    const running = rows.map((row) => row.id);
+    const { batch, nextOffset } = selectRotatingBatch(running, unwatchedCursor);
+    const results = await queryApprovalBatch(batch);
+    if (appManager.getEndpointEpoch() !== epoch) return null;
+    unwatchedCursor = nextOffset;
+    if (results.some((r) => r.status === "rejected" && isUnsupportedRpcError(r.reason))) {
+      setState({ ...state, approvalDiscoverySupported: false });
+      return null;
+    }
+    return {
+      running,
+      answers: batch.flatMap((sessionId, i) => {
+        const result = results[i];
+        // A reply without a list is no answer. Reading it as "none" would clear a valid alert.
+        if (result.status === "rejected") return [];
+        if (!Array.isArray((result.value as { approvals?: unknown } | null)?.approvals)) return [];
+        const title = rows.find((row) => row.id === sessionId)?.title ?? "";
+        return [{ sessionId, title, approvals: parseApprovals(result.value, sessionId) }];
+      }),
+    };
   },
 
   async toggleDelegationPause(paused: boolean, epoch: number): Promise<void> {
@@ -691,6 +716,7 @@ export const fleetStore = {
   reset(): void {
     activeRefresh = null;
     rotationCursor = 0;
+    unwatchedCursor = 0;
     receivedApprovals.clear();
     setState(initialState());
   },

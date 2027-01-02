@@ -1,17 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, AppState, Image, Pressable, ScrollView, Text, TextInput } from "react-native";
-import { File, Paths } from "expo-file-system";
+import { Alert, AppState, Image, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import * as ImageManipulator from "expo-image-manipulator";
 import { appManager, useAppStore } from "../state";
 import { Sheet } from "../components/Sheet";
 import { Button, ui } from "../components/UI";
 import { colors } from "../theme";
-import {
-  discardShare,
-  getPendingShares,
-  subscribeIncomingShares,
-  type IncomingShare,
-} from "./nativeSharing";
+import { discardShare, subscribeIncomingShares, type IncomingShare } from "./nativeSharing";
+import { readPendingShares } from "./pendingShares";
+import { copySharedImage } from "./sharedImageCopy";
+import { savedFile } from "./phoneFiles";
+import { sizeText, withFiles } from "../components/fileAttachments";
 
 export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
   const state = useAppStore((s) => ({ sessions: s.sessions, connection: s.connection }));
@@ -19,11 +17,14 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
   const [items, setItems] = useState<IncomingShare[]>([]),
     [text, setText] = useState(""),
     [query, setQuery] = useState("");
-  const [target, setTarget] = useState<string | null>(null),
+  const [picked, setTarget] = useState<string | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const flight = useRef<object | null>(null),
     abort = useRef<AbortController | null>(null);
+  /** What the PC has already, so that another try does not copy it again. */
+  const attached = useRef(new Map<string, string>());
+  const uploaded = useRef(new Map<string, { path: string; mime: string }>());
   useEffect(
     () => () => {
       abort.current?.abort();
@@ -37,12 +38,15 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
     setBusy(false);
   };
   const item = items[0];
+  // Chosen in Android's share sheet already. It is only offered, because other apps can name a chat too.
+  const suggested = state.sessions.find((row) => row.id === item?.chat && !row.session_unavailable);
+  const target = picked ?? suggested?.id ?? null;
   useEffect(() => {
     setText(item?.text ?? "");
     setTarget(null);
     setQuery("");
     setError("");
-  }, [item?.id, epoch]);
+  }, [item?.id, item?.text, epoch]);
   useEffect(() => {
     if (!enabled) return;
     let live = true,
@@ -58,21 +62,11 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
       try {
         do {
           again = false;
-          const pending = await getPendingShares();
-          if (!live || appManager.getEndpointEpoch() !== epoch) return;
-          const remaining: IncomingShare[] = [];
-          for (const share of pending) {
-            const prior = Object.entries(appManager.getState().chats).find(([, chat]) =>
-              chat.importedShareIds?.includes(share.id),
-            );
-            if (prior) {
-              // Re-checkpoint before deleting the inbox source, including after an earlier save failed.
-              await appManager.importSharedDraft(prior[0], share.id, "", []);
-              if (!live || appManager.getEndpointEpoch() !== epoch) return;
-              await discardShare(share.id);
-            } else remaining.push(share);
-          }
-          if (live) setItems(remaining);
+          const shares = await readPendingShares(
+            () => live && appManager.getEndpointEpoch() === epoch,
+          );
+          if (!shares) return;
+          setItems(shares);
         } while (again && live);
       } catch {
         if (live) {
@@ -117,7 +111,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
     const origin = appManager.getConfiguredOrigin();
     let destination = "";
     let committed = false;
-    const copies: File[] = [];
+    const copies: ReturnType<typeof copySharedImage>[] = [];
     const check = () => {
       if (
         flight.current !== work ||
@@ -136,7 +130,10 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
       check();
       if (!destination || appManager.getState().activeSessionId !== destination)
         throw Error("The chat changed. Choose where to add the share again.");
+      // If the rest fails, the next try must not start one more chat.
+      setTarget(destination);
       const images: Array<{ uri: string; path: string; mime: string }> = [];
+      const references: string[] = [];
       const prior = Object.entries(appManager.getState().chats).find(([, chat]) =>
         chat.importedShareIds?.includes(item.id),
       );
@@ -173,22 +170,37 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
                 : mime === "image/webp"
                   ? "webp"
                   : "jpg";
-          const copy = new File(
-            Paths.cache,
+          const copy = copySharedImage(
+            uri,
             `hermes-share-${item.id}-${copyKey}-${images.length}.${extension}`,
           );
-          new File(uri).copy(copy);
           copies.push(copy);
-          if (copy.size > 25 * 1024 * 1024) throw Error("An image exceeds 25 MiB.");
-          const base64 = await copy.base64();
-          check();
-          const uploaded = await appManager.uploadImage(
-            `data:${mime};base64,${base64}`,
-            source.name,
-            request.signal,
-          );
-          check();
-          images.push({ uri: copy.uri, path: uploaded.path, mime: uploaded.mime });
+          if (copy.size > 25 * 1024 * 1024) throw Error("An image exceeds 25 MB.");
+          const key = JSON.stringify([epoch, source.uri]);
+          let sent = uploaded.current.get(key);
+          if (!sent) {
+            const base64 = await copy.base64();
+            check();
+            sent = await appManager.uploadImage(
+              `data:${mime};base64,${base64}`,
+              source.name,
+              request.signal,
+            );
+            uploaded.current.set(key, sent);
+            check();
+          }
+          images.push({ uri: copy.uri, path: sent.path, mime: sent.mime });
+        }
+        for (const { uri, name, size } of item.files) {
+          const key = JSON.stringify([epoch, destination, uri]);
+          let reference = attached.current.get(key);
+          if (!reference) {
+            const file = savedFile(uri, name, size);
+            reference = await appManager.attachFile(destination, file, request.signal);
+            attached.current.set(key, reference);
+            check();
+          }
+          references.push(reference);
         }
       }
       check();
@@ -197,7 +209,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
       await appManager.importSharedDraft(
         destination,
         item.id,
-        text,
+        withFiles(text, references),
         images,
         () =>
           flight.current === work &&
@@ -214,11 +226,7 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
         const referenced = Object.values(appManager.getState().chats).some((chat) =>
           chat.importedShareIds?.includes(item.id),
         );
-        if (!referenced)
-          for (const copy of copies)
-            try {
-              if (copy.exists) copy.delete();
-            } catch {}
+        if (!referenced) for (const copy of copies) copy.remove();
       }
       if (flight.current !== work) return;
       setError(
@@ -257,8 +265,14 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
     <>
       {enabled && item && hidden === item.id && (
         <Pressable
+          accessibilityRole="button"
           onPress={() => setHidden(null)}
-          style={{ padding: 12, backgroundColor: colors.raised }}
+          style={{
+            minHeight: 48,
+            justifyContent: "center",
+            paddingHorizontal: 12,
+            backgroundColor: colors.raised,
+          }}
         >
           <Text style={{ color: colors.accent }}>
             Review shared item{items.length > 1 ? ` (${items.length})` : ""}
@@ -279,7 +293,11 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
           style={{ maxHeight: 520 }}
         >
           <Text style={ui.muted}>
-            Choose a chat to add this to its draft. You can edit it before sending.
+            Choose a chat to add this to its draft.
+            {item?.files.length
+              ? " This also copies the files to the PC, where Hermes keeps them."
+              : ""}{" "}
+            You can edit it before sending.
           </Text>
           {!!item?.error && <Text style={{ color: colors.warning }}>{item.error}</Text>}
           <TextInput
@@ -305,6 +323,22 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
               ))}
             </ScrollView>
           )}
+          {item?.files.map((file) => (
+            <View
+              key={file.uri}
+              style={{ backgroundColor: colors.raised, borderRadius: 12, padding: 12, gap: 2 }}
+            >
+              <Text style={ui.text}>{file.name}</Text>
+              <Text style={ui.muted}>
+                {file.mime === "application/pdf" ? "PDF" : "Text"} · {sizeText(file.size)}
+              </Text>
+              {!!file.excerpt && (
+                <Text style={ui.muted} numberOfLines={3}>
+                  {file.excerpt}
+                </Text>
+              )}
+            </View>
+          ))}
           <TextInput
             accessibilityLabel="Find a destination chat"
             value={query}
@@ -321,10 +355,8 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
           >
             <Pressable
               accessibilityRole="radio"
-              accessibilityState={{
-                checked: target === "new",
-                disabled: busy || state.connection !== "ready",
-              }}
+              accessibilityLabel="New chat · gateway defaults"
+              aria-checked={target === "new"}
               disabled={busy || state.connection !== "ready"}
               onPress={() => setTarget("new")}
               style={{ minHeight: 48, justifyContent: "center" }}
@@ -333,7 +365,10 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
                 {target === "new" ? "✓ " : ""}New chat · gateway defaults
               </Text>
             </Pressable>
-            {state.sessions
+            {(suggested
+              ? [suggested, ...state.sessions.filter((row) => row !== suggested)]
+              : state.sessions
+            )
               .filter(
                 (row) =>
                   !row.session_unavailable &&
@@ -345,7 +380,8 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
                 <Pressable
                   key={row.id}
                   accessibilityRole="radio"
-                  accessibilityState={{ checked: target === row.id, disabled: busy }}
+                  accessibilityLabel={row.title || "Untitled chat"}
+                  aria-checked={target === row.id}
                   disabled={busy}
                   onPress={() => setTarget(row.id)}
                   style={{
@@ -364,8 +400,18 @@ export function IncomingShareSheet({ enabled }: { enabled: boolean }) {
           </ScrollView>
           {!!error && <Text style={{ color: colors.warning }}>{error}</Text>}
           <Button
-            label={busy ? "Adding to draft…" : "Add to draft"}
-            disabled={busy || target === null || (!text.trim() && !item?.images.length)}
+            label={
+              busy
+                ? "Adding to draft…"
+                : item?.files.length
+                  ? "Copy to PC and add to draft"
+                  : "Add to draft"
+            }
+            disabled={
+              busy ||
+              target === null ||
+              (!text.trim() && !item?.images.length && !item?.files.length)
+            }
             onPress={() => void add()}
           />
           {busy && <Button label="Cancel preparation" secondary onPress={cancel} />}

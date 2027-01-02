@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
 vi.mock("react-native", () => ({ AppState: { addEventListener: vi.fn() } }));
 vi.mock("@react-native-community/netinfo", () => ({ default: { addEventListener: vi.fn() } }));
 vi.mock("./vpnStatus", () => ({ vpnStatus: null }));
+vi.mock("../components/placeVisitsNative", () => ({ placeVisitsNative: null }));
 vi.mock("expo-secure-store", () => ({
   getItemAsync: async (k: string) => h.secure.get(k) ?? null,
   setItemAsync: async (k: string, v: string) => {
@@ -24,9 +25,15 @@ vi.mock("expo-sqlite", () => ({
       const value = h.rows.get(key);
       return value ? { value } : null;
     },
-    runAsync: async (_sql: string, key: string, value: string) => {
-      h.writes.push(value.length);
-      h.rows.set(key, value);
+    getAllAsync: async (_sql: string, from: string, to: string) =>
+      [...h.rows]
+        .filter(([key]) => key >= from && key < to)
+        .map(([key, value]) => ({ key, value })),
+    runAsync: async (sql: string, ...args: string[]) => {
+      if (sql.startsWith("DELETE")) return args.forEach((key) => h.rows.delete(key));
+      const values = args.filter((_, n) => n % 2);
+      if (args[0].startsWith("state:")) h.writes.push(values.join("").length); // the full saves
+      values.forEach((value, n) => h.rows.set(args[2 * n], value));
     },
   }),
 }));
@@ -72,6 +79,7 @@ vi.mock("@hermes-mobile/protocol", () => ({
 vi.mock("../notifications", () => ({
   notifyEvent: vi.fn(async () => {}),
   reconcileSnapshot: vi.fn(async () => {}),
+  alertSecureRequest: () => () => {},
 }));
 import { AppManager } from "./index";
 import { conversationDiagnostics } from "./conversationDiagnostics";
@@ -220,7 +228,14 @@ describe("duration samples", () => {
     expect(conversationDiagnostics.report()).toEqual({
       events: [],
       samples: [],
-      renders: { chat_screen: 0, timeline_item: 0, live_message: 0, message_input: 0 },
+      renders: {
+        home: 0,
+        chat_screen: 0,
+        timeline_item: 0,
+        live_message: 0,
+        composer: 0,
+        message_input: 0,
+      },
     });
     manager.dispose();
   });

@@ -1,11 +1,15 @@
+import { Directory, File, Paths } from "expo-file-system";
 import { Linking, Share } from "react-native";
 import { isAllowedPublicMapUrl } from "../components/destinationShare";
+import { shareFile } from "./nativeSharing";
 
 export type OutboundShareOutcome = "shared" | "dismissed";
 export type OutboundShareResult = { outcome: OutboundShareOutcome };
+export type OutboundFile = { name: string; mime: string; content: string };
 
 export type OutboundShareAdapter = {
   shareText(message: string, options?: { dialogTitle?: string }): Promise<OutboundShareResult>;
+  shareFile(file: OutboundFile): Promise<void>;
   openMapsUrl(url: string): Promise<void>;
 };
 
@@ -34,6 +38,14 @@ export const outboundShare: OutboundShareAdapter = {
       if (isAbortError(error)) return { outcome: "dismissed" };
       throw error;
     }
+  },
+  shareFile: async ({ name, mime, content }) => {
+    // The sweep of temporary files deletes it after an hour, when the other app has read it.
+    const folder = new Directory(Paths.cache, "hermes-exports");
+    folder.create({ idempotent: true });
+    const file = new File(folder, name);
+    await file.write(content);
+    await shareFile(file.contentUri, mime, name);
   },
   openMapsUrl: async (url) => {
     if (!isAllowedPublicMapUrl(url)) {

@@ -4,6 +4,7 @@ import type { TaskProjection, TaskStatus } from "../state/taskProjection";
 import { colors } from "../theme";
 import { Sheet } from "./Sheet";
 import { Button, ui } from "./UI";
+import { describeError } from "./describeError";
 
 const MONO_FONT = Platform.select({
   ios: "Menlo",
@@ -133,7 +134,7 @@ export function TaskTray({
         id: taskId,
         open: true,
         loading: false,
-        error: err instanceof Error ? err.message : "Could not load live tail.",
+        error: describeError(err, "Could not load live tail."),
         text: prev && prev.scope === reqScope && prev.id === taskId ? prev.text : null,
       }));
     }
@@ -177,7 +178,7 @@ export function TaskTray({
         id: taskId,
         draft: prev && prev.scope === reqScope && prev.id === taskId ? prev.draft : steerDraft,
         busy: false,
-        error: err instanceof Error ? err.message : "Could not steer subagent.",
+        error: describeError(err, "Could not steer subagent."),
       }));
     }
   }
@@ -186,6 +187,7 @@ export function TaskTray({
     <Sheet
       visible={visible}
       title="Background tasks"
+      onBack={confirm ? () => setConfirmation(null) : undefined}
       onClose={() => {
         tailSeqRef.current += 1;
         steerSeqRef.current += 1;

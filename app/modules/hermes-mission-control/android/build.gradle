@@ -12,8 +12,8 @@ expoModule {
 
 android {
   namespace 'net.taild39a23.hermesmobile.missioncontrol'
+  // The widget tests draw the real layout.
+  testOptions.unitTests.includeAndroidResources = true
 }
 
-dependencies {
-  testImplementation 'junit:junit:4.13.2'
-}
+apply from: '../../robolectric.gradle'

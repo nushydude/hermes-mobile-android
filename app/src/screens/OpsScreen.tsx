@@ -2,8 +2,6 @@ import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import {
   ActivityIndicator,
   Alert,
-  BackHandler,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +10,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { ChatUsageCards } from "../components/ChatUsageCards";
 import { actionHaptic } from "../components/haptics";
 import {
   buildSessionStopConfirmation,
@@ -21,8 +20,10 @@ import {
   formatRoomMemberDisplay,
   formatSessionLabel,
 } from "../components/opsHelpers";
+import { CommandRiskFor } from "../components/CommandRisk";
 import { Sheet } from "../components/Sheet";
 import { Button, Card } from "../components/UI";
+import { useBack } from "../components/useBack";
 import { appManager, useAppStore } from "../state";
 import {
   opsStore,
@@ -41,6 +42,8 @@ import {
   type GroupItem,
 } from "../state/projectsStore";
 import { colors, spacing } from "../theme";
+import { describeError } from "../components/describeError";
+import { showError } from "../components/showError";
 
 type IconName = ComponentProps<typeof Ionicons>["name"];
 
@@ -108,27 +111,10 @@ function confirmAction(
   confirmLabel: string,
   onConfirm: () => void,
 ) {
-  if (Platform.OS === "web") {
-    const confirmed =
-      typeof globalThis.confirm === "function"
-        ? globalThis.confirm(`${title}\n\n${message}`)
-        : true;
-    if (confirmed) onConfirm();
-    return;
-  }
   Alert.alert(title, message, [
     { text: "Cancel", style: "cancel" },
     { text: confirmLabel, style: "destructive", onPress: onConfirm },
   ]);
-}
-
-function notifyError(title: string, error: unknown) {
-  const message = error instanceof Error && error.message ? error.message : "Action failed.";
-  if (Platform.OS === "web") {
-    globalThis.alert?.(`${title}\n\n${message}`);
-    return;
-  }
-  Alert.alert(title, message);
 }
 
 export function OpsScreen({
@@ -146,7 +132,8 @@ export function OpsScreen({
   const endpointEpoch = useAppStore(() => appManager.getEndpointEpoch());
   const { fontScale, width } = useWindowDimensions();
   const wrapTabs = width < 400 || fontScale > 1.15;
-  const isRefreshing = ops.refreshing || projects.refreshing;
+  const isRefreshing =
+    ops.refreshing || projects.refreshing || (tab === "usage" && ops.chatUsageLoading);
   const activeError = tab === "rooms" ? projects.error : ops.error;
 
   useEffect(() => {
@@ -154,21 +141,18 @@ export function OpsScreen({
     void opsStore.refresh(endpointEpoch);
     void projectsStore.refresh(endpointEpoch);
   }, [endpointEpoch, connection]);
-
   useEffect(() => {
-    if (Platform.OS === "web") return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      onBack();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [onBack]);
+    if (connection === "ready" && tab === "usage") void opsStore.refreshChatUsage(endpointEpoch);
+  }, [endpointEpoch, connection, tab]);
+
+  useBack(true, onBack);
 
   const handleRefresh = () => {
     actionHaptic();
     const epoch = appManager.getEndpointEpoch();
     void opsStore.refresh(epoch);
     void projectsStore.refresh(epoch);
+    if (tab === "usage") void opsStore.refreshChatUsage(epoch);
   };
 
   return (
@@ -262,7 +246,12 @@ export function OpsScreen({
             refreshing={ops.refreshing}
           />
         )}
-        {tab === "usage" && <UsageTab usage={ops.usage} refreshing={ops.refreshing} />}
+        {tab === "usage" && (
+          <>
+            <UsageTab usage={ops.usage} refreshing={ops.refreshing} />
+            <ChatUsageCards ops={ops} />
+          </>
+        )}
         {tab === "mcp" && (
           <McpTab
             servers={ops.mcpServers}
@@ -530,7 +519,7 @@ function CronTab({
                       })
                       .catch((err) => {
                         if (appManager.getEndpointEpoch() !== epoch) return;
-                        notifyError("Could not run job", err);
+                        showError("Could not run job", err);
                       })
                       .finally(() => {
                         setBusyMap((prev) => {
@@ -599,7 +588,7 @@ function ProcessesTab({
               {bannerText ??
                 (stale
                   ? "Process inventory may be stale."
-                  : "Process inventory is partial; additional sessions may have running commands.")}
+                  : "This list may be incomplete. Other chats may have running commands.")}
             </Text>
           </View>
         )}
@@ -663,7 +652,7 @@ function ProcessesTab({
             }
           >
             <View style={styles.metaList}>
-              <Text style={styles.monoMeta}>Session: {sessionDisplay}</Text>
+              <Text style={styles.monoMeta}>Chat: {sessionDisplay}</Text>
               <Text style={styles.monoMeta}>
                 {proc.pid !== null ? `PID ${proc.pid}` : `ID ${proc.id}`}
                 {uptime ? `  •  Up ${uptime}` : ""}
@@ -684,7 +673,7 @@ function ProcessesTab({
               <View style={styles.actionItem}>
                 <Button
                   secondary
-                  label={busy === "stop" ? "Stopping session..." : "Stop session processes"}
+                  label={busy === "stop" ? "Stopping…" : "Stop chat processes"}
                   disabled={Boolean(busy)}
                   onPress={() => {
                     const epoch = appManager.getEndpointEpoch();
@@ -712,7 +701,7 @@ function ProcessesTab({
                           })
                           .catch((err) => {
                             if (appManager.getEndpointEpoch() !== epoch) return;
-                            notifyError("Could not stop session processes", err);
+                            showError("Could not stop the processes", err);
                           })
                           .finally(() => {
                             setBusyMap((prev) => {
@@ -736,7 +725,7 @@ function ProcessesTab({
                     const epoch = appManager.getEndpointEpoch();
                     confirmAction(
                       "Force kill process?",
-                      `Immediately terminate "${proc.command}"${proc.pid !== null ? ` (PID ${proc.pid})` : ""} in session ${sessionDisplay}?`,
+                      `Immediately terminate "${proc.command}"${proc.pid !== null ? ` (PID ${proc.pid})` : ""} in ${sessionDisplay}?`,
                       "Kill",
                       () => {
                         if (appManager.getEndpointEpoch() !== epoch) return;
@@ -753,7 +742,7 @@ function ProcessesTab({
                           })
                           .catch((err) => {
                             if (appManager.getEndpointEpoch() !== epoch) return;
-                            notifyError("Could not kill process", err);
+                            showError("Could not kill process", err);
                           })
                           .finally(() => {
                             setBusyMap((prev) => {
@@ -850,7 +839,7 @@ function UsageTab({ usage, refreshing }: { usage: OpsUsage | null; refreshing: b
         icon="stats-chart-outline"
         color={colors.peach}
         surface={colors.peachSurface}
-        title={refreshing ? "Loading usage..." : "Usage unavailable"}
+        title={refreshing ? "Loading plan usage..." : "Plan usage unavailable"}
         description="Plan and top-up balance meters appear here when billing telemetry is available on the connected gateway."
       />
     );
@@ -941,7 +930,7 @@ function McpTab({
             const epoch = appManager.getEndpointEpoch();
             confirmAction(
               "Reload MCP servers?",
-              "This tears down and rediscovers MCP servers for all live sessions and invalidates prompt caches.",
+              "This tears down and rediscovers MCP servers for all live chats and invalidates prompt caches.",
               "Reload",
               () => {
                 if (appManager.getEndpointEpoch() !== epoch) return;
@@ -961,7 +950,7 @@ function McpTab({
                   })
                   .catch((err) => {
                     if (appManager.getEndpointEpoch() !== epoch) return;
-                    notifyError("Could not reload MCP", err);
+                    showError("Could not reload MCP", err);
                   })
                   .finally(() => setReloading(false));
               },
@@ -1106,8 +1095,7 @@ function RoomsTab({
         if (appManager.getEndpointEpoch() !== epoch) return;
         setSheetOutcome({
           roomId,
-          message:
-            err instanceof Error && err.message ? err.message : "Could not refresh room state.",
+          message: describeError(err, "Could not refresh room state."),
           ok: false,
         });
       })
@@ -1202,12 +1190,12 @@ function RoomsTab({
                                 ...prev,
                                 [group.id]: ok
                                   ? "Room stopped"
-                                  : "Action unavailable on this gateway.",
+                                  : "This version of Hermes does not support that.",
                               }));
                             })
                             .catch((err) => {
                               if (appManager.getEndpointEpoch() !== epoch) return;
-                              notifyError("Could not stop room", err);
+                              showError("Could not stop room", err);
                             })
                             .finally(() => {
                               setBusyMap((prev) => {
@@ -1250,7 +1238,7 @@ function RoomsTab({
               </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Refresh room state"
+                accessibilityLabel="Refresh the room"
                 disabled={refreshingRoom || anySheetSubmitInFlight}
                 onPress={() => {
                   actionHaptic();
@@ -1296,8 +1284,8 @@ function RoomsTab({
                 <View style={styles.warningBanner}>
                   <Ionicons name="warning-outline" size={18} color={colors.warning} />
                   <Text style={styles.warningBannerText}>
-                    Action details are missing from this gateway&apos;s room status. Refresh room
-                    state or open the room on Desktop for authoritative review before approving.
+                    Hermes did not send what these requests are about. Refresh, or look at the room
+                    on the PC before you allow anything.
                   </Text>
                 </View>
               ) : (
@@ -1343,10 +1331,7 @@ function RoomsTab({
                     })
                     .catch((err) => {
                       if (appManager.getEndpointEpoch() !== epoch) return;
-                      const msg =
-                        err instanceof Error && err.message
-                          ? err.message
-                          : "Could not submit room approval decision.";
+                      const msg = describeError(err, "Could not submit room approval decision.");
                       setSheetOutcome({
                         roomId: reviewGroup.id,
                         message: msg,
@@ -1370,6 +1355,7 @@ function RoomsTab({
                           : "(missing)"}
                       </Text>
                       {preview && <Text style={styles.previewText}>{preview}</Text>}
+                      {approvable && <CommandRiskFor command={preview} />}
                       {item.description && item.description !== preview && (
                         <Text style={styles.description}>{item.description}</Text>
                       )}
@@ -1379,8 +1365,8 @@ function RoomsTab({
                       <View style={styles.warningBanner}>
                         <Ionicons name="warning-outline" size={18} color={colors.warning} />
                         <Text style={styles.warningBannerText}>
-                          Action details are missing. Blind approval is disabled — refresh room
-                          state or review this request on Desktop.
+                          Hermes did not send what this request is about, so you cannot answer it
+                          here. Refresh, or look at it on the PC.
                         </Text>
                       </View>
                     ) : (
@@ -1617,7 +1603,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    minHeight: 34,
+    minHeight: 48,
     alignItems: "center",
     justifyContent: "center",
   },

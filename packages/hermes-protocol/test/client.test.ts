@@ -1,6 +1,47 @@
 import { describe, expect, it, vi } from "vitest";
 import { SessionUnavailableError, type Snapshot } from "../src/index.js";
-import { FakeServer, make, sleep, snapshot, until, type Frame } from "./fake-gateway.js";
+import {
+  type FakeSocket,
+  FakeServer,
+  make,
+  sleep,
+  snapshot,
+  until,
+  type Frame,
+} from "./fake-gateway.js";
+
+/** Answer the given methods for one session with a JSON-RPC error. */
+const refuse =
+  (id: string, methods: string[], error: Frame) =>
+  (socket: FakeSocket, frame: Frame): boolean => {
+    if (!methods.includes(frame.method) || frame.params.session_id !== id) return false;
+    queueMicrotask(() => socket.frame({ id: frame.id, error }));
+    return true;
+  };
+
+/** A gateway where "tip" is now part of "owner" and each connection has one subscription to it. */
+const mergedSessions = (server: FakeServer) => {
+  let latest = 0;
+  let socketWithIt: FakeSocket | undefined;
+  const answer = (socket: FakeSocket, frame: Frame): boolean => {
+    const reply = (body: Frame) => queueMicrotask(() => socket.frame({ id: frame.id, ...body }));
+    if (frame.method === "session.resume" && ["owner", "tip"].includes(frame.params.session_id)) {
+      socketWithIt = socket;
+      const result = { ...snapshot("owner"), subscription_id: `sub-${++latest}` };
+      return (reply({ result }), true);
+    }
+    if (frame.method !== "session.detach" || frame.params.session_id !== "owner") return false;
+    const current = socketWithIt === socket && frame.params.subscription_id === `sub-${latest}`;
+    if (current) socketWithIt = undefined;
+    reply(current ? { result: {} } : { error: { code: 4001, message: "unknown subscription" } });
+    return true;
+  };
+  return {
+    start: () => (server.custom = answer),
+    /** The live subscription, or null when the client would silently receive nothing. */
+    live: () => (socketWithIt === server.socket ? `sub-${latest}` : null),
+  };
+};
 
 describe("canonical client transport", () => {
   it("offers a ticket for every dial, checks authority and advertises the correct capabilities", async () => {
@@ -99,7 +140,10 @@ describe("canonical client transport", () => {
     client.close();
   });
 
-  it("replaces an in-flight ticket request when the network route changes", async () => {
+  it.each([
+    ["the network route changes", { networkChanged: true }],
+    ["a person retries", { manual: true }],
+  ])("replaces an in-flight ticket request when %s", async (_reason, options) => {
     const server = new FakeServer();
     let signal: AbortSignal | null | undefined;
     const fetch: typeof globalThis.fetch = async (url, init) => {
@@ -110,7 +154,7 @@ describe("canonical client transport", () => {
     const client = make(server, { fetch });
     const oldDial = expect(client.connect()).rejects.toThrow("cancelled");
     await until(() => !!signal);
-    await client.reconnectNow({ networkChanged: true });
+    await client.reconnectNow(options);
     await oldDial;
     expect(signal?.aborted).toBe(true);
     expect(client.connectionState).toBe("ready");
@@ -130,6 +174,112 @@ describe("canonical client transport", () => {
     expect(client.connectionState).toBe("ready");
     expect(client.getSession("s")).toBeDefined();
     expect(server.calls.some((call) => call.method === "session.events.since")).toBe(true);
+    client.close();
+  });
+
+  /** Answer ticket requests with this status until it is cleared. */
+  const refusing = (server: FakeServer, status: number) => {
+    const gate = { status: status as number | null, requests: 0 };
+    const fetch = (async (url: any, init: any) => {
+      gate.requests++;
+      return gate.status
+        ? ({ ok: false, status: gate.status, json: async () => ({}) } as Response)
+        : server.fetch(url, init);
+    }) as typeof globalThis.fetch;
+    return { gate, fetch };
+  };
+
+  it("recovers by itself after a 403 on the ticket request", async () => {
+    const server = new FakeServer();
+    const { gate, fetch } = refusing(server, 0);
+    const states: string[] = [];
+    const client = make(server, {
+      fetch,
+      refusedRetryMs: 20,
+      onState: (state) => states.push(state),
+    });
+    await client.connect();
+    await client.openSession("s");
+    states.length = 0;
+    gate.status = 403;
+    server.socket.close();
+    await until(() => gate.requests >= 4);
+    gate.status = null;
+    await until(() => client.connectionState === "ready");
+    // Each slow retry keeps the state, so the screen does not flicker.
+    expect(states).toEqual(["reconnecting", "refused", "ready"]);
+    expect(server.calls.filter((call) => call.method === "session.resume")).toHaveLength(2);
+    client.close();
+  });
+
+  it("waits longer than the normal backoff after a 403, unless something changes", async () => {
+    const server = new FakeServer();
+    const { gate, fetch } = refusing(server, 403);
+    const client = make(server, { fetch, backoff: () => 0 });
+    await expect(client.connect()).rejects.toThrow("403");
+    await sleep(40);
+    expect(gate.requests).toBe(1);
+    expect(client.connectionState).toBe("refused");
+    gate.status = null;
+    await client.reconnectNow({ probeIfReady: true });
+    expect(client.connectionState).toBe("ready");
+    client.close();
+  });
+
+  it("returns to the normal backoff when a refused gateway stops answering", async () => {
+    const server = new FakeServer();
+    let step = 0;
+    const states: string[] = [];
+    const client = make(server, {
+      refusedRetryMs: 5,
+      backoff: () => 5,
+      onState: (state) => states.push(state),
+      fetch: (async (url: any, init: any) => {
+        if (step++ === 0) return { ok: false, status: 403, json: async () => ({}) } as Response;
+        if (step === 2) throw new Error("Network request failed");
+        return server.fetch(url, init);
+      }) as typeof globalThis.fetch,
+    });
+    await expect(client.connect()).rejects.toThrow("403");
+    await until(() => client.connectionState === "ready");
+    expect(states).toEqual(["connecting", "refused", "reconnecting", "ready"]);
+    client.close();
+  });
+
+  it("asks again after a 401 only when a person retries", async () => {
+    const server = new FakeServer();
+    const { gate, fetch } = refusing(server, 401);
+    const client = make(server, { fetch, backoff: () => 0, refusedRetryMs: 0 });
+    await expect(client.connect()).rejects.toThrow("401");
+    await client.reconnectNow();
+    await client.reconnectNow({ probeIfReady: true });
+    await client.reconnectNow({ networkChanged: true });
+    await sleep(30);
+    expect(gate.requests).toBe(1);
+
+    await expect(client.reconnectNow({ manual: true })).rejects.toThrow("401");
+    await sleep(30);
+    expect(gate.requests).toBe(2);
+    expect(client.connectionState).toBe("auth-failed");
+
+    gate.status = null;
+    await client.reconnectNow({ manual: true });
+    expect(client.connectionState).toBe("ready");
+    client.close();
+  });
+
+  it("checks an incompatible gateway again when a person retries", async () => {
+    const server = new FakeServer();
+    server.authority = false;
+    const client = make(server, { backoff: () => 0 });
+    await expect(client.connect()).rejects.toThrow("session authority");
+    await client.reconnectNow({ networkChanged: true });
+    await sleep(30);
+    expect(server.tickets).toBe(1);
+    server.authority = true;
+    await client.reconnectNow({ manual: true });
+    expect(client.connectionState).toBe("ready");
+    expect(server.tickets).toBe(2);
     client.close();
   });
 
@@ -342,7 +492,7 @@ describe("sessions and durable events", () => {
     for (const result of results) {
       if (result.status === "rejected") {
         expect(result.reason).toBeInstanceOf(SessionUnavailableError);
-        expect(result.reason.message).toBe("Session is unavailable");
+        expect(result.reason.message).toBe("This chat is unavailable");
       }
     }
     expect(unavailable).toEqual([["bad", { reason: "not_found", code }]]);
@@ -495,43 +645,87 @@ describe("sessions and durable events", () => {
     client.close();
   });
 
-  it.each(["permission", "message-only", "malformed", "replay"])(
-    "retires the socket for an ambiguous initial %s failure",
-    async (kind) => {
+  it("retires the socket when the reply to an initial resume is malformed", async () => {
+    const server = new FakeServer();
+    const unavailable: unknown[] = [];
+    const client = make(server, {
+      backoff: () => 1000,
+      onSessionUnavailable: (...args) => unavailable.push(args),
+    });
+    await client.connect();
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume") return false;
+      queueMicrotask(() => socket.frame({ id: frame.id, result: {} }));
+      return true;
+    };
+    await expect(client.openSession("bad")).rejects.toThrow();
+    expect(client.connectionState).toBe("reconnecting");
+    expect(unavailable).toEqual([]);
+    client.close();
+  });
+
+  it.each([
+    { code: 4001, message: "denied", data: { reason: "permission_denied" } },
+    { code: 4001, message: "not_found" },
+    { code: -32603, message: "internal error" },
+  ])("keeps the socket and other sessions when one open is refused: $message", async (error) => {
+    const server = new FakeServer();
+    const unavailable: unknown[] = [];
+    const events: Frame[] = [];
+    const client = make(server, {
+      onSessionUnavailable: (...args) => unavailable.push(args),
+      onEvent: (event) => events.push(event),
+    });
+    await client.connect();
+    await client.openSession("good");
+    server.custom = refuse("bad", ["session.resume"], error);
+    await expect(client.openSession("bad")).rejects.toThrow(error.message);
+    expect(client.connectionState).toBe("ready");
+    expect(server.tickets).toBe(1);
+    expect(unavailable).toEqual([]);
+    expect(client.getSession("bad")).toBeUndefined();
+    server.event("message.delta", { turn_id: "t", segment: 0, offset: 0, text: "stray" }, 1, "bad");
+    server.event("message.delta", { turn_id: "t", segment: 0, offset: 0, text: "live" }, 1, "good");
+    expect(
+      events
+        .filter((event) => event.session_id)
+        .map((event) => [event.session_id, event.payload.text]),
+    ).toEqual([["good", "live"]]);
+    // Nothing may be sent for a session that is not subscribed.
+    await expect(client.submit({ session_id: "bad", text: "hello" })).rejects.toThrow("Resume");
+    await expect(client.mutate("bad", "rename", { title: "x" })).rejects.toThrow("Resume");
+    expect(server.calls.some((call) => call.method === "prompt.submit")).toBe(false);
+    server.custom = undefined;
+    expect((await client.openSession("bad")).session_id).toBe("bad");
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it.each([
+    { code: -32603, message: "replay failed" },
+    { code: 4001, message: "missing", data: { reason: "not_found" } },
+  ])(
+    "opens a running session without its live prefix when replay is refused: $message",
+    async (error) => {
       const server = new FakeServer();
-      const unavailable: unknown[] = [];
+      const events: Frame[] = [];
+      const partial: unknown[] = [];
       const client = make(server, {
-        backoff: () => 1000,
-        onSessionUnavailable: (...args) => unavailable.push(args),
+        onEvent: (event) => events.push(event),
+        onPartialUnavailable: (id, info) => partial.push([id, info]),
       });
       await client.connect();
-      server.custom = (socket, frame) => {
-        if (frame.method === "session.resume") {
-          const response =
-            kind === "permission"
-              ? { error: { code: 4001, message: "denied", data: { reason: "permission_denied" } } }
-              : kind === "message-only"
-                ? { error: { code: 4001, message: "not_found" } }
-                : kind === "malformed"
-                  ? { result: {} }
-                  : { result: { ...snapshot("bad"), running: true } };
-          queueMicrotask(() => socket.frame({ id: frame.id, ...response }));
-          return true;
-        }
-        if (kind === "replay" && frame.method === "session.events.since") {
-          queueMicrotask(() =>
-            socket.frame({
-              id: frame.id,
-              error: { code: 4001, message: "missing", data: { reason: "not_found" } },
-            }),
-          );
-          return true;
-        }
-        return false;
-      };
-      await expect(client.openSession("bad")).rejects.toThrow();
-      expect(client.connectionState).toBe("reconnecting");
-      expect(unavailable).toEqual([]);
+      server.currentSnapshot = { ...snapshot(), running: true };
+      server.custom = refuse("s", ["session.events.since"], error);
+      expect((await client.openSession("s")).session_id).toBe("s");
+      expect(client.connectionState).toBe("ready");
+      expect(server.tickets).toBe(1);
+      server.event("message.delta", { turn_id: "t", segment: 0, offset: 5, text: "tail" }, 1);
+      expect(events.filter((event) => event.session_id).map((event) => event.type)).toEqual([
+        "session.replay_gap",
+        "message.delta",
+      ]);
+      expect(partial).toEqual([["s", { turn: "t", segment: 0, offset: 5 }]]);
       client.close();
     },
   );
@@ -552,7 +746,65 @@ describe("sessions and durable events", () => {
     client.close();
   });
 
-  it("retires the socket if a refresh of an existing session is refused", async () => {
+  it("keeps the earlier subscription when a refresh is refused", async () => {
+    const server = new FakeServer();
+    const events: Frame[] = [];
+    let pending: Frame | undefined;
+    const client = make(server, { onEvent: (event) => events.push(event) });
+    await client.connect();
+    await client.openSession("s");
+    server.custom = (_socket, frame) => {
+      if (frame.method !== "session.resume") return false;
+      pending = frame;
+      return true;
+    };
+    const refreshed = client.refreshSession("s").catch((error) => error);
+    await until(() => !!pending);
+    server.event("message.delta", { turn_id: "t", segment: 0, offset: 0, text: "held" }, 1);
+    expect(events.filter((event) => event.session_id)).toEqual([]);
+    server.socket.frame({ id: pending!.id, error: { code: 4001, message: "denied" } });
+    expect((await refreshed).message).toBe("denied");
+    server.event("message.delta", { turn_id: "t", segment: 0, offset: 4, text: " live" }, 2);
+    expect(events.filter((event) => event.session_id).map((event) => event.payload.text)).toEqual([
+      "held",
+      " live",
+    ]);
+    expect(client.connectionState).toBe("ready");
+    expect(client.getSession("s")?.session_id).toBe("s");
+    client.close();
+  });
+
+  it.each(["initial", "refresh"])(
+    "detaches cleanly while an %s resume is being refused",
+    async (kind) => {
+      const server = new FakeServer();
+      let pending: Frame | undefined;
+      const client = make(server);
+      await client.connect();
+      if (kind === "refresh") await client.openSession("s");
+      server.custom = (_socket, frame) => {
+        if (frame.method !== "session.resume") return false;
+        pending = frame;
+        return true;
+      };
+      const opened = (
+        kind === "refresh" ? client.refreshSession("s") : client.openSession("s")
+      ).catch((error) => error);
+      await until(() => !!pending);
+      const detached = client.detachSession("s");
+      server.socket.frame({ id: pending!.id, error: { code: 4001, message: "denied" } });
+      await detached;
+      expect((await opened).message).toContain("detached");
+      expect(client.connectionState).toBe("ready");
+      expect(server.tickets).toBe(1);
+      expect(
+        server.calls.filter((call) => call.method === "session.detach").map((call) => call.params),
+      ).toEqual(kind === "refresh" ? [{ session_id: "s", subscription_id: "sub-s" }] : []);
+      client.close();
+    },
+  );
+
+  it("retires the socket if a refreshed session turns out to be missing", async () => {
     const server = new FakeServer();
     const unavailable: unknown[] = [];
     const client = make(server, {
@@ -577,8 +829,478 @@ describe("sessions and durable events", () => {
     client.close();
   });
 
-  it.each(["permission", "malformed"])(
-    "does not swallow reconnect %s failures",
+  it("reconnects the other sessions when the gateway refuses one of them", async () => {
+    const server = new FakeServer();
+    const unavailable: unknown[] = [];
+    const refused: string[] = [];
+    const events: Frame[] = [];
+    const client = make(server, {
+      onSessionUnavailable: (...args) => unavailable.push(args),
+      onSessionRefused: (id) => refused.push(id),
+      onEvent: (event) => events.push(event),
+    });
+    const texts = (id: string) =>
+      events.filter((event) => event.session_id === id).map((event) => event.payload.text);
+    const delta = (id: string, seq: number, offset: number, text: string) =>
+      server.event("message.delta", { turn_id: "t", segment: 0, offset, text }, seq, id);
+    await client.connect();
+    for (const id of ["first", "bad", "last"]) await client.openSession(id);
+    delta("bad", 1, 0, "one");
+    server.custom = refuse("bad", ["session.events.since", "session.resume"], {
+      code: 4001,
+      message: "denied",
+      data: { reason: "permission_denied" },
+    });
+    server.socket.close();
+    await until(() => client.connectionState === "ready" && server.tickets === 2);
+    expect(client.getSession("bad")).toBeUndefined();
+    expect(unavailable).toEqual([]);
+    expect(refused).toEqual(["bad"]);
+    delta("first", 1, 0, "a");
+    delta("bad", 2, 3, "stray");
+    delta("last", 1, 0, "c");
+    expect([texts("first"), texts("bad"), texts("last")]).toEqual([["a"], ["one"], ["c"]]);
+    await expect(client.openSession("bad")).rejects.toThrow("denied");
+    await sleep(40);
+    expect(client.connectionState).toBe("ready");
+    expect(server.tickets).toBe(2);
+    // Once accepted, it continues after the last delivered event.
+    server.custom = undefined;
+    server.currentSnapshot = snapshot("bad", 1, 2);
+    server.replay = [
+      {
+        session_id: "bad",
+        type: "message.delta",
+        seq: 2,
+        replay_epoch: "epoch",
+        execution_generation: 2,
+        payload: { turn_id: "t", segment: 0, offset: 3, text: "two" },
+      },
+    ];
+    await client.openSession("bad");
+    expect(
+      server.calls.filter((call) => call.method === "session.events.since").at(-1)?.params,
+    ).toMatchObject({ session_id: "bad", last_sequence: 1 });
+    expect(texts("bad")).toEqual(["one", "two"]);
+    client.close();
+  });
+
+  it("asks again for a refused session on the next reconnect", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    await client.openSession("s");
+    server.custom = refuse("s", ["session.resume"], { code: 4001, message: "denied" });
+    server.socket.close();
+    await until(() => client.connectionState === "ready" && server.tickets === 2);
+    expect(client.getSession("s")).toBeUndefined();
+    server.custom = undefined;
+    server.socket.close();
+    await until(() => client.connectionState === "ready" && server.tickets === 3);
+    expect(client.getSession("s")?.session_id).toBe("s");
+    client.close();
+  });
+
+  it("rebuilds a session from its snapshot when only the reconnect replay is refused", async () => {
+    const server = new FakeServer();
+    const reasons: string[] = [];
+    const client = make(server, { onSnapshot: (_id, _snapshot, reason) => reasons.push(reason) });
+    await client.connect();
+    await client.openSession("s");
+    server.custom = refuse("s", ["session.events.since"], { code: -32603, message: "failed" });
+    server.socket.close();
+    await until(() => client.connectionState === "ready" && server.tickets === 2);
+    expect(client.getSession("s")?.session_id).toBe("s");
+    expect(reasons).toEqual(["resume", "rebuild"]);
+    client.close();
+  });
+
+  it.each(["live", "reconnect"])(
+    "releases only the session whose rebuild is refused after a %s gap",
+    async (when) => {
+      const server = new FakeServer();
+      const refused: string[] = [];
+      const events: Frame[] = [];
+      const client = make(server, {
+        onSessionRefused: (id) => refused.push(id),
+        onEvent: (event) => events.push(event),
+      });
+      await client.connect();
+      await client.openSession("good");
+      await client.openSession("bad");
+      const denied = { code: 4001, message: "denied" };
+      const gap = { type: "session.replay_gap", session_id: "bad", payload: {} };
+      if (when === "live") {
+        server.custom = refuse("bad", ["session.resume"], denied);
+        server.socket.event(gap);
+      } else {
+        let resumes = 0;
+        // Each reconnect resume is accepted, then followed by a gap whose rebuild is refused.
+        server.custom = (socket, frame) => {
+          if (frame.method !== "session.resume" || frame.params.session_id !== "bad") return false;
+          const accept = ++resumes % 2 === 1;
+          queueMicrotask(() => {
+            if (accept) socket.event(gap);
+            socket.frame({
+              id: frame.id,
+              ...(accept ? { result: snapshot("bad") } : { error: denied }),
+            });
+          });
+          return true;
+        };
+        server.socket.close();
+      }
+      await until(() => refused.length === 1 && client.connectionState === "ready");
+      await sleep(40);
+      const tickets = when === "live" ? 1 : 2;
+      expect(server.tickets).toBe(tickets);
+      expect(refused).toEqual(["bad"]);
+      expect(client.getSession("bad")).toBeUndefined();
+      expect(client.getSession("good")?.session_id).toBe("good");
+      expect(
+        server.calls.filter((call) => call.method === "session.detach").map((call) => call.params),
+      ).toEqual([{ session_id: "bad", subscription_id: when === "live" ? "sub-s" : "sub-bad" }]);
+      server.event("message.delta", { turn_id: "t", segment: 0, offset: 0, text: "x" }, 1, "bad");
+      expect(events.some((event) => event.type === "message.delta")).toBe(false);
+      server.custom = undefined;
+      expect((await client.openSession("bad")).session_id).toBe("bad");
+      expect(server.tickets).toBe(tickets);
+      client.close();
+    },
+  );
+
+  it.each<[string, Frame | null]>([
+    ["lost", null],
+    ["malformed", { result: {} }],
+    ["not-found", { error: { code: 4001, message: "gone", data: { reason: "not_found" } } }],
+  ])("reconnects after a %s reply to a rebuild", async (_kind, reply) => {
+    const server = new FakeServer();
+    const refused: string[] = [];
+    const unavailable: string[] = [];
+    const client = make(server, {
+      requestTimeoutMs: 30,
+      onSessionRefused: (id) => refused.push(id),
+      onSessionUnavailable: (id) => unavailable.push(id),
+    });
+    await client.connect();
+    await client.openSession("good");
+    await client.openSession("s");
+    let failures = 1;
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume" || frame.params.session_id !== "s") return false;
+      if (reply?.error === undefined && failures-- <= 0) return false;
+      if (reply) queueMicrotask(() => socket.frame({ id: frame.id, ...reply }));
+      return true;
+    };
+    server.socket.event({ type: "session.replay_gap", session_id: "s", payload: {} });
+    await until(() => client.connectionState === "ready" && server.tickets === 2);
+    expect(refused).toEqual([]);
+    expect(unavailable).toEqual(reply?.error ? ["s"] : []);
+    expect(client.getSession("s")?.session_id).toBe(reply?.error ? undefined : "s");
+    expect(client.getSession("good")?.session_id).toBe("good");
+    client.close();
+  });
+
+  it("does not let a refused chat that never opened keep the gateway disconnected", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    await client.openSession("owner");
+    server.custom = refuse("tip", ["session.resume"], { code: 4001, message: "denied" });
+    await expect(client.openSession("tip")).rejects.toThrow("denied");
+    // The gateway now accepts it, but its reply cannot be used.
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume" || frame.params.session_id !== "tip") return false;
+      queueMicrotask(() => socket.frame({ id: frame.id, result: {} }));
+      return true;
+    };
+    server.socket.close();
+    await until(() => client.connectionState === "ready");
+    expect(server.tickets).toBe(3);
+    expect(client.getSession("owner")?.session_id).toBe("owner");
+    client.close();
+  });
+
+  it("delivers early events for the chat that a refused ID resolves to on reconnect", async () => {
+    const server = new FakeServer();
+    const events: Frame[] = [];
+    const client = make(server, { onEvent: (event) => events.push(event) });
+    await client.connect();
+    server.custom = refuse("tip", ["session.resume"], { code: 4001, message: "denied" });
+    await expect(client.openSession("tip")).rejects.toThrow("denied");
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume" || frame.params.session_id !== "tip") return false;
+      queueMicrotask(() => {
+        server.event(
+          "message.delta",
+          { turn_id: "t", segment: 0, offset: 0, text: "early" },
+          1,
+          "owner",
+        );
+        socket.frame({ id: frame.id, result: { ...snapshot("owner"), running: true } });
+      });
+      return true;
+    };
+    server.socket.close();
+    await until(() => client.connectionState === "ready" && server.tickets === 2);
+    expect(events.filter((event) => event.session_id).map((event) => event.payload.text)).toEqual([
+      "early",
+    ]);
+    client.close();
+  });
+
+  it("opens an old ID whose owner is already open without disturbing the owner", async () => {
+    const server = new FakeServer();
+    const events: Frame[] = [];
+    const client = make(server, { onEvent: (event) => events.push(event) });
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    await client.openSession("owner");
+    expect((await client.openSession("tip")).session_id).toBe("owner");
+    expect(client.getSession("tip")).toBe(client.getSession("owner"));
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    server.event("message.delta", { turn_id: "t", segment: 0, offset: 0, text: "a" }, 1, "owner");
+    expect(events.filter((event) => event.session_id)).toHaveLength(1);
+    await client.submit({ session_id: "tip", text: "hello" });
+    expect(server.calls.findLast((call) => call.method === "prompt.submit")?.params).toMatchObject({
+      session_id: "owner",
+    });
+    expect(client.connectionState).toBe("ready");
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it("keeps the owner subscribed when its old ID is closed while it still opens", async () => {
+    const server = new FakeServer();
+    const events: Frame[] = [];
+    const client = make(server, { onEvent: (event) => events.push(event) });
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    await client.openSession("owner");
+    const opening = client.openSession("tip");
+    const closing = client.detachSession("tip");
+    await expect(opening).rejects.toThrow();
+    await closing;
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    server.event("message.delta", { turn_id: "t", segment: 0, offset: 0, text: "a" }, 1, "owner");
+    expect(events.filter((event) => event.session_id)).toHaveLength(1);
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it("subscribes an owner again that was still opening when its old ID was closed", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    const owner = client.openSession("owner");
+    const opening = client.openSession("tip");
+    const closing = client.detachSession("tip");
+    await expect(opening).rejects.toThrow();
+    await Promise.all([owner, closing]);
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    expect(gateway.live()).not.toBeNull();
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it("does not open an owner again that the app closed together with its old ID", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    await client.openSession("owner");
+    const opening = client.openSession("tip");
+    const closing = client.detachSession("tip");
+    await expect(opening).rejects.toThrow();
+    await Promise.all([client.detachSession("owner"), closing]);
+    expect(client.getSession("owner")).toBeUndefined();
+    expect(gateway.live()).toBeNull();
+    client.close();
+  });
+
+  it("keeps the shared subscription when the old ID is closed while it still opens", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const { subscription_id: shared } = await client.openSession("owner");
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume" || frame.params.session_id !== "tip") return false;
+      const result = { ...snapshot("owner"), subscription_id: shared };
+      queueMicrotask(() => socket.frame({ id: frame.id, result }));
+      return true;
+    };
+    const opening = client.openSession("tip");
+    const closing = client.detachSession("tip");
+    await expect(opening).rejects.toThrow();
+    await closing;
+    expect(server.calls.some((call) => call.method === "session.detach")).toBe(false);
+    client.close();
+  });
+
+  it("keeps the shared subscription when both IDs return the same one", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const { subscription_id: shared } = await client.openSession("owner");
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume" || frame.params.session_id !== "tip") return false;
+      const result = { ...snapshot("owner"), subscription_id: shared };
+      queueMicrotask(() => socket.frame({ id: frame.id, result }));
+      return true;
+    };
+    expect((await client.openSession("tip")).session_id).toBe("owner");
+    expect(server.calls.some((call) => call.method === "session.detach")).toBe(false);
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it.each([
+    ["refused", 1],
+    ["lost", 2],
+  ])("still subscribes the owner when the duplicate's release is %s", async (kind, tickets) => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    await client.openSession("owner");
+    const answer = server.custom!;
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.detach") return answer(socket, frame);
+      if (kind === "refused")
+        queueMicrotask(() => socket.frame({ id: frame.id, error: { code: 4001, message: "no" } }));
+      return true;
+    };
+    await client.openSession("tip").catch(() => {});
+    await until(() => client.connectionState === "ready" && server.tickets === tickets);
+    expect(client.getSession("tip")?.session_id).toBe("owner");
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    client.close();
+  });
+
+  it.each([
+    ["owner", "tip"],
+    ["tip", "owner"],
+  ])("opens %s and %s at the same time when both are one session", async (...ids) => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    const opened = await Promise.all(ids.map((id) => client.openSession(id)));
+    expect(opened.map((result) => result.session_id)).toEqual(["owner", "owner"]);
+    expect(client.getSession("tip")?.subscription_id).toBe(gateway.live());
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    expect(server.tickets).toBe(1);
+    client.close();
+  });
+
+  it.each([
+    ["owner", "tip", "other"],
+    ["tip", "owner", "other"],
+  ])("reconnects %s, %s and %s after the first two became one session", async (...ids) => {
+    const server = new FakeServer();
+    const events: Frame[] = [];
+    const client = make(server, { onEvent: (event) => events.push(event) });
+    await client.connect();
+    for (const id of ids) await client.openSession(id);
+    const gateway = mergedSessions(server);
+    gateway.start();
+    server.socket.close();
+    await until(() => client.connectionState === "ready" && server.tickets === 2);
+    expect(client.getSession("tip")?.session_id).toBe("owner");
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    for (const id of ["owner", "other"])
+      server.event("message.delta", { turn_id: "t", segment: 0, offset: 0, text: id }, 1, id);
+    expect(events.filter((event) => event.session_id).map((event) => event.payload.text)).toEqual([
+      "owner",
+      "other",
+    ]);
+    await sleep(40);
+    expect(server.tickets).toBe(2);
+    client.close();
+  });
+
+  it("returns the current state when a refresh finds the merge", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    const { subscription_id: shared } = await client.openSession("owner");
+    await client.openSession("tip");
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume") return false;
+      const result = { ...snapshot("owner", 1, 2), subscription_id: shared };
+      queueMicrotask(() => socket.frame({ id: frame.id, result }));
+      return true;
+    };
+    expect((await client.refreshSession("tip")).last_sequence).toBe(2);
+    expect(client.getSession("tip")?.session_id).toBe("owner");
+    client.close();
+  });
+
+  it("reports the owner when it cannot subscribe again after a merge", async () => {
+    const server = new FakeServer();
+    const refused: string[] = [];
+    const client = make(server, { onSessionRefused: (id) => refused.push(id) });
+    await client.connect();
+    const gateway = mergedSessions(server);
+    gateway.start();
+    await client.openSession("owner");
+    const answer = server.custom!;
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.resume" || frame.params.session_id !== "owner")
+        return answer(socket, frame);
+      queueMicrotask(() =>
+        socket.frame({ id: frame.id, error: { code: -32603, message: "busy" } }),
+      );
+      return true;
+    };
+    await expect(client.openSession("tip")).rejects.toThrow("busy");
+    expect(refused).toEqual(["owner"]);
+    expect(client.connectionState).toBe("ready");
+    server.custom = answer;
+    await client.openSession("owner");
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    client.close();
+  });
+
+  it("recovers when a rebuild shows that two open sessions became one", async () => {
+    const server = new FakeServer();
+    const client = make(server);
+    await client.connect();
+    for (const id of ["owner", "tip"]) await client.openSession(id);
+    const gateway = mergedSessions(server);
+    gateway.start();
+    server.socket.event({ type: "session.replay_gap", session_id: "tip", payload: {} });
+    await until(() => client.connectionState === "ready" && server.tickets === 2);
+    expect(client.getSession("tip")?.session_id).toBe("owner");
+    expect(client.getSession("owner")?.subscription_id).toBe(gateway.live());
+    await sleep(40);
+    expect(server.tickets).toBe(2);
+    client.close();
+  });
+
+  it("does not report missing live text for an idle session", async () => {
+    const server = new FakeServer();
+    const events: Frame[] = [];
+    const client = make(server, { onEvent: (event) => events.push(event) });
+    await client.connect();
+    await client.openSession("s");
+    server.currentSnapshot = snapshot("s", 1, 5);
+    server.custom = refuse("s", ["session.events.since"], { code: -32603, message: "failed" });
+    await client.refreshSession("s");
+    expect(events.filter((event) => event.session_id)).toEqual([]);
+    expect(client.connectionState).toBe("ready");
+    client.close();
+  });
+
+  it.each(["lost", "malformed"])(
+    "does not swallow a %s reply during reconnect",
     async (failure) => {
       const server = new FakeServer();
       const unavailable: unknown[] = [];
@@ -591,16 +1313,8 @@ describe("sessions and durable events", () => {
       await client.openSession("good");
       server.custom = (socket, frame) => {
         if (frame.method === "session.events.since" && frame.params.session_id === "bad") {
-          queueMicrotask(() =>
-            socket.frame(
-              failure === "permission"
-                ? {
-                    id: frame.id,
-                    error: { code: 4001, message: "denied", data: { reason: "permission_denied" } },
-                  }
-                : { id: frame.id, result: { events: "invalid" } },
-            ),
-          );
+          if (failure === "malformed")
+            queueMicrotask(() => socket.frame({ id: frame.id, result: { events: "invalid" } }));
           return true;
         }
         return false;
@@ -1254,6 +1968,86 @@ describe("sessions and durable events", () => {
   });
 });
 
+describe("branching", () => {
+  it("repeats an unanswered branch as the same request, until a turn runs", async () => {
+    const server = new FakeServer();
+    const calls: Frame[] = [];
+    let answers = false;
+    server.custom = (socket, frame) => {
+      if (frame.method !== "session.mutate") return false;
+      calls.push(frame);
+      if (!answers) return true;
+      const result = { revision: 2, branched_session_id: "copy" };
+      queueMicrotask(() => socket.frame({ id: frame.id, result }));
+      return true;
+    };
+    const client = make(server, { requestTimeoutMs: 20 });
+    await client.connect();
+    await client.openSession("s");
+    const branch = (payload = {}) => client.mutate("s", "branch", payload);
+    await expect(branch()).rejects.toThrow("timed out");
+    // Hermes made the copy, and its other viewers have seen that.
+    server.event("session.info", { revision: 2 }, 1);
+    answers = true;
+    expect(await branch()).toMatchObject({ branched_session_id: "copy" });
+    expect(calls[1].params).toEqual(calls[0].params);
+
+    // The first answer ended it, and another name or a new turn asks for another copy.
+    answers = false;
+    await expect(branch()).rejects.toThrow("timed out");
+    await expect(branch({ title: "x" })).rejects.toThrow("timed out");
+    server.event("message.start", { execution_generation: 9 }, 2);
+    await expect(branch({ title: "x" })).rejects.toThrow("timed out");
+    const requests = () => new Set(calls.map((call) => call.params.request_id)).size;
+    expect(requests()).toBe(4);
+
+    // By then the owner may have found the copy and gone on in it.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+    await expect(branch({ title: "x" })).rejects.toThrow("timed out");
+    now.mockRestore();
+    expect(requests()).toBe(5);
+    client.close();
+  });
+});
+
+describe("taking a turn back", () => {
+  it.each(["revision_conflict", "stale_generation"])(
+    "does not repeat a rewind after %s, because the chat has moved on",
+    async (reason) => {
+      const server = new FakeServer();
+      const calls: Frame[] = [];
+      server.custom = (socket, frame) => {
+        if (frame.method !== "session.mutate") return false;
+        calls.push(frame);
+        queueMicrotask(() =>
+          socket.frame(
+            calls.length === 1
+              ? {
+                  id: frame.id,
+                  error: {
+                    code: 4001,
+                    message: reason,
+                    data: { reason, revision: 5, execution_generation: 3 },
+                  },
+                }
+              : { id: frame.id, result: { revision: 6, execution_generation: 4 } },
+          ),
+        );
+        return true;
+      };
+      const client = make(server);
+      await client.connect();
+      await client.openSession("s");
+      await expect(client.mutate("s", "rewind", { target_message_id: 7 })).rejects.toThrow(reason);
+      expect(calls).toHaveLength(1);
+      // The next try, after the caller has looked again, is for the chat as it is now.
+      await client.mutate("s", "rewind", { target_message_id: 9 });
+      expect(calls[1].params).toMatchObject({ expected_revision: 5, expected_generation: 3 });
+      client.close();
+    },
+  );
+});
+
 describe("server requests", () => {
   it("answers secure input, declines bridges, rejects unknown requests, and aborts withdrawn input", async () => {
     const server = new FakeServer();
@@ -1365,7 +2159,7 @@ describe("server requests", () => {
         queueMicrotask(() =>
           socket.frame({
             id: frame.id,
-            error: { code: 4001, message: "denied", data: { reason: "permission_denied" } },
+            result: { events: "malformed" },
           }),
         );
         return true;

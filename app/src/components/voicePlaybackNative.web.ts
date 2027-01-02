@@ -1,16 +1,19 @@
 import type { PlaybackAdapter, PlaybackStatus } from "./voicePlayback";
 
-// The browser preview has no native audio resources. Its typed-audio scenario
-// provides a deterministic adapter so the real watcher and owner can be exercised.
+const scenario = new URLSearchParams(globalThis.location?.search ?? "").get("scenario");
+
+// The browser preview has no native audio resources. Its typed-audio and gateway scenarios
+// provide a deterministic adapter so the real watcher and owner can be exercised.
 export function nativeVoicePlayback(
   _synthesize: (text: string, signal: AbortSignal) => Promise<{ mime: string; base64: string }>,
   valid: () => boolean,
   onStarted?: () => void,
 ): PlaybackAdapter {
   return {
-    acquire: async () => {
-      if (new URLSearchParams(globalThis.location?.search ?? "").get("scenario") !== "typed-audio")
+    acquire: async (text) => {
+      if (scenario !== "typed-audio" && scenario !== "gateway")
         throw new Error("Audio is unavailable in the browser preview");
+      globalThis.dispatchEvent(new CustomEvent("hermes-fixture-spoken", { detail: text }));
 
       // Deliberately allow a late resolve after cancellation to exercise generation fencing.
       await new Promise<void>((resolve, reject) => {

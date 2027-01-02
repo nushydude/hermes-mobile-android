@@ -6,34 +6,47 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import net.taild39a23.hermesmobile.missioncontrol.CommuteBrief
 
 class HermesPlaceVisitsModule : Module() {
   private val automaticOperation = Mutex()
+  @Volatile private var recovery: Job? = null
   private fun context(): Context = appContext.reactContext ?: throw IllegalStateException("capture_unavailable")
   override fun definition() = ModuleDefinition {
     Name("HermesPlaceVisits")
     OnActivityEntersForeground {
-      appContext.backgroundCoroutineScope.launch(Dispatchers.IO) {
+      recovery = appContext.backgroundCoroutineScope.launch(Dispatchers.IO) {
         val context = appContext.reactContext ?: return@launch
         if (CredentialStore.read(context) is CredentialReadResult.Present) {
           try { withTimeout(7_000) { PlaceVisitCapture.reconcile(context) } } catch (_: Exception) { /* Retry on the next foreground. */ }
-          PlaceVisitSync.schedule(context)
+          PlaceVisitSync.schedule(context, now = true)
         }
         try { withTimeout(7_000) { AutomaticReadingCapture.reconcile(context) } } catch (_: Exception) { }
-        runCatching { AutomaticReadingSync.schedule(context) }
+        runCatching { AutomaticReadingSync.schedule(context, now = true) }
       }
+    }
+    AsyncFunction("stopped") Coroutine { ->
+      val context = context()
+      recovery?.join() // what the app repairs by itself on opening needs no notice
+      withContext(Dispatchers.IO) { StoppedRecording.read(context) }
+    }
+    // The app calls this when the VPN returns.
+    AsyncFunction("resumeUploads") Coroutine { ->
+      val context = context()
+      PlaceVisitSync.schedule(context, now = true)
+      withContext(Dispatchers.IO) { AutomaticReadingSync.schedule(context, now = true) }
     }
     AsyncFunction("automaticStatus") Coroutine { ->
       val context = context()
@@ -44,10 +57,7 @@ class HermesPlaceVisitsModule : Module() {
         is CredentialReadResult.Unavailable -> status["reason"] ?: "credential_unavailable"
         is CredentialReadResult.Present -> if (status["enabled"] == true) status["reason"] ?: PlaceVisitCapture.reason(context) else status["reason"]
       }
-      val generation = AutomaticReadingStore(context).generation()
-      val captureReason = if (status["enabled"] == true && !AutomaticReadingCapture.confirmed(generation))
-        "automatic_capture_unavailable" else status["captureReason"]
-      status + mapOf("reason" to reason, "captureReason" to captureReason)
+      status + mapOf("reason" to reason)
     }
     AsyncFunction("setAutomaticRecording") Coroutine { enabled: Boolean ->
       automaticOperation.withLock {
@@ -83,7 +93,7 @@ class HermesPlaceVisitsModule : Module() {
             AutomaticReadingSync.schedule(context)
             AutomaticReadingCapture.start(context, generation)
           } catch (_: Exception) {
-            AutomaticReadingCapture.stop(context, generation)
+            // Consent stays, and the background worker asks Android again.
             throw IllegalStateException("automatic_capture_unavailable")
           }
         }
@@ -105,7 +115,7 @@ class HermesPlaceVisitsModule : Module() {
       val context = context()
       if (CredentialStore.read(context) is CredentialReadResult.Unavailable) throw IllegalStateException("credential_unavailable")
       check(AutomaticReadingStore(context).generation() != null) { "not_paired" }
-      AutomaticReadingSync.retry(context)
+      withContext(Dispatchers.IO) { AutomaticReadingSync.retry(context) }
     }
     AsyncFunction("retrySync") Coroutine { ->
       val context = context()
@@ -114,7 +124,7 @@ class HermesPlaceVisitsModule : Module() {
         is CredentialReadResult.Absent -> throw IllegalStateException("not_paired")
         is CredentialReadResult.Unavailable -> throw IllegalStateException("credential_unavailable")
       }
-      PlaceVisitStore(context).retrySync(); PlaceVisitSync.schedule(context)
+      PlaceVisitStore(context).retrySync(); PlaceVisitSync.schedule(context, now = true)
     }
     AsyncFunction("status") Coroutine { ->
       val context = context(); val store = PlaceVisitStore(context)
@@ -135,7 +145,7 @@ class HermesPlaceVisitsModule : Module() {
       if (saved["recording"] == true && reason == null) {
         try { withContext(Dispatchers.IO) { PlaceVisitCapture.register(context,generation) { generation = it } }?.let { store.resumed(it) } } catch (_: Exception) { store.interrupted(generation)?.let { PlaceVisitCapture.removeIfGeneration(context,it) }; reason = "geofence_unavailable" }
       }
-      if ((saved["pendingCount"] as Int) > 0 && readResult is CredentialReadResult.Present) PlaceVisitSync.schedule(context)
+      if ((saved["pendingCount"] as Int) > 0 && readResult is CredentialReadResult.Present) PlaceVisitSync.schedule(context, now = true)
       synchronized(PlaceVisitLock.lock) {
         val latest = store.status(); val currentRead = CredentialStore.read(context)
         val current = (currentRead as? CredentialReadResult.Present)?.credential
@@ -178,7 +188,7 @@ class HermesPlaceVisitsModule : Module() {
       }
       check(PlaceVisitCapture.foreground(context)) { "foreground_permission_required" }
       val cancellation = CancellationTokenSource()
-      val location = try { withTimeout(20_000) { LocationServices.getFusedLocationProviderClient(context).getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY,cancellation.token).awaitVisitTask() } } finally { cancellation.cancel() }
+      val location = try { withTimeout(20_000) { PlayServices.location(context).getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY,cancellation.token).awaitVisitTask() } } finally { cancellation.cancel() }
       check(location != null && location.hasAccuracy() && location.accuracy <= 100f) { "location_fix_unavailable" }
       val store = PlaceVisitStore(context)
       var generation = synchronized(PlaceVisitLock.lock) {
@@ -215,6 +225,11 @@ class HermesPlaceVisitsModule : Module() {
         }
       } else { val stopped = store.setRecording(false); PlaceVisitSync.schedule(context); PlaceVisitCapture.removeIfGeneration(context,stopped) }
       PlaceVisitSync.schedule(context)
+    }
+    AsyncFunction("setBriefs") Coroutine { id: String, arriving: Boolean, leaving: Boolean ->
+      val context = context()
+      PlaceVisitStore(context).setBriefs(id, arriving, leaving)
+      if (arriving || leaving) CommuteBrief.prepare(context)
     }
     AsyncFunction("removePlace") Coroutine { id: String ->
       val context = context(); val store = PlaceVisitStore(context); var generation = store.removePlace(id)

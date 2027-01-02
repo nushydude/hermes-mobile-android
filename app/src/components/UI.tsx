@@ -4,20 +4,26 @@ import { colors } from "../theme";
 
 export function Button({
   label,
+  about,
   onPress,
   secondary = false,
   disabled = false,
+  chosen,
 }: {
   label: string;
+  /** What the button belongs to, for a screen reader, when several buttons have the same label. */
+  about?: string;
   onPress: () => void;
   secondary?: boolean;
   disabled?: boolean;
+  /** For a button that is one of several answers which can be on or off. */
+  chosen?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
+      accessibilityLabel={about ? `${label}. ${about}` : label}
+      accessibilityState={{ disabled, selected: chosen }}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
@@ -27,7 +33,10 @@ export function Button({
         pressed && { opacity: 0.7 },
       ]}
     >
-      <Text style={[styles.buttonText, secondary && { color: colors.text }]}>{label}</Text>
+      <Text style={[styles.buttonText, secondary && { color: colors.text }]}>
+        {chosen ? "✓ " : ""}
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -43,12 +52,15 @@ export const ui = StyleSheet.create({
     fontWeight: "700",
     letterSpacing: -0.5,
   },
+  // The touch area that Android gives to a switch without a size is too low.
+  switch: { minWidth: 48, minHeight: 48 },
   input: {
     color: colors.text,
     backgroundColor: colors.raised,
-    borderColor: colors.border,
+    borderColor: colors.outline,
     borderWidth: 1,
     borderRadius: 14,
+    minHeight: 48,
     paddingHorizontal: 14,
     paddingVertical: 11,
     fontSize: 16,

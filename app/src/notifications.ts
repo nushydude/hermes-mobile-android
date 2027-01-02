@@ -5,23 +5,30 @@ import notifee, {
   AndroidVisibility,
   EventType,
   type Event,
+  type Notification,
 } from "@notifee/react-native";
 import { AppState, Linking } from "react-native";
 import * as SQLite from "expo-sqlite";
 import { appManager } from "./state";
 import {
   eventKey,
+  offersDeny,
   routeFromUrl,
-  safeChoices,
   sessionUrl,
   taskTerminalKey,
 } from "./notificationCore";
-import { getMonitorMode, subscribeMonitorMode } from "./preferences";
+import { getMonitorMode, isMonitorModeKnown, subscribeMonitorMode } from "./preferences";
 import { notificationText, notificationLiteral } from "./notificationText";
 import { monitorStatus } from "./components/monitorStatus";
 import { formatMonitorPulse } from "./components/monitorPulse";
 import { missionControlNative } from "./components/missionControlNative";
+import { secureRequestChat } from "./components/secureRequest";
+import { APPROVAL_CHECK_MINUTES } from "./components/alertCoverage";
+import { fleetStore } from "./state/fleetStore";
+import { SECURE_DELETE } from "./secureDelete";
+import type { SecureRequest } from "./types";
 import {
+  checkNtfyConnection,
   initializeNtfy,
   setNtfyActive,
   setNtfyHandlers,
@@ -36,7 +43,8 @@ function getDb(): SQLite.SQLiteDatabase | null {
   try {
     const opened = SQLite.openDatabaseSync("hermes-notifications.db");
     opened.execSync(
-      "CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY NOT NULL, created INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS seen_created ON seen(created);",
+      SECURE_DELETE +
+        "CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY NOT NULL, created INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS seen_created ON seen(created);",
     );
     db = opened;
   } catch {
@@ -57,6 +65,7 @@ const urgentChannel = "hermes-urgent";
 const eventsChannel = "hermes-events";
 const tasksChannel = "hermes-tasks";
 const serviceChannel = "hermes-monitor";
+const SECURE_ALERT = "secure:";
 const idFor = (origin: string, session: string, prompt: string) =>
   `prompt:${encodeURIComponent(JSON.stringify([origin, session, prompt]))}`;
 let runnerResolve: (() => void) | null = null;
@@ -68,8 +77,15 @@ let serviceTail = Promise.resolve();
 let notificationTail = Promise.resolve();
 let monitorWatchInstalled = false,
   monitorFailed = false;
+let connected = false;
 let clearedMissionSnapshot = false;
 const monitorListeners = new Set<() => void>();
+const CHECK_MS = APPROVAL_CHECK_MINUTES * 60 * 1000;
+/** After a connection, let the recent chats subscribe again first. */
+const CHECK_SETTLE_MS = 10 * 1000;
+let checkTimer: ReturnType<typeof setTimeout> | null = null,
+  checking = false,
+  lastCheck = 0;
 export type DeepLinkAction = "inbox" | "ops";
 const deepLinkListeners = new Set<(action: DeepLinkAction) => void>();
 let pendingDeepLinkAction: DeepLinkAction | null = null;
@@ -190,12 +206,12 @@ function gatewayCorrelationKeys(origin: string, event: any): string[] {
     }
   } else if (event?.type === "subagent.complete") {
     const subId = nonEmptyString(p.subagent_id) ?? nonEmptyString(p.task_id);
-    if (session && subId) {
-      keys.add(
-        JSON.stringify([origin, "subagent", sha256HexPrefix32(`${session}\0subagent\0${subId}`)]),
-      );
-      keys.add(JSON.stringify([origin, "session-subagent", session, subId]));
-    }
+    // The hook on the PC knows the task by its session only, and can name another parent.
+    const child = nonEmptyString(p.child_session_id);
+    if (child)
+      keys.add(JSON.stringify([origin, "subagent", sha256HexPrefix32(`\0subagent\0${child}`)]));
+    for (const id of [subId, child])
+      if (session && id) keys.add(JSON.stringify([origin, "session-subagent", session, id]));
   }
   return Array.from(keys);
 }
@@ -382,7 +398,7 @@ async function handleNtfyMessageNow(
     remember(key);
     return;
   }
-  await notifee.displayNotification({
+  await showAlert({
     id: frame.sequence_id ? `ntfy-seq:${frame.sequence_id}` : `ntfy:${frame.id}`,
     title: notificationLiteral(frame.title || "Hermes"),
     body: notificationLiteral(frame.message || "Hermes update"),
@@ -475,7 +491,10 @@ function installMonitorWatch() {
   monitorWatchInstalled = true;
   appManager.subscribe(reconcileService);
   subscribeMonitorMode(reconcileService);
-  AppState.addEventListener("change", reconcileService);
+  AppState.addEventListener("change", (next) => {
+    reconcileService();
+    if (next === "active") checkNtfyConnection();
+  });
 }
 function enqueue(work: () => Promise<void>) {
   notificationTail = notificationTail.catch(() => {}).then(work);
@@ -496,31 +515,27 @@ function channelForEvent(type: string, payload: Record<string, unknown>): string
   }
   return eventsChannel;
 }
-async function channels() {
-  await notifee.createChannel({
-    id: urgentChannel,
-    name: "Hermes urgent actions",
-    importance: AndroidImportance.HIGH,
-  });
-  await notifee.createChannel({
-    id: eventsChannel,
-    name: "Hermes updates",
-    importance: AndroidImportance.DEFAULT,
-  });
-  await notifee.createChannel({
-    id: tasksChannel,
-    name: "Hermes background tasks",
-    importance: AndroidImportance.LOW,
-  });
-  await notifee.createChannel({
-    id: serviceChannel,
-    name: "Connection monitor",
-    importance: AndroidImportance.LOW,
-  });
+let channelsReady: Promise<unknown> | null = null;
+/** Android keeps the channels, so one time for each start of the app is enough. */
+function channels() {
+  channelsReady ??= notifee
+    .createChannels([
+      { id: urgentChannel, name: "Hermes urgent actions", importance: AndroidImportance.HIGH },
+      { id: eventsChannel, name: "Hermes updates", importance: AndroidImportance.DEFAULT },
+      { id: tasksChannel, name: "Hermes background tasks", importance: AndroidImportance.LOW },
+      { id: serviceChannel, name: "Connection monitor", importance: AndroidImportance.LOW },
+    ])
+    .catch((error) => {
+      channelsReady = null;
+      throw error;
+    });
+  return channelsReady;
 }
 function visibleSession(session: string) {
   return AppState.currentState === "active" && appManager.getState().activeSessionId === session;
 }
+/** Old entries are removed at the first alert after a start and then once in 64. */
+let remembered = 0;
 function remember(key: string) {
   const database = getDb();
   if (!database) {
@@ -533,10 +548,11 @@ function remember(key: string) {
   }
   try {
     database.runSync("INSERT OR IGNORE INTO seen (key, created) VALUES (?, ?)", key, Date.now());
-    database.runSync("DELETE FROM seen WHERE created < ?", Date.now() - 30 * 86400000);
-    database.runSync(
-      "DELETE FROM seen WHERE rowid IN (SELECT rowid FROM seen ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET 4096)",
-    );
+    if (remembered++ % 64 === 0)
+      database.runSync(
+        "DELETE FROM seen WHERE created < ? OR rowid IN (SELECT rowid FROM seen ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET 4096)",
+        Date.now() - 30 * 86400000,
+      );
   } catch {
     seenFallback.add(key);
   }
@@ -562,8 +578,71 @@ function stopService() {
     })
     .catch(() => {});
 }
+function canCheckApprovals() {
+  const { credentialsConfigured, connection } = appManager.getState();
+  return (
+    credentialsConfigured &&
+    connection === "ready" &&
+    (started || AppState.currentState === "active")
+  );
+}
+/** Check the chats without live events while the monitor runs or the app is open. */
+function scheduleApprovalCheck() {
+  if (!canCheckApprovals()) {
+    if (checkTimer) clearTimeout(checkTimer);
+    checkTimer = null;
+    return;
+  }
+  if (checkTimer || checking) return;
+  // A clock that was set back must not postpone the next check beyond the interval.
+  const wait = Math.min(Math.max(CHECK_SETTLE_MS, lastCheck + CHECK_MS - Date.now()), CHECK_MS);
+  checkTimer = setTimeout(() => {
+    checkTimer = null;
+    if (!canCheckApprovals()) return; // the monitor can stop without another event
+    checking = true;
+    lastCheck = Date.now();
+    void checkUnwatchedChats()
+      .catch(() => {})
+      .finally(() => {
+        checking = false;
+        scheduleApprovalCheck();
+      });
+  }, wait);
+}
+async function checkUnwatchedChats() {
+  const origin = appManager.getConfiguredOrigin() ?? "";
+  const found = await fleetStore.findUnwatchedApprovals(appManager.getEndpointEpoch());
+  if (!found) return;
+  await enqueue(async () => {
+    for (const { sessionId, title, approvals } of found.answers) {
+      // A chat opened during the check gets its alerts from live events.
+      if (appManager.isWatching(sessionId)) continue;
+      for (const { kind, prompt_id, question } of approvals)
+        await notifyEventNow(origin, {
+          type: kind === "clarify" ? "clarify.request" : "approval.request",
+          session_id: sessionId,
+          title,
+          unwatched: true,
+          payload: { prompt_id, question },
+        });
+    }
+    if (appManager.getConfiguredOrigin() !== origin) return;
+    // No event reports that such a request was settled, so a later check clears its alert.
+    for (const { notification } of await notifee.getDisplayedNotifications()) {
+      const data = notification?.data;
+      if (!notification?.id || !data?.unwatched || data.origin !== origin) continue;
+      const session = String(data.session);
+      const answer = found.answers.find(({ sessionId }) => sessionId === session);
+      const waiting = answer
+        ? answer.approvals.some(({ prompt_id }) => prompt_id === data.prompt)
+        : found.running.includes(session) || appManager.isWatching(session);
+      if (!waiting) await notifee.cancelNotification(notification.id);
+    }
+  });
+}
 function reconcileService() {
   syncNtfyActive();
+  scheduleApprovalCheck();
   const state = appManager.getState();
   if (!state.credentialsConfigured) {
     pendingDeepLinkAction = null;
@@ -571,11 +650,21 @@ function reconcileService() {
       clearedMissionSnapshot = true;
       void missionControlNative.clearSnapshot().catch(() => {});
     }
+    // Also false while the app starts, when the monitor may already run.
+    if (connected) {
+      connected = false;
+      stopService();
+      return;
+    }
   } else {
+    connected = true;
     clearedMissionSnapshot = false;
   }
   const mode = getMonitorMode();
-  if (mode === "off") return stopService();
+  if (mode === "off") {
+    if (isMonitorModeKnown()) stopService();
+    return;
+  }
   const pulse = formatMonitorPulse(state);
   const nextPulseKey = `${pulse.title}\0${pulse.body}`;
   const busy = pulse.runningCount > 0 || pulse.urgentCount > 0;
@@ -676,6 +765,7 @@ function reconcileService() {
 }
 export function registerNotifications() {
   wireNtfy();
+  void enqueue(clearOldSecureAlerts).catch(() => {});
   notifee.registerForegroundService(
     () =>
       new Promise<void>((resolve) => {
@@ -710,9 +800,11 @@ export function setupNotifications() {
     .catch(() => {});
   void notifee
     .getInitialNotification()
-    .then((initial) =>
-      initial?.notification.data ? routeNotification(initial.notification.data) : undefined,
-    )
+    .then((initial) => {
+      // Android also keeps a press on an action that did not open the app, until the next start.
+      const answered = ["deny", "once"].includes(initial?.pressAction?.id ?? "");
+      return initial && !answered ? followTap(initial.notification, "start") : undefined;
+    })
     .catch(() => {});
   reconcileService();
   return () => {
@@ -758,24 +850,73 @@ async function routeNotification(data: Record<string, unknown>) {
     await route(data.url);
   }
 }
+/** Shows an alert that opens something. IDs are used again, so the data tells one showing from the next. */
+const showAlert = (alert: Notification) =>
+  notifee.displayNotification({ ...alert, data: { ...alert.data, shown: String(Date.now()) } });
+/**
+ * When each tapped alert was followed. Android reports the tap that opened the app twice: as an event
+ * and as the notification that the screen starts with. It keeps the second for later screens too.
+ */
+const tapsFollowed = new Map<string, { at: number; from: "event" | "start" }>();
+const SAME_TAP_MS = 10_000;
+async function followTap(alert: Notification, from: "event" | "start") {
+  const { id, data } = alert;
+  if (!data) return;
+  if (id) {
+    const showing = `${id}\0${data.shown ?? ""}`;
+    const before = tapsFollowed.get(showing);
+    if (
+      before &&
+      (from === "start" || (before.from === "start" && Date.now() - before.at < SAME_TAP_MS))
+    )
+      return;
+    tapsFollowed.set(showing, { at: Date.now(), from });
+  }
+  await routeNotification(data);
+}
 async function handleEvent(event: Event) {
-  const data = event.detail.notification?.data;
-  if (event.type === EventType.PRESS && data) {
-    await routeNotification(data);
+  const { notification: alert, pressAction } = event.detail;
+  if (!alert?.data) return;
+  if (event.type === EventType.PRESS) {
+    await followTap(alert, "event");
     return;
   }
-  const choice = event.detail.pressAction?.id;
-  if (event.type !== EventType.ACTION_PRESS || !data || (choice !== "once" && choice !== "deny"))
+  const action = pressAction?.id;
+  if (event.type !== EventType.ACTION_PRESS) return;
+  if (action === "review") {
+    await followTap(alert, "event");
+    if (alert.id) await notifee.cancelNotification(alert.id);
     return;
+  }
+  // "once" can only come from an alert posted by an older version. It must not approve.
+  if (action !== "deny" && action !== "once") return;
   try {
-    await appManager.respondNotificationApproval(data, choice);
-    if (event.detail.notification?.id)
-      await notifee.cancelNotification(event.detail.notification.id);
+    if (action !== "deny") throw new Error("Approvals need review in the app");
+    const result = await appManager.denyNotificationApproval(alert.data);
+    if (alert.id) await notifee.cancelNotification(alert.id);
+    if (result === "denied") return;
+    await channels();
+    await showAlert({
+      // Not in place of the alert, because news about its request would remove it unread.
+      id: `settled:${alert.id}`,
+      title: "Nothing to deny",
+      body: "The request was already answered, or its turn ended. Open the chat to see what happened.",
+      data: { url: alert.data.url, origin: alert.data.origin },
+      android: {
+        channelId: eventsChannel,
+        pressAction: { id: "default" },
+        visibility: AndroidVisibility.PRIVATE,
+        timeoutAfter: 10 * 60_000,
+      },
+    });
   } catch {
     await channels();
-    await notifee.displayNotification({
+    await showAlert({
+      // In place of the alert, so that it also goes away when the request is settled.
+      id: alert.id,
       title: "Could not respond to approval",
-      body: "Open Hermes Mobile to check the request.",
+      body: "Open the chat to check the request.",
+      data: alert.data,
       android: { channelId: urgentChannel, pressAction: { id: "default" } },
     });
   }
@@ -816,57 +957,60 @@ async function notifyEventNow(origin: string, event: any) {
     ].includes(event.type)
   )
     return;
+  const request =
+    (event.type === "approval.request" || event.type === "clarify.request") &&
+    typeof p.prompt_id === "string" &&
+    !!p.prompt_id;
   const key =
     event.type === "subagent.complete"
       ? taskTerminalKey(origin, event)
-      : (event.type === "approval.request" || event.type === "clarify.request") &&
-          typeof p.prompt_id === "string" &&
-          Number.isSafeInteger(event.execution_generation)
+      : request && Number.isSafeInteger(event.execution_generation)
         ? JSON.stringify([origin, session, p.prompt_id, event.execution_generation, event.type])
         : eventKey(origin, event);
-  if (!key) return;
-  if (hasSeen(key)) return;
+  // The check of other chats knows no generation, so it and live events match on the ID alone.
+  const idKey = (by: "live" | "check") =>
+    request ? JSON.stringify([origin, session, p.prompt_id, event.type, by]) : null;
+  const own = event.unwatched ? idKey("check") : key;
+  const other = idKey(event.unwatched ? "live" : "check");
+  if (!own || hasSeen(own) || (other && hasSeen(other))) return;
+  const settle = () => {
+    remember(own);
+    const live = event.unwatched ? null : idKey("live");
+    if (live) remember(live);
+  };
   const corrKeys = gatewayCorrelationKeys(origin, event);
-  if (hasRecentCrossPathKey(recentNtfyCrossKeys, corrKeys)) {
-    remember(key);
-    return;
-  }
-  if (visibleSession(session)) {
-    remember(key);
-    return;
-  }
+  if (hasRecentCrossPathKey(recentNtfyCrossKeys, corrKeys)) return settle();
+  if (visibleSession(session)) return settle();
   await channels();
   if (appManager.getConfiguredOrigin() !== origin) return;
-  if (hasRecentCrossPathKey(recentNtfyCrossKeys, corrKeys)) {
-    remember(key);
-    return;
-  }
-  if (visibleSession(session)) {
-    remember(key);
-    return;
-  }
+  if (hasRecentCrossPathKey(recentNtfyCrossKeys, corrKeys)) return settle();
+  if (visibleSession(session)) return settle();
   const prompt = typeof p.prompt_id === "string" ? p.prompt_id : "";
   const approval = event.type === "approval.request";
-  const actions =
-    approval && prompt && Number.isSafeInteger(event.execution_generation)
-      ? safeChoices(p.choices).map((choice) => ({
-          title: choice === "once" ? "Allow once" : "Deny",
-          pressAction: { id: choice },
-        }))
-      : [];
+  const actions: { title: string; pressAction: { id: string; launchActivity?: string } }[] = [];
+  if (approval) {
+    // Without launchActivity, Android would not open the app from an action button.
+    actions.push({
+      title: "Review",
+      pressAction: { id: "review", launchActivity: "default" },
+    });
+    if (prompt && Number.isSafeInteger(event.execution_generation) && offersDeny(p.choices))
+      actions.push({ title: "Deny", pressAction: { id: "deny" } });
+  }
   const state = appManager.getState();
   const info = state.chats[session]?.snapshot?.info;
   const title =
     state.sessions.find((row) => row.id === session)?.title ||
-    (info && typeof info === "object" && "title" in info ? info.title : undefined);
+    (info && typeof info === "object" && "title" in info ? info.title : undefined) ||
+    event.title;
   const copy = notificationText(event.type, p, title);
-  await notifee.displayNotification({
+  await showAlert({
     id: prompt
       ? idFor(origin, session, prompt)
       : event.type === "subagent.complete"
-        ? `task:${encodeURIComponent(key)}`
+        ? `task:${encodeURIComponent(own)}`
         : event.type === "tool.output_risk"
-          ? `risk:${encodeURIComponent(key)}`
+          ? `risk:${encodeURIComponent(own)}`
           : `turn:${encodeURIComponent(JSON.stringify([origin, session]))}`,
     title: notificationLiteral(copy.title),
     body: notificationLiteral(copy.body),
@@ -876,6 +1020,7 @@ async function notifyEventNow(origin: string, event: any) {
       session,
       prompt,
       generation: String(event.execution_generation ?? ""),
+      ...(event.unwatched ? { unwatched: "1" } : {}),
     },
     android: {
       channelId: channelForEvent(event.type, p),
@@ -886,7 +1031,83 @@ async function notifyEventNow(origin: string, event: any) {
     },
   });
   recordCrossPathKeys(recentGatewayCrossKeys, corrKeys);
-  remember(key);
+  settle();
+}
+/** Removes the shown alerts of a gateway that is no longer connected. They lead nowhere. */
+export function clearGatewayAlerts(origin: string) {
+  return enqueue(async () => {
+    for (const { notification } of await notifee.getDisplayedNotifications())
+      if (notification?.id && notification.data?.origin === origin)
+        await notifee.cancelNotification(notification.id);
+  });
+}
+/** The same, and forgets which of its events were announced. */
+export async function eraseGatewayAlerts(origin: string) {
+  await clearGatewayAlerts(origin);
+  await enqueue(async () => {
+    const quoted = JSON.stringify(origin);
+    for (const keys of [seenFallback, recentGatewayCrossKeys, recentNtfyCrossKeys])
+      for (const key of keys.keys()) if (key.includes(quoted)) keys.delete(key);
+    const database = getDb();
+    if (!database) throw new Error("Local storage is unavailable");
+    database.runSync("DELETE FROM seen WHERE instr(key, ?) > 0", quoted);
+    // Versions without SECURE_DELETE left deleted rows in the file.
+    await database.execAsync("VACUUM").catch(() => {});
+  });
+}
+/**
+ * Alert once when an agent waits for a password, secret or code and the app is in the background, or
+ * goes there before the request is answered. Call the result once the request is answered or
+ * withdrawn. The alert names the chat and nothing else from the request, because the lock screen can
+ * show it.
+ */
+export function alertSecureRequest(origin: string, request: SecureRequest): () => void {
+  const id = `${SECURE_ALERT}${request.id}`;
+  let waiting = true;
+  let shown = false;
+  const due = () =>
+    waiting &&
+    !shown &&
+    AppState.currentState !== "active" &&
+    appManager.getConfiguredOrigin() === origin;
+  const show = async () => {
+    if (!due()) return;
+    await channels();
+    if (!due()) return;
+    const copy = notificationText(
+      "secure.request",
+      {},
+      secureRequestChat(request, appManager.getState()),
+    );
+    const session = request.params.session_id;
+    await notifee.displayNotification({
+      id,
+      title: notificationLiteral(copy.title),
+      body: notificationLiteral(copy.body),
+      // Opening the app is enough: the request then covers every screen, also one put aside before.
+      data: typeof session === "string" && session ? { url: sessionUrl(session), origin } : {},
+      android: {
+        channelId: urgentChannel,
+        pressAction: { id: "default" },
+        visibility: AndroidVisibility.PRIVATE,
+      },
+    });
+    shown = true;
+  };
+  const alertIfAway = () => void enqueue(show).catch(() => {});
+  const appState = AppState.addEventListener("change", alertIfAway);
+  alertIfAway();
+  return () => {
+    waiting = false;
+    appState.remove();
+    void enqueue(() => notifee.cancelNotification(id)).catch(() => {});
+  };
+}
+/** A request ends with its process, so an alert from an earlier one has nothing left to answer. */
+async function clearOldSecureAlerts() {
+  for (const { notification } of await notifee.getDisplayedNotifications())
+    if (notification?.id?.startsWith(SECURE_ALERT))
+      await notifee.cancelNotification(notification.id);
 }
 export async function requestNotificationPermission() {
   return notifee.requestPermission();

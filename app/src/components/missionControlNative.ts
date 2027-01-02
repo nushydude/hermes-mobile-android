@@ -9,12 +9,10 @@ export type MissionControlSnapshotPayload = {
   updatedAtMs?: number;
   showTitles?: boolean;
   snapshotEpoch?: number;
-  origin?: string;
 };
 
 export type MissionControlClearOptions = {
   snapshotEpoch?: number;
-  origin?: string;
 };
 
 type HermesMissionControlModule = {
@@ -34,7 +32,6 @@ function loadNativeModule(): HermesMissionControlModule | null {
   if (cachedModule !== undefined) return cachedModule;
   try {
     // Lazily require expo-modules-core so this module degrades gracefully in Vitest or older dev builds.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const core = require("expo-modules-core") as {
       requireOptionalNativeModule?: <T>(name: string) => T | null;
     };

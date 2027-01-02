@@ -7,57 +7,62 @@ import {
   type ConversationMode,
 } from "../components/conversationModes";
 import { Sheet } from "../components/Sheet";
-import { MessageInput } from "../components/MessageInput";
-import { composerActions } from "../components/composerActions";
-import { formatSteerError, getSteerUiState } from "../components/steerControls";
+import { ChatComposer, type Attachment, type ShownChat } from "../components/ChatComposer";
+import { DeliverySheet } from "../components/DeliverySheet";
 import { MessageActionSheet, type MessageActionTarget } from "../components/MessageActionSheet";
+import { lastOwnTurn, turnOf, type OwnTurn } from "../components/lastTurn";
 import {
   appendQuote,
   findLoadedMessages,
   highlightParts,
-  measuredSearchHop,
   nextMatchKey,
 } from "../components/chatActions";
+import { FindJump } from "../components/findJump";
 import { actionHaptic } from "../components/haptics";
+import { ChatTools } from "../components/ChatTools";
 import { FollowLatest, isNearBottom } from "../components/followLatest";
-import { waitingPrompts, unknownPrompts } from "../components/pendingQueue";
+import { longPress } from "../components/longPress";
 import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
-  type ComponentRef,
+  type ReactNode,
 } from "react";
 import {
   Alert,
   AppState,
-  ActivityIndicator,
-  BackHandler,
   FlatList,
   Image,
   KeyboardAvoidingView,
-  Linking,
-  Platform,
   Pressable,
   ScrollView,
   Switch,
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
-import Markdown from "react-native-markdown-display";
-import { appManager, isProvisionalSessionId, useAppStore } from "../state";
+import {
+  appManager,
+  IMAGE_TOO_LARGE,
+  isProvisionalSessionId,
+  useAppStore,
+  type AppState as StoreState,
+} from "../state";
 import { historyRowKey } from "../state/reducer";
 import { colors } from "../theme";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { Button, Card, ui } from "../components/UI";
-import { parseSlash, modelPayload } from "../components/slash";
-import { extractImages, extractUserImages } from "../components/images";
+import { useBack } from "../components/useBack";
+import { extractImages, extractUserImages, isUnsavedImage } from "../components/images";
 import {
   setShowActivity,
   useShowActivity,
@@ -66,19 +71,15 @@ import {
   getBackgroundAudio,
   subscribeBackgroundAudio,
 } from "../preferences";
-import {
-  showActivityEvent,
-  showHistoryMessage,
-  historyMessageContent,
-} from "../components/activityVisibility";
+import { showHistoryMessage, historyMessageContent } from "../components/activityVisibility";
 import { ModelPicker, type LoadState } from "../components/ModelPicker";
+import { NextRequest } from "../components/NextRequest";
 import { mobileModelChoices, type ModelChoice } from "../components/selections";
 import { SpeechOwner, type SpeechLease } from "../components/speechOwner";
 import { VoicePlayback } from "../components/voicePlayback";
 import { nativeVoicePlayback } from "../components/voicePlaybackNative";
 import { speechParts, speechText } from "../components/voiceText";
 import { TypedSpeechWatcher } from "../components/typedSpeechWatcher";
-import { TypedReplyAudio } from "../components/TypedReplyAudio";
 import { conversationDiagnostics, useRenderCounter } from "../state/conversationDiagnostics";
 import { VoiceSheet } from "../components/VoiceSheet";
 import { consumeVoiceEntry, subscribeVoiceEntry } from "../components/newSessionIntent";
@@ -89,36 +90,60 @@ import { TaskTray } from "../components/TaskTray";
 import { TaskRequestFences } from "../components/taskRequestFence";
 import { taskStore } from "../state/taskStore";
 import { fleetStore } from "../state/fleetStore";
-import { classifyCommandRisk } from "../components/approvalRisk";
+import { readAgentRequest, type AnswerOutcome } from "../components/agentRequest";
+import { useCommandRisk } from "../components/CommandRisk";
+import { RequestAnswer } from "../components/RequestAnswer";
+import { AskAbout } from "../components/AskAbout";
+import { holdTaps } from "../components/tapGuard";
+import { useChatReset } from "../components/useChatReset";
 import { useConnectionGrace } from "../components/useConnectionGrace";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { chatStatus, formatUsage, localMessageStatusLabel } from "../components/status";
-import { markdownStylesAssistant, markdownStylesUser } from "../components/markdownStyles";
-import {
-  SAFE_MARKDOWN_IMAGE_HANDLERS,
-  createMarkdownImageRule,
-  type MarkdownImagePlaceholderDescription,
-  type MarkdownImagePolicyDecision,
-} from "../components/markdownImagePolicy";
+import { formatUsage, localMessageStatusLabel } from "../components/status";
+import { LongText } from "../components/LongText";
+import { MessageLinks } from "../components/MessageLinks";
+import { MessageMarkdown } from "../components/MessageMarkdown";
 import { splitStreamingMarkdown } from "../components/streamingMarkdown";
 import { DiffView } from "../components/DiffView";
 import { ChangesSheet } from "../components/ChangesSheet";
 import { ContextXRaySheet } from "../components/ContextXRaySheet";
+import { ExportChat } from "../components/ExportChat";
 import { DisplayPeekCard } from "../components/DisplayPeekCard";
 import {
-  BtwReplyDrawer,
   MoaProgressPill,
   ReviewSummaryCard,
   RiskAlertBanner,
   TodoProgressPill,
 } from "../components/ChatSupervisionBanners";
+import { describeError } from "../components/describeError";
+import { showError } from "../components/showError";
+import { startUpload, useUploadCancel } from "../components/imageUpload";
+import { sizeText, withFiles } from "../components/fileAttachments";
+import { pickFile } from "../sharing/phoneFiles";
+import { activityRows, objectKey, type ActivityRow } from "../components/activityRows";
 const EMPTY_ALIAS_DRAFTS: Record<string, string> = {};
 type Obj = Record<string, any>;
-type TimelineItem = { key: string; kind: string; value: unknown };
+type TimelineItem = { key: string; kind: string; value?: unknown };
+/** The place of the text that streams in. Its row reads the text itself. */
+const STREAMING_ITEM: TimelineItem = { key: "live", kind: "message", value: null };
 const timelineKey = (item: TimelineItem) => item.key;
 const timelineStyle = { padding: 18, paddingBottom: 24, flexGrow: 1 };
 const timelineHeaderStyle = { paddingBottom: 14 };
 const timelineFooterStyle = { paddingTop: 10 };
+/** What stands above the messages. It scrolls, so that it cannot take their space. */
+function Notices({ children }: { children: ReactNode }) {
+  const [height, setHeight] = useState(0);
+  const { fontScale } = useWindowDimensions();
+  return (
+    <ScrollView
+      keyboardShouldPersistTaps="handled"
+      persistentScrollbar
+      onContentSizeChange={(_width, next) => setHeight(next)}
+      style={{ flexGrow: 0, flexShrink: 1000, minHeight: Math.min(height, 60 * fontScale) }}
+    >
+      {children}
+    </ScrollView>
+  );
+}
 function TimelineSeparator() {
   // Keep spacing inside each cell so virtual spacers don't add gaps on prepend.
   return <View style={{ height: 14 }} />;
@@ -133,55 +158,23 @@ const text = (x: unknown): string =>
         ? text(obj(x).text ?? obj(x).content ?? obj(x).message ?? "")
         : "";
 const pretty = (x: unknown) => (typeof x === "string" ? x : (JSON.stringify(x, null, 2) ?? ""));
-const CODE_SPLIT_RE =
-  /(\b(?:const|let|var|function|return|if|else|class|import|from|def|for|while|true|false|null|None)\b|"[^"\n]*"|'[^'\n]*'|\b\d+\b)/g;
-const CODE_KEYWORD_RE =
-  /^(const|let|var|function|return|if|else|class|import|from|def|for|while|true|false|null|None)$/;
-const Code = memo(function Code({ value, light = false }: { value: string; light?: boolean }) {
-  const tokens = useMemo(() => value.split(CODE_SPLIT_RE), [value]);
-  return (
-    <View
-      style={{ backgroundColor: light ? "#B8D7C2" : colors.raised, padding: 12, borderRadius: 10 }}
-    >
-      <Text selectable style={{ fontFamily: "monospace", color: light ? colors.ink : colors.text }}>
-        {tokens.map((t, i) => (
-          <Text
-            key={i}
-            style={{
-              color: light
-                ? colors.ink
-                : CODE_KEYWORD_RE.test(t)
-                  ? "#c9a7ec"
-                  : /^['"]/.test(t)
-                    ? colors.accent
-                    : /^\d/.test(t)
-                      ? colors.warning
-                      : colors.text,
-            }}
-          >
-            {t}
-          </Text>
-        ))}
-      </Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Copy code"
-        onPress={() => void Clipboard.setStringAsync(value)}
-      >
-        <Text style={light ? { color: colors.ink } : ui.muted}>Copy code</Text>
-      </Pressable>
-    </View>
-  );
-});
 function historyImages(message: Obj, showActivity: boolean) {
   const content = historyMessageContent(message, showActivity);
   return message.role === "user" ? extractUserImages(content) : extractImages(content);
 }
 
-function SentImage({ uri }: { uri: string | null }) {
+/** An image that the gateway sent as bytes. */
+function InlineImage({ uri, light }: { uri: string | null; light: boolean }) {
   const [failedUri, setFailedUri] = useState<string | null>(null);
-  if (!uri || uri === failedUri)
-    return <Text style={{ color: colors.ink, fontSize: 13 }}>Image unavailable</Text>;
+  const unsaved = !!uri && isUnsavedImage(uri);
+  if (!uri || unsaved || uri === failedUri)
+    return (
+      <Text style={light ? { color: colors.ink, fontSize: 13 } : ui.muted}>
+        {unsaved
+          ? "Image not kept on this phone. Open this chat while connected to see it."
+          : "Image unavailable"}
+      </Text>
+    );
   return (
     <Image
       source={{ uri }}
@@ -193,221 +186,28 @@ function SentImage({ uri }: { uri: string | null }) {
   );
 }
 
-const SAFE_MARKDOWN_IMAGE_PROPS: Record<string, unknown> = {
-  allowedImageHandlers: [...SAFE_MARKDOWN_IMAGE_HANDLERS],
-  defaultImageHandler: "",
-};
-
-const MarkdownInlineImage = memo(function MarkdownInlineImage({
-  uri,
-  alt,
-  light,
-}: {
-  uri: string;
-  alt: string;
-  light: boolean;
-}) {
-  const [failedUri, setFailedUri] = useState<string | null>(null);
-  if (failedUri === uri) {
-    return (
-      <Text style={light ? { color: colors.ink, fontSize: 13 } : ui.muted}>Image unavailable</Text>
-    );
-  }
-  return (
-    <Image
-      source={{ uri }}
-      accessibilityLabel={alt || "Image"}
-      resizeMode="contain"
-      style={{ width: "100%", height: 220, borderRadius: 10, marginVertical: 4 }}
-      onError={() => setFailedUri(uri)}
-    />
-  );
-});
-
-function MarkdownImagePlaceholderCard({
-  decision,
-  description,
-  light,
-  onRevealImage,
-}: {
-  decision: MarkdownImagePolicyDecision;
-  description: MarkdownImagePlaceholderDescription;
-  light: boolean;
-  onRevealImage?: (url: string) => void;
-}) {
-  const cardBg = light ? "#B8D7C2" : colors.raised;
-  const cardBorder = light ? "#7FA99A" : colors.border;
-  const titleColor = light ? colors.ink : colors.text;
-  const subColor = light ? colors.ink : colors.muted;
-  const actionColor = light ? "#245743" : colors.accent;
-
-  return (
-    <View
-      accessible={false}
-      accessibilityLabel={description.accessibilityLabel}
-      style={{
-        backgroundColor: cardBg,
-        borderColor: cardBorder,
-        borderWidth: 1,
-        borderRadius: 12,
-        padding: 10,
-        marginVertical: 6,
-        gap: 6,
-      }}
-    >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Ionicons name="image-outline" size={16} color={subColor} />
-        <Text style={{ color: titleColor, fontSize: 13, fontWeight: "600", flexShrink: 1 }}>
-          {description.title}
-        </Text>
-      </View>
-      {!!description.altText && (
-        <Text numberOfLines={2} style={{ color: subColor, fontSize: 12 }}>
-          Alt: {description.altText}
-        </Text>
-      )}
-      {(description.canLoadImage || description.canOpenLink) && (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {description.canLoadImage && decision.loadableUrl && onRevealImage && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={description.loadAccessibilityLabel}
-              onPress={() => onRevealImage(decision.loadableUrl!)}
-              style={{
-                minHeight: 40,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: cardBorder,
-                backgroundColor: light ? "#C5E9DF" : colors.surface,
-                justifyContent: "center",
-              }}
-            >
-              <Text style={{ color: actionColor, fontSize: 12, fontWeight: "700" }}>
-                Load image
-              </Text>
-            </Pressable>
-          )}
-          {description.canOpenLink && decision.openableUrl && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={description.openAccessibilityLabel}
-              onPress={() =>
-                void Linking.openURL(decision.openableUrl!).catch((e) =>
-                  Alert.alert("Could not open link", String(e)),
-                )
-              }
-              style={{
-                minHeight: 40,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: cardBorder,
-                backgroundColor: light ? "#C5E9DF" : colors.surface,
-                justifyContent: "center",
-              }}
-            >
-              <Text style={{ color: actionColor, fontSize: 12, fontWeight: "700" }}>Open link</Text>
-            </Pressable>
-          )}
-        </View>
-      )}
-    </View>
-  );
-}
-
-function buildMarkdownRules(
-  light: boolean,
-  searchQuery: string,
-  revealedImageUrls?: ReadonlySet<string>,
-  onRevealImage?: (url: string) => void,
-) {
-  return {
-    ...(searchQuery
-      ? {
-          text: (
-            node: any,
-            _children: any,
-            _parent: any,
-            styles: any,
-            inheritedStyles: any = {},
-          ) => (
-            <Text key={node.key} style={[inheritedStyles, styles.text]}>
-              {highlightParts(node.content, searchQuery).map((part, index) => (
-                <Text
-                  key={index}
-                  style={
-                    part.match ? { backgroundColor: colors.warning, color: colors.ink } : undefined
-                  }
-                >
-                  {part.text}
-                </Text>
-              ))}
-            </Text>
-          ),
-        }
-      : {}),
-    image: createMarkdownImageRule({
-      revealedUrls: revealedImageUrls,
-      renderImage: ({ key, uri, alt }) => (
-        <MarkdownInlineImage key={key} uri={uri} alt={alt} light={light} />
-      ),
-      renderPlaceholder: ({ key, decision, description }) => (
-        <MarkdownImagePlaceholderCard
-          key={key}
-          decision={decision}
-          description={description}
-          light={light}
-          onRevealImage={onRevealImage}
-        />
-      ),
-    }),
-    fence: (node: any) => <Code key={node.key} value={node.content} light={light} />,
-    code_block: (node: any) => <Code key={node.key} value={node.content} light={light} />,
-  };
-}
-const ASSISTANT_MARKDOWN_RULES = buildMarkdownRules(false, "");
-
-const MarkdownBlock = memo(function MarkdownBlock({
-  content,
-  searchQuery,
-  revealedImageUrls,
-  onRevealImage,
-}: {
-  content: string;
-  searchQuery: string;
-  revealedImageUrls?: ReadonlySet<string>;
-  onRevealImage?: (url: string) => void;
-}) {
-  const rules = useMemo(
-    () =>
-      searchQuery || onRevealImage || revealedImageUrls?.size
-        ? buildMarkdownRules(false, searchQuery, revealedImageUrls, onRevealImage)
-        : ASSISTANT_MARKDOWN_RULES,
-    [searchQuery, revealedImageUrls, onRevealImage],
-  );
-  return (
-    <Markdown rules={rules} style={markdownStylesAssistant} {...SAFE_MARKDOWN_IMAGE_PROPS}>
-      {content}
-    </Markdown>
-  );
-});
-
+const unreadableRow = (kind: string) => (
+  <Text style={[ui.muted, { padding: 8 }]}>
+    {kind === "prompt"
+      ? "Hermes is waiting for an answer that this app could not show. Answer it on your PC."
+      : kind === "local"
+        ? "This message could not be shown. It is kept on this phone."
+        : "This message could not be shown. It is still in the chat on your PC."}
+  </Text>
+);
 const StreamingMessage = memo(function StreamingMessage({
   sessionId,
-  text: liveText,
   onActions,
   searchQuery,
   focused,
 }: {
   sessionId: string;
-  text: string;
   onActions: (target: MessageActionTarget) => void;
   searchQuery: string;
   focused: boolean;
 }) {
+  useRenderCounter("live_message");
+  const liveText = useAppStore((s) => s.chats[sessionId]?.liveText ?? "");
   const [revealedImageUrls, setRevealedImageUrls] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     setRevealedImageUrls(new Set());
@@ -424,12 +224,10 @@ const StreamingMessage = memo(function StreamingMessage({
   if (!liveText) return null;
   return (
     <Pressable
-      onLongPress={() => {
-        if (liveText) {
-          actionHaptic();
-          onActions({ content: liveText, canRead: false });
-        }
-      }}
+      {...longPress("show message actions", () => {
+        actionHaptic();
+        onActions({ content: liveText, canRead: false });
+      })}
     >
       <View
         style={{
@@ -446,23 +244,18 @@ const StreamingMessage = memo(function StreamingMessage({
           <Ionicons name="sparkles" size={14} color={colors.accent} />
           <Text style={{ color: colors.accent, fontWeight: "700", fontSize: 12 }}>Hermes</Text>
         </View>
-        {settled.map((block, index) => (
-          <MarkdownBlock
-            key={index}
-            content={block}
-            searchQuery={searchQuery}
-            revealedImageUrls={revealedImageUrls}
-            onRevealImage={onRevealImage}
-          />
-        ))}
-        {!!tail && (
-          <MarkdownBlock
-            content={tail}
-            searchQuery={searchQuery}
-            revealedImageUrls={revealedImageUrls}
-            onRevealImage={onRevealImage}
-          />
-        )}
+        <ErrorBoundary name="Message" fallback={unreadableRow("live")} resetKey={liveText}>
+          {(tail ? [...settled, tail] : settled).map((block, index) => (
+            <MessageMarkdown
+              key={index}
+              content={block}
+              live={index === settled.length}
+              searchQuery={searchQuery}
+              revealedImageUrls={revealedImageUrls}
+              onRevealImage={onRevealImage}
+            />
+          ))}
+        </ErrorBoundary>
         <View
           style={{
             flexDirection: "row",
@@ -519,19 +312,18 @@ const Message = memo(function Message({
     extracted = historyImages(m, showActivity),
     content = extracted.text,
     user = m.role === "user";
-  const markdownRules = useMemo(
-    () => buildMarkdownRules(user, searchQuery, revealedImageUrls, onRevealImage),
-    [user, searchQuery, revealedImageUrls, onRevealImage],
-  );
   if (!content && !extracted.images.length && !m.reasoning) return null;
   return (
     <Pressable
-      onLongPress={() => {
-        if (content) {
+      {...(content &&
+        longPress("show message actions", () => {
           actionHaptic();
-          onActions({ content, canRead: !user && m.role === "assistant" && m.row_id != null });
-        }
-      }}
+          onActions({
+            content,
+            canRead: !user && m.role === "assistant" && m.row_id != null,
+            rowId: m.row_kind === "compaction" ? undefined : m.row_id,
+          });
+        }))}
     >
       <View
         style={{
@@ -560,7 +352,13 @@ const Message = memo(function Message({
         )}
         {showActivity && !!m.reasoning && (
           <View>
-            <Pressable onPress={() => setShowReasoning(!showReasoning)}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Reasoning"
+              accessibilityState={{ expanded: showReasoning }}
+              onPress={() => setShowReasoning(!showReasoning)}
+              style={{ minHeight: 48, justifyContent: "center" }}
+            >
               <Text style={{ color: user ? colors.ink : colors.accent }}>
                 {showReasoning ? "▾" : "▸"} Reasoning
               </Text>
@@ -573,28 +371,24 @@ const Message = memo(function Message({
           </View>
         )}
         {extracted.images.map((image, i) =>
-          user ? (
-            <SentImage key={i} uri={image} />
-          ) : image?.startsWith("data:image/") ? (
-            <Image
-              key={i}
-              source={{ uri: image }}
-              accessibilityLabel="Attached image"
-              resizeMode="contain"
-              style={{ width: 220, height: 220 }}
-            />
+          user || image?.startsWith("data:image/") ? (
+            <InlineImage key={i} uri={image} light={user} />
           ) : image ? (
             <ToolImage key={i} sessionId={sessionId} path={image} />
           ) : null,
         )}
-        {!!content && (
-          <Markdown
-            rules={markdownRules}
-            style={user ? markdownStylesUser : markdownStylesAssistant}
-            {...SAFE_MARKDOWN_IMAGE_PROPS}
-          >
-            {content}
-          </Markdown>
+        {!!content && m.role === "tool" ? (
+          <LongText text={content} style={ui.text} searchQuery={searchQuery} />
+        ) : (
+          !!content && (
+            <MessageMarkdown
+              content={content}
+              user={user}
+              searchQuery={searchQuery}
+              revealedImageUrls={revealedImageUrls}
+              onRevealImage={onRevealImage}
+            />
+          )
         )}
         <View
           style={{
@@ -643,19 +437,20 @@ const ToolImage = memo(function ToolImage({
   light?: boolean;
 }) {
   const [uri, setUri] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState("");
   useEffect(() => {
     let live = true;
     const controller = new AbortController();
     setUri(null);
-    setFailed(false);
+    setFailed("");
     void appManager
       .readImage(sessionId, path, controller.signal)
       .then((result: string) => {
         if (live) setUri(result);
       })
-      .catch(() => {
-        if (live) setFailed(true);
+      .catch((error) => {
+        if (live)
+          setFailed(error?.message === IMAGE_TOO_LARGE ? IMAGE_TOO_LARGE : "Image unavailable");
       });
     return () => {
       live = false;
@@ -671,8 +466,22 @@ const ToolImage = memo(function ToolImage({
     />
   ) : (
     <Text style={light ? { color: colors.ink, fontSize: 13 } : ui.muted}>
-      {failed ? "Image unavailable" : "Loading image…"}
+      {failed || "Loading image…"}
     </Text>
+  );
+});
+const ActivityItem = memo(function ActivityItem({
+  index,
+  sessionId,
+}: {
+  index: number;
+  sessionId: string;
+}) {
+  const value = useAppStore((s) => s.chats[sessionId]?.blocks[index]);
+  return (
+    <ErrorBoundary name="Message" fallback={unreadableRow("activity")} resetKey={value}>
+      <Activity value={value} sessionId={sessionId} />
+    </ErrorBoundary>
   );
 });
 function Activity({ value, sessionId }: { value: unknown; sessionId: string }) {
@@ -683,17 +492,23 @@ function Activity({ value, sessionId }: { value: unknown; sessionId: string }) {
   if (!/reasoning|thinking|tool\.|todo|subagent|status|error|notice|interim/.test(type))
     return null;
   const isTool = type.startsWith("tool.");
+  const title = isTool ? `Tool · ${payload.name ?? "Working"}` : type.replace(/\./g, " · ");
   return (
     <Card>
-      <Pressable onPress={() => setOpen(!open)} accessibilityRole="button">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(!open)}
+        style={{ minHeight: 48, justifyContent: "center" }}
+      >
         <Text
           style={{
             color: type === "error" ? colors.danger : colors.accent,
             fontWeight: "700",
           }}
         >
-          {open ? "▾" : "▸"}{" "}
-          {isTool ? `Tool · ${payload.name ?? "Working"}` : type.replace(/\./g, " · ")}
+          {open ? "▾" : "▸"} {title}
         </Text>
       </Pressable>
       {isTool && payload.message && <Text style={ui.muted}>{String(payload.message)}</Text>}
@@ -702,17 +517,21 @@ function Activity({ value, sessionId }: { value: unknown; sessionId: string }) {
       )}
       {open && (
         <>
-          <Text selectable style={ui.muted}>
-            {isTool
-              ? [
-                  payload.args ? `Arguments: ${pretty(payload.args)}` : payload.args_text,
-                  payload.summary,
-                  payload.result_text ?? (payload.result ? pretty(payload.result) : ""),
-                ]
-                  .filter(Boolean)
-                  .join("\n\n")
-              : text(payload) || pretty(payload)}
-          </Text>
+          <LongText
+            copy
+            style={ui.muted}
+            text={
+              isTool
+                ? [
+                    payload.args ? `Arguments: ${pretty(payload.args)}` : payload.args_text,
+                    payload.summary,
+                    payload.result_text ?? (payload.result ? pretty(payload.result) : ""),
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n")
+                : text(payload) || pretty(payload)
+            }
+          />
           {!!payload.inline_diff && <DiffView diff={String(payload.inline_diff)} compact />}
           {!!payload.image_path && (
             <ToolImage sessionId={sessionId} path={String(payload.image_path)} />
@@ -726,24 +545,28 @@ function LocalMessage({
   value,
   sessionId,
   onActions,
+  onStatus,
   searchQuery = "",
   focused = false,
 }: {
   value: unknown;
   sessionId: string;
   onActions?: (target: MessageActionTarget) => void;
+  /** Shows what happened to the messages of this chat. */
+  onStatus?: () => void;
   searchQuery?: string;
   focused?: boolean;
 }) {
   const item = obj(value);
+  const status = localMessageStatusLabel(String(item.status));
   return (
     <Pressable
-      onLongPress={() => {
-        if (onActions && item.text) {
+      {...(onActions &&
+        item.text &&
+        longPress("show message actions", () => {
           actionHaptic();
           onActions({ content: String(item.text), canRead: false });
-        }
-      }}
+        }))}
       style={{
         alignSelf: "flex-end",
         maxWidth: "88%",
@@ -755,9 +578,18 @@ function LocalMessage({
         ...(focused ? { borderColor: colors.accent, borderWidth: 2 } : {}),
       }}
     >
-      <Text style={{ color: colors.ink, fontSize: 12, fontWeight: "700" }}>
-        {localMessageStatusLabel(String(item.status))}
-      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${status}. Delivery history`}
+        disabled={!onStatus}
+        hitSlop={{ top: 16, bottom: 14, left: 16, right: 16 }}
+        onPress={onStatus}
+      >
+        <Text style={{ color: colors.ink, fontSize: 12, fontWeight: "700" }}>
+          {status}
+          {onStatus ? " ›" : ""}
+        </Text>
+      </Pressable>
       {!!item.text && (
         <Text selectable={!onActions} style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>
           {highlightParts(String(item.text), searchQuery).map((part, index) => (
@@ -798,168 +630,121 @@ function Prompt({
   value,
   id,
   endpointEpoch,
+  onAnswered,
 }: {
   value: unknown;
   id: string;
   endpointEpoch: number;
+  onAnswered: () => void;
 }) {
-  const p = obj(value),
-    [answer, setAnswer] = useState(""),
-    [selected, setSelected] = useState<string[]>([]),
-    promptId = String(p.prompt_id ?? p.id ?? ""),
-    clarify = !!p.question || String(p.kind ?? p.type).includes("clarify");
-  const choices = Array.isArray(p.choices) ? p.choices : [];
-  const risk = !clarify && p.command ? classifyCommandRisk(String(p.command)) : null;
+  const p = obj(value);
+  const promptId = String(p.prompt_id ?? p.id ?? "");
+  const request = useMemo(() => readAgentRequest(value), [value]);
+  const clarify = request.kind === "clarify";
+  const connected = useAppStore((state) => state.connection === "ready");
+  const risk = useCommandRisk(request.command);
   useEffect(() => {
     if (!clarify && promptId) {
       fleetStore.markApprovalReceived(id, promptId, endpointEpoch);
     }
   }, [clarify, id, promptId, endpointEpoch]);
+  const answered = async (sending: Promise<AnswerOutcome>) => {
+    const outcome = await sending;
+    onAnswered();
+    return outcome;
+  };
   return (
     <Card
       style={{
-        borderColor: risk?.level === "high" ? colors.danger : colors.warning,
+        borderColor: !clarify && risk.level === "high" ? colors.danger : colors.warning,
         borderWidth: 1,
         backgroundColor: colors.warningSurface,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-        <Text style={{ color: colors.warning, fontWeight: "700" }}>
-          {clarify ? "Question from Hermes" : "Approval needed"}
-        </Text>
-        {risk && risk.level !== "low" && (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 8,
-              paddingVertical: 2,
-              borderRadius: 999,
-              borderWidth: 1,
-              backgroundColor: risk.level === "high" ? "#4D262B" : colors.warningSurface,
-              borderColor: risk.level === "high" ? colors.danger : colors.warning,
-            }}
-          >
-            <Ionicons
-              name="warning-outline"
-              size={12}
-              color={risk.level === "high" ? colors.danger : colors.warning}
-            />
-            <Text
-              style={{
-                fontSize: 11,
-                fontWeight: "700",
-                letterSpacing: 0.4,
-                color: risk.level === "high" ? colors.danger : colors.warning,
-              }}
-            >
-              {risk.level === "high" ? "HIGH RISK" : "MEDIUM RISK"}
-            </Text>
-          </View>
-        )}
-      </View>
-      {risk && risk.level !== "low" && risk.reasons.length > 0 && (
-        <Text style={[ui.muted, { fontSize: 12 }]}>{risk.reasons.join(" · ")}</Text>
-      )}
-      <Text selectable style={ui.text}>
-        {text(p.question ?? p.description ?? p.command) || "Action requires your response."}
+      <Text style={{ color: colors.warning, fontWeight: "700" }}>
+        {clarify ? "Question from Hermes" : "Approval needed"}
       </Text>
-      {!!p.command && !!p.description && (
-        <Text selectable style={ui.muted}>
-          {String(p.command)}
-        </Text>
-      )}
-      <View style={[ui.row, { flexWrap: "wrap" }]}>
-        {choices.map((choice: any, i: number) => {
-          const v =
-            typeof choice === "string"
-              ? choice
-              : String(choice.value ?? choice.id ?? choice.label ?? "");
-          return (
-            <Button
-              key={i}
-              label={`${selected.includes(v) ? "✓ " : ""}${typeof choice === "string" ? choice : String(choice.label ?? v)}`}
-              secondary
-              onPress={() => {
-                if (clarify && p.multi_select) {
-                  setSelected((old) =>
-                    old.includes(v) ? old.filter((x) => x !== v) : [...old, v],
-                  );
-                  return;
-                }
-                void (
-                  clarify
-                    ? appManager.respondClarify(id, promptId, v)
-                    : appManager.respondApproval(id, promptId, v)
-                ).catch((e) => Alert.alert("Could not respond", String(e)));
-              }}
-            />
-          );
-        })}
-      </View>
-      {clarify && (
-        <>
-          <TextInput
-            accessibilityLabel="Your answer"
-            value={answer}
-            onChangeText={setAnswer}
-            placeholder="Your answer"
-            placeholderTextColor={colors.muted}
-            style={ui.input}
-          />
-          <Button
-            label="Answer"
-            onPress={() =>
-              void appManager
-                .respondClarify(id, promptId, p.multi_select ? selected.join(", ") : answer)
-                .catch((e) => Alert.alert("Could not respond", String(e)))
-            }
-          />
-        </>
+      <RequestAnswer
+        key={`${id}:${promptId}:${p.execution_generation}`}
+        sessionId={id}
+        request={request}
+        risk={risk}
+        disabled={!connected}
+        onApprove={(choice, include) =>
+          answered(appManager.respondApproval(id, promptId, choice, { include }))
+        }
+        onAnswer={(answer) => answered(appManager.respondClarify(id, promptId, answer))}
+        onLock={async (questionId, answer) => {
+          const outcome = await appManager.lockClarifyQuestion(id, promptId, questionId, {
+            answer,
+          });
+          if (outcome.locked && outcome.remaining === 0) onAnswered();
+          return outcome;
+        }}
+      />
+      {!clarify && (
+        <AskAbout
+          key={promptId}
+          sessionId={id}
+          promptId={promptId}
+          request={request}
+          disabled={!connected}
+        />
       )}
     </Card>
   );
 }
-type Attachment = { uri: string; path: string; mime: string };
-export function ChatScreen() {
+/**
+ * A request that comes or goes moves the answers of the others, maybe under a finger on its way. The
+ * reply to a side question moves them too.
+ */
+function useStillAnswers(sessionId: string, prompts: unknown[] = [], replies: unknown[] = []) {
+  const requests =
+    prompts.length &&
+    [...prompts.map((prompt) => obj(prompt).prompt_id ?? obj(prompt).id), replies.length].join(
+      "\n",
+    );
+  const before = useRef({ sessionId, requests });
+  useLayoutEffect(() => {
+    if (before.current.sessionId === sessionId && before.current.requests !== requests) holdTaps();
+    before.current = { sessionId, requests };
+  }, [sessionId, requests]);
+}
+function shownChat(state: StoreState): ShownChat | undefined {
+  const chat = state.chats[state.activeSessionId ?? ""];
+  if (!chat) return undefined;
+  const { liveText, blocks: _blocks, ...shown } = chat;
+  return { ...shown, streaming: !!liveText };
+}
+export function ChatScreen({ onSetup }: { onSetup: () => void }) {
   useRenderCounter("chat_screen");
-  useEffect(() => {
-    if (Platform.OS === "web") return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (appManager.getState().activeSessionId === null) return false;
-      appManager.goHome();
-      return true;
-    });
-    return () => subscription.remove();
-  }, []);
+  useBack(true, appManager.goHome);
 
-  const endpointEpoch = appManager.getEndpointEpoch();
-  const navigationRevision = appManager.getNavigationRevision();
   const connectionGrace = useConnectionGrace();
   const showActivity = useShowActivity();
   const state = useAppStore((s) => ({
       activeSessionId: s.activeSessionId,
-      chat: s.chats[s.activeSessionId!],
       row: s.sessions.find((row) => row.id === s.activeSessionId),
       pendingTitle: s.pendingSessionTitles[s.activeSessionId ?? ""],
-      draft: s.drafts[s.activeSessionId ?? ""] ?? "",
+      archivedTitle: s.archivedTitles[s.activeSessionId ?? ""],
+      // Only the card for a chat that did not start needs to know, so typing changes nothing here.
+      unsentText:
+        !!s.chats[s.activeSessionId ?? ""]?.createError &&
+        !!s.drafts[s.activeSessionId ?? ""]?.trim(),
       connection: s.connection,
-      gatewayUsesTailscale: s.gatewayUsesTailscale,
-      vpnActive: s.vpnActive,
       error: s.error,
       historyOpenError: s.historyOpenError,
+      endpointEpoch: appManager.getEndpointEpoch(),
+      navigationRevision: appManager.getNavigationRevision(),
     })),
     id = state.activeSessionId!,
-    chat = state.chat,
-    row = state.row,
-    displayedTitle = state.pendingTitle ?? row?.title,
-    draft = state.draft;
+    chat = useAppStore(shownChat),
+    { row, endpointEpoch, navigationRevision } = state,
+    // A chat that is back in the list is no longer archived.
+    archivedTitle = row ? undefined : state.archivedTitle,
+    displayedTitle = state.pendingTitle ?? row?.title ?? archivedTitle;
   const sessionOutbox = useAppStore((s) =>
     s.outbox.filter((item) => item.session_id === s.activeSessionId),
-  );
-  const sessionQueuedEdits = useAppStore((s) =>
-    s.queuedEdits.filter((edit) => edit.session_id === s.activeSessionId),
   );
   const aliasDrafts = useAppStore((s) => {
     const aliases = s.chats[s.activeSessionId ?? ""]?.draftAlternatives;
@@ -971,19 +756,16 @@ export function ChatScreen() {
   const attachments = chat?.draftAttachments ?? [];
   const setAttachments = (value: Attachment[] | ((current: Attachment[]) => Attachment[])) => {
     assertEndpoint();
-    const previous = appManager.getState().chats[id]?.draftAttachments ?? [];
     void appManager
-      .setDraftAttachments(id, typeof value === "function" ? value(previous) : value)
+      .setDraftAttachments(id, value)
       .catch(() => Alert.alert("Could not save draft images", "Keep the app open and try again."));
   };
   const [voiceImages, setVoiceImages] = useState<RoomImages | null>(null);
-  const [uploading, setUploading] = useState(false),
-    [submitting, setSubmitting] = useState(false),
-    [btwBusy, setBtwBusy] = useState(false),
-    [steerMode, setSteerMode] = useState(false),
-    [steerBusy, setSteerBusy] = useState(false),
-    [bottom, setBottom] = useState(true),
+  const visit = { epoch: endpointEpoch, navigation: navigationRevision };
+  const cancelUpload = useUploadCancel(visit);
+  const [bottom, setBottom] = useState(true),
     [settings, setSettings] = useState(false),
+    [deliveriesOpen, setDeliveriesOpen] = useState(false),
     [changesOpen, setChangesOpen] = useState(false),
     [contextOpen, setContextOpen] = useState(false),
     [voice, setVoice] = useState<{
@@ -1003,8 +785,7 @@ export function ChatScreen() {
     [modelRetry, setModelRetry] = useState(0),
     [currentModel, setCurrentModel] = useState(""),
     [modelBusy, setModelBusy] = useState(false),
-    [options, setOptions] = useState<ModelChoice[]>([]),
-    [suggestions, setSuggestions] = useState<string[]>([]);
+    [options, setOptions] = useState<ModelChoice[]>([]);
   const playbackTrace = useRef<number | null>(null);
   const origin = appManager.getConfiguredOrigin();
   useEffect(() => {
@@ -1125,7 +906,6 @@ export function ChatScreen() {
       ),
     [id, endpointEpoch, origin, navigationRevision],
   );
-  const addImageButton = useRef<ComponentRef<typeof Pressable>>(null);
   const typedLease = useRef<SpeechLease | null>(null),
     voiceLease = useRef<SpeechLease | null>(null);
   const speechWatches = useRef(new Set<() => void>());
@@ -1164,7 +944,7 @@ export function ChatScreen() {
       unsubscribeBackground();
       unsubscribe();
     };
-  }, [speechOwner]);
+  }, [id, endpointEpoch, origin]);
   useEffect(
     () =>
       subscribeSpeakReplies(() => {
@@ -1176,24 +956,27 @@ export function ChatScreen() {
       }),
     [speechOwner],
   );
-  const openVoice = (reply?: string) => {
-    for (const close of speechWatches.current) close();
-    typedLease.current?.release();
-    typedLease.current = null;
-    voiceLease.current?.release();
-    const lease = speechOwner.acquire();
-    voiceLease.current = lease;
-    setVoiceImages({ owner: lease, images: [] });
-    setVoice({
-      reply,
-      lease,
-      sessionId: id,
-      origin,
-      epoch: endpointEpoch,
-      revision: navigationRevision,
-      owner: speechOwner,
-    });
-  };
+  const openVoice = useCallback(
+    (reply?: string) => {
+      for (const close of speechWatches.current) close();
+      typedLease.current?.release();
+      typedLease.current = null;
+      voiceLease.current?.release();
+      const lease = speechOwner.acquire();
+      voiceLease.current = lease;
+      setVoiceImages({ owner: lease, images: [] });
+      setVoice({
+        reply,
+        lease,
+        sessionId: id,
+        origin,
+        epoch: endpointEpoch,
+        revision: navigationRevision,
+        owner: speechOwner,
+      });
+    },
+    [id, origin, endpointEpoch, navigationRevision, speechOwner],
+  );
   const closeVoice = (lease: SpeechLease) => {
     lease.release();
     if (voiceLease.current === lease) {
@@ -1261,6 +1044,7 @@ export function ChatScreen() {
         (handle) => cancelAnimationFrame(handle),
         () => list.current?.scrollToEnd({ animated: false }),
       ),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Each chat follows its own newest message.
     [id, endpointEpoch],
   );
   useEffect(() => {
@@ -1268,37 +1052,11 @@ export function ChatScreen() {
     return () => follow.dispose();
   }, [follow]);
   const newVoiceFlights = useRef(new VoiceCreateFlights());
-  const submitFlight = useRef<object | null>(null);
-  const btwFlight = useRef<object | null>(null);
-  const steerFlight = useRef<object | null>(null);
-  const messageInput = useRef<ComponentRef<typeof TextInput> | null>(null);
   const modeConfirmation = useRef(new ModeConfirmationOwner());
   const reasoningBusy = useRef(false);
   const settingsScope = useRef(0);
-  const previousScope = useRef<{ id: string; epoch: number; revision: number }>({
-    id,
-    epoch: endpointEpoch,
-    revision: navigationRevision,
-  });
-  useEffect(() => {
-    const previous = previousScope.current;
-    previousScope.current = { id, epoch: endpointEpoch, revision: navigationRevision };
-    if (
-      isProvisionalSessionId(previous.id) &&
-      !isProvisionalSessionId(id) &&
-      previous.epoch === endpointEpoch &&
-      previous.revision === navigationRevision
-    )
-      return;
-    setUploading(false);
+  useChatReset(id, endpointEpoch, navigationRevision, () => {
     setVoiceImages(null);
-    submitFlight.current = null;
-    setSubmitting(false);
-    btwFlight.current = null;
-    setBtwBusy(false);
-    steerFlight.current = null;
-    setSteerBusy(false);
-    setSteerMode(false);
     modeConfirmation.current.reset();
     reasoningBusy.current = false;
     setModelBusy(false);
@@ -1307,14 +1065,14 @@ export function ChatScreen() {
     setVoice(null);
     closeSettings();
     setChangesOpen(false);
+    setDeliveriesOpen(false);
     setContextOpen(false);
-    setSuggestions([]);
     setActionTarget(null);
     setFindOpen(false);
     setFindQuery("");
     setFindKey(null);
     setFindError("");
-  }, [id, endpointEpoch, navigationRevision]);
+  });
   useEffect(() => {
     const check = () => {
       if (
@@ -1326,7 +1084,7 @@ export function ChatScreen() {
     const unsub = subscribeVoiceEntry(check);
     check();
     return unsub;
-  }, [id, endpointEpoch, origin, navigationRevision, speechOwner]);
+  }, [id, endpointEpoch, origin, navigationRevision, openVoice]);
   useEffect(() => {
     if (!settings || isProvisionalSessionId(id)) return;
     let live = true;
@@ -1373,6 +1131,7 @@ export function ChatScreen() {
     return () => {
       live = false;
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- The model of the row is a fallback only.
   }, [settings, id, endpointEpoch, modelRetry]);
   function closeSettings() {
     settingsScope.current++;
@@ -1388,40 +1147,13 @@ export function ChatScreen() {
   function assertEndpoint() {
     appManager.assertEndpointEpoch(endpointEpoch);
   }
+  // A new chat can get its real ID while an image uploads. It is still the same chat.
+  const isShown = () => appManager.getState().activeSessionId === appManager.currentSessionId(id);
   function assertAttachmentScope() {
     assertEndpoint();
-    if (
-      appManager.getNavigationRevision() !== navigationRevision ||
-      appManager.getState().activeSessionId !== id
-    )
+    if (appManager.getNavigationRevision() !== navigationRevision || !isShown())
       throw new Error("Chat changed. Select the image again in the current chat.");
   }
-  useEffect(() => {
-    if (!draft.startsWith("/") || isProvisionalSessionId(id)) {
-      setSuggestions([]);
-      return;
-    }
-    let live = true;
-    const timer = setTimeout(() => {
-      void appManager
-        .request("complete.slash", { text: draft, session_id: id })
-        .then((r: any) => {
-          const entries = Array.isArray(r) ? r : (r?.items ?? r?.matches ?? r?.commands ?? []);
-          if (live && appManager.getEndpointEpoch() === endpointEpoch && Array.isArray(entries))
-            setSuggestions(
-              entries
-                .map((x: any) => (typeof x === "string" ? x : (x.name ?? x.text ?? "")))
-                .filter(Boolean)
-                .slice(0, 6),
-            );
-        })
-        .catch(() => {});
-    }, 200);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [draft, endpointEpoch, id]);
   async function attach(camera: boolean) {
     try {
       assertAttachmentScope();
@@ -1432,17 +1164,18 @@ export function ChatScreen() {
       Alert.alert("Attachment limit", "A prompt can include up to 10 images.");
       return [];
     }
-    const permission = camera
-      ? await ImagePicker.requestCameraPermissionsAsync()
-      : await ImagePicker.requestMediaLibraryPermissionsAsync();
-    try {
-      assertAttachmentScope();
-    } catch {
-      return [];
-    }
-    if (!permission.granted) {
-      Alert.alert("Permission needed", "Allow access to attach an image.");
-      return [];
+    // Android's photo picker needs no permission: it gives the app only what the owner picks.
+    if (camera) {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      try {
+        assertAttachmentScope();
+      } catch {
+        return [];
+      }
+      if (!permission.granted) {
+        Alert.alert("Permission needed", "Allow access to the camera to take a photo.");
+        return [];
+      }
     }
     // Avoid loading up to 10 full-resolution base64 strings into JS heap at once;
     // decode/convert each image sequentially inside the upload loop.
@@ -1463,7 +1196,7 @@ export function ChatScreen() {
       return [];
     }
     if (result.canceled) return [];
-    setUploading(true);
+    const upload = startUpload(visit);
     try {
       const added: Attachment[] = [];
       for (const asset of result.assets.slice(0, 10 - attachments.length)) {
@@ -1479,6 +1212,7 @@ export function ChatScreen() {
             base64: true,
           });
           assertAttachmentScope();
+          if (upload.signal.aborted) return [];
           uri = converted.uri;
           base64 = converted.base64;
           mime = "image/jpeg";
@@ -1489,83 +1223,73 @@ export function ChatScreen() {
         const uploaded = await appManager.uploadImage(
           `data:${mime};base64,${base64}`,
           asset.fileName ?? "image.jpg",
+          upload.signal,
         );
         assertAttachmentScope();
+        if (upload.signal.aborted) return [];
         added.push({ uri, path: uploaded.path, mime: uploaded.mime });
       }
       setAttachments((old) => [...old, ...added]);
       return added;
     } catch (e) {
-      if (
-        appManager.getEndpointEpoch() === endpointEpoch &&
-        appManager.getState().activeSessionId === id
-      )
-        Alert.alert("Image upload failed", String(e));
+      if (upload.signal.aborted || appManager.getEndpointEpoch() !== endpointEpoch) return [];
+      if (isShown()) showError("Image upload failed", e);
+      else
+        Alert.alert(
+          "The images were not added",
+          `You left ${displayedTitle || "the chat"} before they were on the PC. Add them there again.`,
+        );
       return [];
     } finally {
-      if (
-        appManager.getEndpointEpoch() === endpointEpoch &&
-        appManager.getState().activeSessionId === id
-      )
-        setUploading(false);
+      upload.end();
     }
   }
-  const status = chatStatus({
-    connection: state.connection,
-    gatewayUsesTailscale: state.gatewayUsesTailscale,
-    vpnActive: state.vpnActive,
-    connectionGrace,
-    submitting,
-    uploading,
-    unavailable: !!(chat?.sessionUnavailable || chat?.localRecovery),
-    running: !!chat?.running,
-    streaming: !!chat?.liveText,
-    promptCount: chat?.prompts.length ?? 0,
-    queuedCount: waitingPrompts(chat?.pending ?? []).length,
-    unknownCount: (chat?.pending ?? []).filter((item) => obj(item).status === "unknown").length,
-    unsentCount: sessionOutbox.filter((item) => !item.error).length,
-    failedCount:
-      sessionOutbox.filter((item) => !!item.error).length +
-      sessionQueuedEdits.filter((item) => !!item.error).length,
-    acceptedCount: (chat?.localMessages ?? []).filter((item) => item.status === "accepted").length,
-  });
-  function startSubmit() {
-    const captured = appManager.captureDraft(id);
-    if (
-      submitFlight.current ||
-      uploading ||
-      appManager.isDraftVersionInFlight(id, captured.version) ||
-      chat?.sessionUnavailable ||
-      chat?.localRecovery ||
-      (!captured.text.trim() && !attachments.length)
-    )
-      return;
-    const flight = {};
-    submitFlight.current = flight;
-    setSubmitting(true);
-    void submit(captured)
-      .catch((e) => {
-        if (isCurrentChat()) Alert.alert("Could not send", String(e));
-      })
-      .finally(() => {
-        if (submitFlight.current === flight) {
-          submitFlight.current = null;
-          setSubmitting(false);
+  /** A file goes to the PC at once, and the message only names it. */
+  async function attachFile() {
+    const file = await pickFile();
+    if (!file) return;
+    try {
+      const inScope = () => {
+        try {
+          assertAttachmentScope();
+          return true;
+        } catch {
+          return false;
         }
-      });
-  }
-  const objectIds = useRef(new WeakMap<object, number>());
-  const nextObjectId = useRef(0);
-  const stableObjectId = (value: unknown) => {
-    if (!value || typeof value !== "object") return String(value);
-    const object = value as object;
-    let key = objectIds.current.get(object);
-    if (key === undefined) {
-      key = ++nextObjectId.current;
-      objectIds.current.set(object, key);
+      };
+      if (!inScope()) return;
+      const agreed = await new Promise<boolean>((resolve) =>
+        Alert.alert(
+          "Copy this file to the PC?",
+          `${file.name} (${sizeText(file.size)})\n\nHermes keeps the copy. It reads the file when you send your message.`,
+          [
+            { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
+            { text: "Copy", onPress: () => resolve(true) },
+          ],
+        ),
+      );
+      if (!agreed || !inScope()) return;
+      const upload = startUpload(visit);
+      try {
+        const reference = await appManager.attachFile(id, file, upload.signal);
+        if (upload.signal.aborted) return;
+        // It belongs to this chat, also if another one is open by now.
+        const owner = appManager.currentSessionId(id);
+        appManager.setDraft(owner, withFiles(appManager.captureDraft(owner).text, [reference]));
+      } catch (e) {
+        if (upload.signal.aborted || appManager.getEndpointEpoch() !== endpointEpoch) return;
+        // The owner can be in another chat by now, and would wait for the file in vain.
+        const where = isShown()
+          ? ""
+          : `${file.name} is not in ${displayedTitle || "the other chat"}.\n\n`;
+        Alert.alert("Could not attach the file", where + describeError(e));
+      } finally {
+        upload.end();
+      }
+    } finally {
+      file.remove();
     }
-    return String(key);
-  };
+  }
   const historyItems = useMemo(
     () =>
       (chat?.messages ?? [])
@@ -1573,7 +1297,7 @@ export function ChatScreen() {
         .map((value) => ({
           key:
             historyRowKey(value) ??
-            `m:${obj(value).turn_id ?? obj(value).message_id ?? stableObjectId(value)}`,
+            `m:${obj(value).turn_id ?? obj(value).message_id ?? objectKey(value)}`,
           kind: "message",
           value,
         })),
@@ -1596,34 +1320,16 @@ export function ChatScreen() {
         })),
     [chat?.localMessages, sessionOutbox],
   );
-  const activityItems = useMemo(
-    () =>
-      (chat?.blocks ?? [])
-        .filter((value) => showActivityEvent(value, showActivity))
-        .map((value) => {
-          const event = obj(value),
-            payload = obj(event.payload);
-          return {
-            key: `b:${payload.turn_id ?? event.admission_id ?? event.execution_generation ?? ""}:${payload.tool_call_id ?? payload.tool_id ?? payload.id ?? (/^(reasoning|thinking)\./.test(String(event.type)) ? "reasoning" : (event.seq ?? stableObjectId(value)))}`,
-            kind: "activity",
-            value,
-          };
-        }),
-    [chat?.blocks, showActivity],
-  );
-  const items = useMemo(
+  const shownActivity = useMemo(() => {
+    const rows = activityRows(showActivity);
+    return (s: StoreState) => rows(s.chats[id]?.blocks);
+  }, [id, showActivity]);
+  const activityItems = useAppStore(shownActivity);
+  const items = useMemo<(TimelineItem | ActivityRow)[]>(
     () => [
       ...historyItems,
       ...localItems,
-      ...(chat?.liveText
-        ? [
-            {
-              key: "live",
-              kind: "message",
-              value: { role: "assistant", text: chat.liveText },
-            },
-          ]
-        : []),
+      ...(chat?.streaming ? [STREAMING_ITEM] : []),
       ...activityItems,
       ...(chat?.prompts ?? []).map((value, i) => ({
         key: `p:${obj(value).prompt_id ?? i}`,
@@ -1631,9 +1337,12 @@ export function ChatScreen() {
         value,
       })),
     ],
-    [historyItems, localItems, activityItems, chat?.liveText, chat?.prompts],
+    [historyItems, localItems, activityItems, chat?.streaming, chat?.prompts],
   );
   const shouldIndexMessages = findOpen && !!findQuery.trim();
+  const searchedLiveText = useAppStore((s) =>
+    shouldIndexMessages ? (s.chats[id]?.liveText ?? "") : "",
+  );
   const historySearchText = useMemo(
     () =>
       new Map(
@@ -1652,6 +1361,8 @@ export function ChatScreen() {
         : items.flatMap((item, index) => {
             if (item.kind === "local")
               return [{ key: item.key, index, text: String(obj(item.value).text ?? "") }];
+            if (item === STREAMING_ITEM)
+              return [{ key: item.key, index, text: extractImages(searchedLiveText).text }];
             if (item.kind !== "message") return [];
             return [
               {
@@ -1663,7 +1374,7 @@ export function ChatScreen() {
               },
             ];
           }),
-    [items, showActivity, shouldIndexMessages, historySearchText],
+    [items, showActivity, shouldIndexMessages, historySearchText, searchedLiveText],
   );
   const matches = useMemo(
     () => findLoadedMessages(loadedSearchRows, findQuery),
@@ -1674,20 +1385,37 @@ export function ChatScreen() {
   itemsRef.current = items;
   const findOpenRef = useRef(findOpen);
   findOpenRef.current = findOpen;
-  const jumpRequest = useRef<{
-    key: string;
-    attempts: number;
-    lastMeasured: number;
-    stagnant: number;
-    repositioning: boolean;
-    timer: ReturnType<typeof setTimeout> | null;
-  } | null>(null);
-  const cancelFindJump = useCallback(() => {
-    const request = jumpRequest.current;
-    if (request?.timer) clearTimeout(request.timer);
-    jumpRequest.current = null;
+  const scrollToRow = useCallback((to: Parameters<FlatList["scrollToIndex"]>[0]) => {
+    try {
+      list.current?.scrollToIndex(to);
+      return true;
+    } catch {
+      return false;
+    }
   }, []);
-  useEffect(() => cancelFindJump, [cancelFindJump, id, endpointEpoch]);
+  const findJump = useMemo(
+    () =>
+      new FindJump({
+        toMessage: (key, animated) => {
+          const index = itemsRef.current.findIndex((item) => item.key === key);
+          return index >= 0 && scrollToRow({ index, animated, viewPosition: 0.25 });
+        },
+        toRow: (index) => scrollToRow({ index, animated: false }),
+        failed: () => setFindError("Scroll closer to the result, then try again."),
+      }),
+    [scrollToRow],
+  );
+  useEffect(() => () => findJump.cancel(), [findJump, id, endpointEpoch, navigationRevision]);
+  const closeFind = () => {
+    findJump.cancel();
+    findOpenRef.current = false;
+    setFindOpen(false);
+    setFindQuery("");
+    setFindKey(null);
+    setFindError("");
+    follow.position(bottom);
+  };
+  useBack(findOpen, closeFind);
   const isCurrentChat = useCallback(
     () =>
       appManager.getEndpointEpoch() === endpointEpoch &&
@@ -1695,73 +1423,14 @@ export function ChatScreen() {
       appManager.getState().activeSessionId === id,
     [id, endpointEpoch, navigationRevision],
   );
-  const moveToMatch = useCallback(
-    (key: string) => {
-      cancelFindJump();
-      const index = itemsRef.current.findIndex((item) => item.key === key);
-      if (index < 0 || !findOpenRef.current || !isCurrentChat()) return;
-      setFindKey(key);
-      setFindError("");
-      follow.dragStart();
-      follow.dragEnd(false);
-      jumpRequest.current = {
-        key,
-        attempts: 0,
-        lastMeasured: -1,
-        stagnant: 0,
-        repositioning: false,
-        timer: null,
-      };
-      try {
-        list.current?.scrollToIndex({ index, animated: true, viewPosition: 0.25 });
-      } catch {
-        cancelFindJump();
-        setFindError("Scroll closer to the result, then try again.");
-      }
-    },
-    [cancelFindJump, follow, isCurrentChat],
-  );
-  const onSearchJumpFailed = useCallback(
-    (info: { index: number; highestMeasuredFrameIndex: number }) => {
-      const request = jumpRequest.current;
-      if (!request || !findOpenRef.current || !isCurrentChat()) return;
-      const fail = () => {
-        cancelFindJump();
-        setFindError("Scroll closer to the result, then try again.");
-      };
-      const hop = measuredSearchHop(request, info);
-      if (request.repositioning || !hop) return fail();
-      request.attempts = hop.attempts;
-      request.lastMeasured = hop.lastMeasured;
-      request.stagnant = hop.stagnant;
-      // Move only to a frame the list has measured; never guess offsets for variable-height messages.
-      request.timer = setTimeout(() => {
-        if (jumpRequest.current !== request || !findOpenRef.current || !isCurrentChat()) return;
-        try {
-          request.repositioning = true;
-          list.current?.scrollToIndex({ index: hop.frame, animated: false });
-          request.repositioning = false;
-          if (jumpRequest.current !== request) return;
-          request.timer = setTimeout(() => {
-            if (jumpRequest.current !== request || !findOpenRef.current || !isCurrentChat()) return;
-            const index = itemsRef.current.findIndex((item) => item.key === request.key);
-            if (index < 0) return fail();
-            try {
-              list.current?.scrollToIndex({ index, animated: true, viewPosition: 0.25 });
-            } catch {
-              fail();
-            }
-          }, 180);
-        } catch {
-          fail();
-        }
-      }, 0);
-    },
-    [cancelFindJump, isCurrentChat],
-  );
   const moveFind = (direction: 1 | -1) => {
     const key = nextMatchKey(matches, findKey, direction);
-    if (key) moveToMatch(key);
+    if (!key || !isCurrentChat()) return;
+    setFindKey(key);
+    setFindError("");
+    follow.dragStart();
+    follow.dragEnd(false);
+    findJump.start(key);
   };
   const onActions = useCallback(
     (target: MessageActionTarget) => {
@@ -1772,51 +1441,109 @@ export function ChatScreen() {
   const onQuote = useCallback(
     (content: string, start: number, end: number) => {
       if (!isCurrentChat()) return;
-      const next = appendQuote(appManager.getState().drafts[id] ?? "", content, start, end);
-      if (next !== null) appManager.setDraft(id, next);
+      const { drafts, queuedDrafts } = appManager.getState();
+      const edited = queuedDrafts[id];
+      const next = appendQuote(edited?.text ?? drafts[id] ?? "", content, start, end);
+      if (next === null) return;
+      if (edited) appManager.editQueuedDraft(id, next);
+      else appManager.setDraft(id, next);
     },
     [id, isCurrentChat],
   );
-  const onReadReply = useCallback((reply: string) => openVoice(reply), [speechOwner]);
+  useStillAnswers(id, chat?.prompts, chat?.btwReplies);
+  const [answeredIn, setAnsweredIn] = useState<string | null>(null);
+  const onAnswered = useCallback(() => {
+    if (!isCurrentChat()) return;
+    setAnsweredIn(id);
+    void fleetStore.refresh(endpointEpoch);
+  }, [isCurrentChat, id, endpointEpoch]);
+  // Nothing that is under way or waits can be left behind the message that goes.
+  const settled =
+    !!chat &&
+    state.connection === "ready" &&
+    !chat.running &&
+    !chat.pending.length &&
+    !chat.prompts.length &&
+    !chat.sessionUnavailable &&
+    !chat.localRecovery &&
+    !sessionOutbox.length;
+  const lastTurn = useMemo(
+    () => (settled ? lastOwnTurn(chat!.messages) : null),
+    [settled, chat?.messages],
+  );
+  const takeBack = async (turn: OwnTurn, again: boolean, command?: string) => {
+    const watch = again ? watchTypedSend() : null;
+    try {
+      const submission = await appManager.undoLastTurn(id, turn, { again, command });
+      if (submission) watch?.bind(submission);
+      else watch?.close();
+    } catch (error) {
+      watch?.close();
+      throw error;
+    }
+    if (!isCurrentChat()) return;
+    findJump.cancel();
+    follow.jump();
+  };
+  const showDeliveries = useCallback(() => setDeliveriesOpen(true), []);
   const renderTimelineItem = useCallback(
-    ({ item }: { item: TimelineItem }) => {
-      if (conversationDiagnostics.isEnabled()) {
-        conversationDiagnostics.countRender("timeline_item");
-        if (item.key === "live") conversationDiagnostics.countRender("live_message");
-      }
-      return item.key === "live" ? (
-        <StreamingMessage
-          sessionId={id}
-          text={String(obj(item.value).text ?? "")}
-          onActions={onActions}
-          searchQuery={findOpen ? findQuery : ""}
-          focused={findOpen && !!findQuery.trim() && item.key === findKey}
-        />
-      ) : item.kind === "message" ? (
-        <Message
-          value={item.value}
-          sessionId={id}
-          showActivity={showActivity}
-          onReadReply={onReadReply}
-          onActions={onActions}
-          searchQuery={findOpen ? findQuery : ""}
-          focused={findOpen && !!findQuery.trim() && item.key === findKey}
-        />
-      ) : item.kind === "local" ? (
-        <LocalMessage
-          value={item.value}
-          sessionId={id}
-          onActions={onActions}
-          searchQuery={findOpen ? findQuery : ""}
-          focused={findOpen && !!findQuery.trim() && item.key === findKey}
-        />
-      ) : item.kind === "prompt" ? (
-        <Prompt value={item.value} id={id} endpointEpoch={endpointEpoch} />
-      ) : (
-        <Activity value={item.value} sessionId={id} />
+    ({ item }: { item: TimelineItem | ActivityRow }) => {
+      conversationDiagnostics.countRender("timeline_item");
+      if ("index" in item) return <ActivityItem index={item.index} sessionId={id} />;
+      const row =
+        item === STREAMING_ITEM ? (
+          <StreamingMessage
+            sessionId={id}
+            onActions={onActions}
+            searchQuery={findOpen ? findQuery : ""}
+            focused={findOpen && !!findQuery.trim() && item.key === findKey}
+          />
+        ) : item.kind === "message" ? (
+          <Message
+            value={item.value}
+            sessionId={id}
+            showActivity={showActivity}
+            onReadReply={openVoice}
+            onActions={onActions}
+            searchQuery={findOpen ? findQuery : ""}
+            focused={findOpen && !!findQuery.trim() && item.key === findKey}
+          />
+        ) : item.kind === "local" ? (
+          <LocalMessage
+            value={item.value}
+            sessionId={id}
+            onActions={onActions}
+            onStatus={showDeliveries}
+            searchQuery={findOpen ? findQuery : ""}
+            focused={findOpen && !!findQuery.trim() && item.key === findKey}
+          />
+        ) : (
+          <Prompt
+            value={item.value}
+            id={id}
+            endpointEpoch={endpointEpoch}
+            onAnswered={onAnswered}
+          />
+        );
+      // One row that cannot be drawn must not take the whole chat with it.
+      return (
+        <ErrorBoundary name="Message" fallback={unreadableRow(item.kind)} resetKey={item.value}>
+          {row}
+        </ErrorBoundary>
       );
     },
-    [id, endpointEpoch, showActivity, onReadReply, onActions, findOpen, findQuery, findKey],
+    [
+      id,
+      endpointEpoch,
+      showActivity,
+      openVoice,
+      onActions,
+      showDeliveries,
+      onAnswered,
+      findOpen,
+      findQuery,
+      findKey,
+    ],
   );
   const onListSize = useCallback(() => {
     if (!findOpenRef.current) follow.changed();
@@ -1849,16 +1576,16 @@ export function ChatScreen() {
             secondary
             onPress={() => {
               try {
-                assertEndpoint();
+                appManager.assertEndpointEpoch(endpointEpoch);
                 follow.prependStart();
                 void appManager
                   .loadOlder(id)
                   .catch((e: unknown) => {
-                    if (isCurrentChat()) Alert.alert("Could not load history", String(e));
+                    if (isCurrentChat()) showError("Could not load history", e);
                   })
                   .finally(() => requestAnimationFrame(() => follow.prependEnd()));
               } catch (e) {
-                if (isCurrentChat()) Alert.alert("Could not load history", String(e));
+                if (isCurrentChat()) showError("Could not load history", e);
               }
             }}
           />
@@ -1894,218 +1621,59 @@ export function ChatScreen() {
       />
     );
   }, [id, chat?.reviewSummaries]);
-  useEffect(() => {
-    if (
-      steerMode &&
-      (!chat?.running || attachments.length > 0 || chat?.sessionUnavailable || chat?.localRecovery)
-    ) {
-      setSteerMode(false);
-    }
-  }, [steerMode, chat?.running, attachments.length, chat?.sessionUnavailable, chat?.localRecovery]);
-  const currentDraft = id ? appManager.captureDraft(id) : null;
-  const draftVersionInFlight =
-    !!id && currentDraft !== null && appManager.isDraftVersionInFlight(id, currentDraft.version);
-  const steerUi = getSteerUiState({
-    running: !!chat?.running,
-    draft,
-    attachmentCount: attachments.length,
-    steerMode,
-    steerBusy,
-    uploading,
-    submitting: submitting || draftVersionInFlight,
-    sessionUnavailable: !!chat?.sessionUnavailable,
-    localRecovery: !!chat?.localRecovery,
-  });
-  const canSendBtw =
-    !!chat?.running &&
-    !!draft.trim() &&
-    !attachments.length &&
-    !steerUi.modeActive &&
-    !chat.sessionUnavailable &&
-    !chat.localRecovery &&
-    !submitting &&
-    !steerBusy &&
-    !btwBusy &&
-    !draftVersionInFlight;
-  function startSteer() {
-    const captured = appManager.captureDraft(id);
-    const trimmed = captured.text.trim();
-    if (
-      steerFlight.current ||
-      uploading ||
-      submitting ||
-      appManager.isDraftVersionInFlight(id, captured.version) ||
-      !chat?.running ||
-      attachments.length > 0 ||
-      chat.sessionUnavailable ||
-      chat.localRecovery ||
-      !trimmed
-    )
-      return;
-    const flight = {};
-    steerFlight.current = flight;
-    setSteerBusy(true);
-    void appManager
-      .steer(id, trimmed, captured)
-      .then(() => {
-        if (!isCurrentChat()) return;
-        setSteerMode(false);
-      })
-      .catch((e) => {
-        if (isCurrentChat()) Alert.alert("Could not steer", formatSteerError(e));
-      })
-      .finally(() => {
-        if (steerFlight.current === flight) {
-          steerFlight.current = null;
-          setSteerBusy(false);
-        }
-      });
-  }
-  function handleSteerPress() {
-    if (steerUi.pressAction === "enter_mode") {
-      setSteerMode(true);
-      messageInput.current?.focus();
-    } else if (steerUi.pressAction === "exit_mode") {
-      setSteerMode(false);
-    } else if (steerUi.pressAction === "send_steer") {
-      startSteer();
-    }
-  }
-  function startBtw() {
-    const captured = appManager.captureDraft(id);
-    const trimmed = captured.text.trim();
-    if (
-      btwFlight.current ||
-      uploading ||
-      submitting ||
-      steerBusy ||
-      appManager.isDraftVersionInFlight(id, captured.version) ||
-      !canSendBtw ||
-      !trimmed
-    )
-      return;
-    const flight = {};
-    btwFlight.current = flight;
-    setBtwBusy(true);
-    void appManager
-      .sendBtw(id, trimmed, captured)
-      .catch((e) => {
-        if (isCurrentChat()) Alert.alert("Could not send /btw", String(e));
-      })
-      .finally(() => {
-        if (btwFlight.current === flight) {
-          btwFlight.current = null;
-          setBtwBusy(false);
-        }
-      });
-  }
-  async function submit(captured: ReturnType<typeof appManager.captureDraft>) {
-    assertEndpoint();
-    if (chat?.sessionUnavailable || chat?.localRecovery)
-      throw new Error("Copy your saved text into an available session to send it.");
-    if (!captured.text.trim() && !attachments.length) return;
-    const releaseDraftOperation = appManager.beginDraftOperation(id, captured, "send");
-    try {
-      const targetId = await appManager.resolvePendingCreate(id);
-      assertEndpoint();
-      if (
-        appManager.getNavigationRevision() !== navigationRevision ||
-        appManager.getState().activeSessionId !== targetId
-      )
-        return;
-      const capturedForTarget = targetId === id ? captured : appManager.captureDraft(targetId);
-      const textToSend = capturedForTarget.text;
-      const parsed = !attachments.length ? parseSlash(textToSend) : null;
-      if (parsed && parsed.name) {
-        const { name: rawName, arg } = parsed;
-        if (rawName === "model" && !arg) {
-          if (isCurrentChat()) openSettings();
-          return;
-        }
-        const payload = rawName === "model" ? modelPayload(arg) : null;
-        if (rawName === "model" && payload) {
-          await changeModel(payload);
-        } else if (rawName === "model") {
-          const result: any = await appManager.request("slash.exec", {
-            session_id: targetId,
-            command: textToSend,
-          });
-          assertEndpoint();
-          if (isCurrentChat()) Alert.alert("Command", result.output ?? result.warning ?? "Done");
-        } else if (rawName === "branch" || rawName === "compress") {
-          const result: any = await appManager.mutate(
-            targetId,
-            rawName,
-            arg ? { [rawName === "branch" ? "title" : "focus"]: arg } : {},
-          );
-          assertEndpoint();
-          if (result.branched_session_id && isCurrentChat())
-            await appManager.openSession(result.branched_session_id);
-          if (rawName === "compress" && result.lines && isCurrentChat())
-            Alert.alert(
-              "Compression preview",
-              Array.isArray(result.lines) ? result.lines.join("\n") : String(result.lines),
-            );
-        } else {
-          const directive: any = await appManager.command(targetId, rawName, arg);
-          assertEndpoint();
-          if (directive.type === "send" || directive.type === "skill") {
-            const watch = watchTypedSend(targetId);
-            try {
-              const submission = await appManager.send(targetId, directive.message ?? textToSend);
-              if (submission) watch?.bind(submission);
-              else watch?.close();
-            } catch (error) {
-              watch?.close();
-              throw error;
-            }
-          } else if (directive.type === "prefill") {
-            appManager.replaceCapturedDraft(targetId, capturedForTarget, directive.message ?? "");
-            return;
-          } else if ((directive.type === "exec" || directive.type === "plugin") && isCurrentChat())
-            Alert.alert("Command", directive.output ?? directive.notice ?? "Done");
-          else if (directive.type === "alias") {
-            appManager.replaceCapturedDraft(
-              targetId,
-              capturedForTarget,
-              `/${directive.target ?? ""} ${arg}`.trim(),
-            );
-            return;
-          }
-        }
-        assertEndpoint();
-        appManager.replaceCapturedDraft(targetId, capturedForTarget, "");
-        return;
-      }
-      const watch = watchTypedSend(targetId);
-      try {
-        const submission = await appManager.send(
-          targetId,
-          textToSend,
-          attachments.map(({ path, mime }) => ({ path, mime })),
-        );
-        if (submission) watch?.bind(submission);
-        else watch?.close();
-      } catch (error) {
-        watch?.close();
-        throw error;
-      }
-      assertEndpoint();
-      if (appManager.getState().activeSessionId === targetId)
-        void appManager
-          .setDraftAttachments(
-            targetId,
-            (appManager.getState().chats[targetId]?.draftAttachments ?? []).filter(
-              (item) => !attachments.some((sent) => sent.path === item.path),
-            ),
-          )
-          .catch(() =>
-            Alert.alert("Could not save draft images", "Keep the app open and try again."),
-          );
-    } finally {
-      releaseDraftOperation();
-    }
-  }
+  // The screen draws again for much that does not concern the messages, such as progress and tasks.
+  const timeline = useMemo(
+    () => (
+      <FlatList
+        key={`${endpointEpoch}:${id}`}
+        ref={list}
+        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+        onScrollBeginDrag={() => {
+          findJump.cancel();
+          follow.dragStart();
+          setBottom(false);
+        }}
+        onScrollEndDrag={(event) => {
+          const near = isNearBottom(event.nativeEvent);
+          setBottom(near);
+          follow.dragEnd(findOpenRef.current ? false : near);
+        }}
+        onMomentumScrollBegin={() => follow.momentumStart()}
+        onMomentumScrollEnd={(event) => {
+          const near = isNearBottom(event.nativeEvent);
+          setBottom(near);
+          follow.momentumEnd(findOpenRef.current ? false : near);
+        }}
+        onScrollToIndexFailed={(info) => findJump.missed(info)}
+        data={items}
+        keyExtractor={timelineKey}
+        contentContainerStyle={timelineStyle}
+        ItemSeparatorComponent={TimelineSeparator}
+        keyboardShouldPersistTaps="handled"
+        onLayout={onListSize}
+        onContentSizeChange={onListSize}
+        onScroll={onListScroll}
+        scrollEventThrottle={100}
+        ListHeaderComponent={historyHeader}
+        ListHeaderComponentStyle={items.length ? timelineHeaderStyle : undefined}
+        ListFooterComponent={timelineFooter}
+        ListFooterComponentStyle={timelineFooter ? timelineFooterStyle : undefined}
+        renderItem={renderTimelineItem}
+      />
+    ),
+    [
+      id,
+      endpointEpoch,
+      items,
+      follow,
+      findJump,
+      onListSize,
+      onListScroll,
+      historyHeader,
+      timelineFooter,
+      renderTimelineItem,
+    ],
+  );
   async function changeModel(
     payload: { model: string; provider?: string },
     confirm?: string,
@@ -2120,7 +1688,8 @@ export function ChatScreen() {
     if (settingsScope.current !== scope) return;
     if (result?.status === "confirmation_required" && typeof result.confirm === "string") {
       const ticket = modeConfirmation.current.issue();
-      Alert.alert("Confirm model change", result.message ?? "Apply this model?", [
+      const reason = typeof result.confirm_message === "string" ? result.confirm_message : "";
+      Alert.alert("Confirm model change", reason || "Apply this model?", [
         {
           text: "Cancel",
           style: "cancel",
@@ -2143,13 +1712,13 @@ export function ChatScreen() {
             if (!flight) return;
             setModelBusy(true);
             void changeModel(payload, result.confirm)
-              .catch(() => {
+              .catch((error: unknown) => {
                 if (
                   settingsScope.current === scope &&
                   appManager.getEndpointEpoch() === endpointEpoch &&
                   appManager.getState().activeSessionId === id
                 )
-                  Alert.alert("Could not change model", "Please try again.");
+                  showError("Could not change model", error);
               })
               .finally(() => {
                 if (modeConfirmation.current.finish(flight)) setModelBusy(false);
@@ -2205,16 +1774,13 @@ export function ChatScreen() {
               if (!flight) return;
               setModelBusy(true);
               void applyConversationMode(mode, result.confirm as string)
-                .catch(() => {
+                .catch((error: unknown) => {
                   if (
                     settingsScope.current === scope &&
                     appManager.getEndpointEpoch() === endpointEpoch &&
                     appManager.getState().activeSessionId === id
                   )
-                    Alert.alert(
-                      "Could not change mode",
-                      "Please check pending messages and try again.",
-                    );
+                    showError("Could not change mode", error);
                 })
                 .finally(() => {
                   if (modeConfirmation.current.finish(flight)) setModelBusy(false);
@@ -2227,18 +1793,30 @@ export function ChatScreen() {
       Alert.alert("Mode change queued", `${mode.label} will apply after the current turn.`);
   }
   const usageSummary = chat?.usage ? formatUsage(chat.usage) : "";
+  const subtitle = [
+    archivedTitle !== undefined && "Archived",
+    currentConversationMode(chat?.snapshot?.info),
+    row?.model || chat?.createOptions?.model || "Default model",
+    state.pendingTitle !== undefined && "Saving title…",
+    chat?.running && state.connection === "ready" && "Running",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const copyDraft = () => void Clipboard.setStringAsync(appManager.getState().drafts[id] ?? "");
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior="padding">
       <View
         style={{
           paddingHorizontal: 12,
-          paddingVertical: 10,
-          gap: 8,
+          paddingTop: 10,
+          // The buttons below the title are taller than they look.
+          paddingBottom: isProvisionalSessionId(id) ? 10 : 4,
+          gap: 2,
         }}
       >
         <View style={ui.row}>
           <Pressable
-            accessibilityLabel="Back to sessions"
+            accessibilityLabel="Back to chats"
             accessibilityRole="button"
             onPress={() => appManager.goHome()}
             hitSlop={6}
@@ -2253,21 +1831,24 @@ export function ChatScreen() {
           >
             <Ionicons name="chevron-back" size={24} color={colors.accent} />
           </Pressable>
-          <Pressable style={{ flex: 1 }} onPress={openSettings}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Chat settings for ${displayedTitle || "Chat"}, ${subtitle}`}
+            onPress={openSettings}
+            style={{ flex: 1, minHeight: 48, justifyContent: "center" }}
+          >
             <Text numberOfLines={1} style={[ui.text, { fontWeight: "700", fontSize: 18 }]}>
               {displayedTitle || "Chat"}
             </Text>
             <Text numberOfLines={1} style={ui.muted}>
-              {currentConversationMode(chat?.snapshot?.info)} · {row?.model || "Default model"}
-              {state.pendingTitle !== undefined ? " · Saving title…" : ""}
-              {chat?.running && state.connection === "ready" ? " · Running" : ""} ▾
+              {subtitle} ▾
             </Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Find in chat"
             onPress={() => {
-              cancelFindJump();
+              findJump.cancel();
               findOpenRef.current = true;
               follow.dragStart();
               follow.dragEnd(false);
@@ -2305,81 +1886,13 @@ export function ChatScreen() {
               <Text style={{ color: colors.accent, fontSize: 10 }}>{tasks.length}</Text>
             )}
           </Pressable>
-          {chat?.running && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Stop turn"
-              onPress={() =>
-                void appManager.stop(id).catch((e) => Alert.alert("Could not stop", String(e)))
-              }
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: 24,
-                backgroundColor: colors.surface,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Ionicons name="stop-outline" size={21} color={colors.accent} />
-            </Pressable>
-          )}
         </View>
         {!isProvisionalSessionId(id) && (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Changes"
-              hitSlop={4}
-              onPress={() => {
-                actionHaptic();
-                setChangesOpen(true);
-              }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                minHeight: 36,
-                paddingHorizontal: 12,
-                borderRadius: 18,
-                backgroundColor: colors.surface,
-                borderWidth: 1,
-                borderColor: colors.border,
-              }}
-            >
-              <Ionicons name="git-compare-outline" size={15} color={colors.accent} />
-              <Text style={{ color: colors.text, fontSize: 13, fontWeight: "600" }}>Changes</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Context X-Ray"
-              hitSlop={4}
-              onPress={() => {
-                actionHaptic();
-                setContextOpen(true);
-              }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                minHeight: 36,
-                paddingHorizontal: 12,
-                borderRadius: 18,
-                backgroundColor: colors.surface,
-                borderWidth: 1,
-                borderColor: colors.border,
-                flexShrink: 1,
-              }}
-            >
-              <Ionicons name="pie-chart-outline" size={15} color={colors.lavender} />
-              <Text
-                numberOfLines={1}
-                style={{ color: colors.text, fontSize: 13, fontWeight: "600", flexShrink: 1 }}
-              >
-                {usageSummary ? `Context · ${usageSummary}` : "Context"}
-              </Text>
-            </Pressable>
-          </View>
+          <ChatTools
+            usage={usageSummary}
+            onChanges={() => setChangesOpen(true)}
+            onContext={() => setContextOpen(true)}
+          />
         )}
       </View>
       {findOpen && (
@@ -2391,7 +1904,7 @@ export function ChatScreen() {
               value={findQuery}
               maxLength={120}
               onChangeText={(value) => {
-                cancelFindJump();
+                findJump.cancel();
                 setFindQuery(value);
                 setFindKey(null);
                 setFindError("");
@@ -2433,15 +1946,7 @@ export function ChatScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Close search"
-              onPress={() => {
-                cancelFindJump();
-                findOpenRef.current = false;
-                setFindOpen(false);
-                setFindQuery("");
-                setFindKey(null);
-                setFindError("");
-                follow.position(bottom);
-              }}
+              onPress={closeFind}
               style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
             >
               <Ionicons name="close" size={23} color={colors.muted} />
@@ -2457,136 +1962,118 @@ export function ChatScreen() {
           </Text>
         </View>
       )}
-      {!!chat?.prompts.length && (
-        <Pressable
-          onPress={() => {
-            follow.jump();
-            setBottom(true);
-          }}
-          style={{ backgroundColor: colors.warningSurface, padding: 12 }}
-        >
-          <Text style={{ color: colors.warning, textAlign: "center" }}>
-            Needs your response · View request ↓
-          </Text>
-        </Pressable>
-      )}
-      {state.error && (
-        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
-          <Text style={{ color: colors.warning }}>{state.error}</Text>
-        </Card>
-      )}
-      {!!chat?.createError && (
-        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
-          <Text accessibilityRole="alert" style={{ color: colors.warning }}>
-            Could not start this chat: {chat.createError}
-          </Text>
-          <Button
-            label="Retry starting chat"
-            secondary
-            disabled={state.connection !== "ready"}
-            onPress={() => void appManager.retryCreateSession(id).catch(() => {})}
-          />
-          {!!draft.trim() && (
-            <Button
-              label="Copy draft"
-              secondary
-              onPress={() => void Clipboard.setStringAsync(draft)}
-            />
-          )}
-        </Card>
-      )}
-      {state.historyOpenError && !(chat?.sessionUnavailable || chat?.localRecovery) && (
-        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
-          <Text accessibilityRole="alert" style={{ color: colors.warning }}>
-            Could not load this chat’s history.
-          </Text>
-          <Button
-            label="Retry loading history"
-            secondary
-            disabled={state.connection !== "ready"}
-            onPress={() => void appManager.openSession(id).catch(() => {})}
-          />
-        </Card>
-      )}
-      {(chat?.sessionUnavailable || chat?.localRecovery) && (
-        <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
-          <Text style={{ color: colors.warning }}>
-            {chat?.localRecovery
-              ? "This work is saved on this phone; its session is not in the loaded gateway list."
-              : "This session is no longer available on the gateway. Your saved text is kept on this phone."}
-          </Text>
-          <Button
-            label="Copy draft"
-            secondary
-            onPress={() => void Clipboard.setStringAsync(draft)}
-          />
-        </Card>
-      )}
-      {!(chat?.sessionUnavailable || chat?.localRecovery) &&
-        !chat?.snapshot &&
-        !chat?.messages.length &&
-        state.connection !== "ready" &&
-        !connectionGrace && (
-          <Card>
-            <Text style={ui.muted}>
-              This session's history isn't cached on this phone. Reconnect to Hermes to load it.
+      <Notices>
+        {!!chat?.prompts.length && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Needs your response. View request"
+            onPress={() => {
+              findJump.cancel();
+              follow.jump();
+              setBottom(true);
+            }}
+            style={{
+              backgroundColor: colors.warningSurface,
+              minHeight: 48,
+              justifyContent: "center",
+              paddingHorizontal: 12,
+            }}
+          >
+            <Text style={{ color: colors.warning, textAlign: "center" }}>
+              Needs your response · View request ↓
             </Text>
+          </Pressable>
+        )}
+        {answeredIn === id && !chat?.prompts.length && <NextRequest sessionId={id} />}
+        {state.error && (
+          <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+            <Text style={{ color: colors.warning }}>{state.error}</Text>
           </Card>
         )}
-      {(!!chat?.todos?.length || !!chat?.moaStatus || !!chat?.riskAlerts?.length) && (
-        <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 8 }}>
-          <TodoProgressPill todos={chat?.todos} />
-          <MoaProgressPill moaStatus={chat?.moaStatus} />
-          <RiskAlertBanner
-            riskAlerts={chat?.riskAlerts}
-            onDismiss={(alertId) => appManager.dismissRiskAlert(id, alertId)}
+        {!!chat?.createError && (
+          <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+            <Text accessibilityRole="alert" style={{ color: colors.warning }}>
+              Could not start this chat: {chat.createError}
+            </Text>
+            <Button
+              label="Retry starting chat"
+              secondary
+              disabled={state.connection !== "ready"}
+              onPress={() => void appManager.retryCreateSession(id).catch(() => {})}
+            />
+            {state.unsentText && <Button label="Copy draft" secondary onPress={copyDraft} />}
+            <Button
+              label="Discard chat"
+              secondary
+              onPress={() => {
+                const discard = () =>
+                  void appManager.discardUnstartedChat(id).catch(() => {
+                    // The manager shows the storage error.
+                  });
+                if (!state.unsentText && !attachments.length) return discard();
+                Alert.alert("Discard this chat?", "Its unsent text and images are deleted.", [
+                  { text: "Keep", style: "cancel" },
+                  { text: "Discard", style: "destructive", onPress: discard },
+                ]);
+              }}
+            />
+          </Card>
+        )}
+        {state.historyOpenError && !(chat?.sessionUnavailable || chat?.localRecovery) && (
+          <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+            <Text accessibilityRole="alert" style={{ color: colors.warning }}>
+              Could not load this chat’s history.
+            </Text>
+            <Button
+              label="Retry loading history"
+              secondary
+              disabled={state.connection !== "ready"}
+              onPress={() => void appManager.openSession(id).catch(() => {})}
+            />
+          </Card>
+        )}
+        {(chat?.sessionUnavailable || chat?.localRecovery) && (
+          <Card style={{ borderColor: colors.warning, borderWidth: 1 }}>
+            <Text style={{ color: colors.warning }}>
+              {chat?.localRecovery
+                ? "This work is saved on this phone, but Hermes does not list its chat."
+                : "This chat is no longer available on the gateway. Your saved text is kept on this phone."}
+            </Text>
+            <Button label="Copy draft" secondary onPress={copyDraft} />
+          </Card>
+        )}
+        {!(chat?.sessionUnavailable || chat?.localRecovery || isProvisionalSessionId(id)) &&
+          !chat?.snapshot &&
+          !chat?.messages.length &&
+          state.connection !== "ready" &&
+          !connectionGrace && (
+            <Card>
+              <Text style={ui.muted}>
+                This chat's history isn't cached on this phone. Reconnect to Hermes to load it.
+              </Text>
+            </Card>
+          )}
+        {(!!chat?.todos?.length || !!chat?.moaStatus || !!chat?.riskAlerts?.length) && (
+          <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 8 }}>
+            <TodoProgressPill todos={chat?.todos} />
+            <MoaProgressPill moaStatus={chat?.moaStatus} />
+            <RiskAlertBanner
+              riskAlerts={chat?.riskAlerts}
+              onDismiss={(alertId) => appManager.dismissRiskAlert(id, alertId)}
+            />
+          </View>
+        )}
+        <View style={{ paddingHorizontal: 12 }}>
+          <DisplayPeekCard
+            sessionId={id}
+            endpointEpoch={endpointEpoch}
+            active={state.connection === "ready" && !isProvisionalSessionId(id)}
           />
         </View>
-      )}
-      <View style={{ paddingHorizontal: 12 }}>
-        <DisplayPeekCard
-          sessionId={id}
-          endpointEpoch={endpointEpoch}
-          active={state.connection === "ready" && !isProvisionalSessionId(id)}
-        />
-      </View>
-      <View style={{ flex: 1 }}>
-        <FlatList
-          key={`${endpointEpoch}:${id}`}
-          ref={list}
-          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-          onScrollBeginDrag={() => {
-            cancelFindJump();
-            follow.dragStart();
-            setBottom(false);
-          }}
-          onScrollEndDrag={(event) => {
-            const near = isNearBottom(event.nativeEvent);
-            setBottom(near);
-            follow.dragEnd(findOpenRef.current ? false : near);
-          }}
-          onMomentumScrollBegin={() => follow.momentumStart()}
-          onMomentumScrollEnd={(event) => {
-            const near = isNearBottom(event.nativeEvent);
-            setBottom(near);
-            follow.momentumEnd(findOpenRef.current ? false : near);
-          }}
-          onScrollToIndexFailed={onSearchJumpFailed}
-          data={items}
-          keyExtractor={timelineKey}
-          contentContainerStyle={timelineStyle}
-          ItemSeparatorComponent={TimelineSeparator}
-          keyboardShouldPersistTaps="handled"
-          onLayout={onListSize}
-          onContentSizeChange={onListSize}
-          onScroll={onListScroll}
-          scrollEventThrottle={100}
-          ListHeaderComponent={historyHeader}
-          ListHeaderComponentStyle={items.length ? timelineHeaderStyle : undefined}
-          ListFooterComponent={timelineFooter}
-          ListFooterComponentStyle={timelineFooter ? timelineFooterStyle : undefined}
-          renderItem={renderTimelineItem}
-        />
+      </Notices>
+      {/* A third of the space at least. The notices on both sides shrink, and the input is capped. */}
+      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: "34%" }} testID="chat-messages">
+        <MessageLinks chatId={id}>{timeline}</MessageLinks>
         {!items.length &&
           (!!chat?.snapshot || !!chat?.creating) &&
           !state.historyOpenError &&
@@ -2616,6 +2103,8 @@ export function ChatScreen() {
           )}
         {!bottom && !findOpen && (
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Jump to latest"
             onPress={() => {
               setBottom(true);
               follow.jump();
@@ -2624,472 +2113,46 @@ export function ChatScreen() {
               position: "absolute",
               bottom: 12,
               alignSelf: "center",
-              padding: 9,
+              minHeight: 48,
+              justifyContent: "center",
+              paddingHorizontal: 16,
               backgroundColor: colors.raised,
-              borderRadius: 20,
+              borderRadius: 24,
             }}
           >
             <Text style={{ color: colors.accent }}>↓ Jump to latest</Text>
           </Pressable>
         )}
       </View>
-      <View
-        style={{
-          padding: 12,
-          gap: 8,
-        }}
-      >
-        <BtwReplyDrawer
-          btwReplies={chat?.btwReplies}
-          onDismiss={(replyId) => appManager.dismissBtw(id, replyId)}
-        />
-        {(status || chat?.running || btwBusy || steerBusy) && (
-          <View
-            accessibilityLiveRegion="polite"
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 10,
-              paddingHorizontal: 8,
-              paddingVertical: 5,
-            }}
-          >
-            {status &&
-              (status.spinning ? (
-                <ActivityIndicator size="small" color={colors.accent} />
-              ) : (
-                <Ionicons
-                  name="sparkles"
-                  size={17}
-                  color={status.tone === "warning" ? colors.warning : colors.accent}
-                />
-              ))}
-            <View style={{ flex: 1 }}>
-              {status && (
-                <>
-                  <Text
-                    style={{
-                      color: status.tone === "warning" ? colors.warning : colors.accent,
-                      fontSize: 13,
-                      fontWeight: "700",
-                    }}
-                  >
-                    {status.label}
-                  </Text>
-                  {!!status.detail && (
-                    <Text style={[ui.muted, { fontSize: 12 }]}>{status.detail}</Text>
-                  )}
-                </>
-              )}
-            </View>
-            {state.connection !== "ready" &&
-              state.connection !== "auth-failed" &&
-              state.connection !== "incompatible" &&
-              !connectionGrace && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Retry connection"
-                  onPress={() => void appManager.retryConnection()}
-                  style={{
-                    minWidth: 44,
-                    minHeight: 44,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Text style={{ color: colors.accent, fontWeight: "700" }}>Retry</Text>
-                </Pressable>
-              )}
-            {(canSendBtw || btwBusy) && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={
-                  btwBusy ? "Asking side question" : "Ask non-blocking side question with /btw"
-                }
-                disabled={btwBusy || !canSendBtw}
-                onPress={startBtw}
-                style={{
-                  minHeight: 40,
-                  paddingHorizontal: 12,
-                  borderRadius: 16,
-                  backgroundColor: colors.lavenderSurface,
-                  borderColor: colors.lavender,
-                  borderWidth: 1,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  opacity: btwBusy ? 0.65 : 1,
-                }}
-              >
-                <Text style={{ color: colors.lavender, fontSize: 13, fontWeight: "700" }}>
-                  {btwBusy ? "Asking /btw…" : "BTW"}
-                </Text>
-              </Pressable>
-            )}
-            {steerUi.visible && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={steerUi.accessibilityLabel}
-                accessibilityState={{
-                  selected: steerUi.modeActive,
-                  busy: steerBusy,
-                  disabled: steerUi.disabled,
-                }}
-                disabled={steerUi.disabled}
-                onPress={handleSteerPress}
-                style={{
-                  minHeight: 48,
-                  justifyContent: "center",
-                  opacity: steerUi.disabled ? 0.55 : 1,
-                }}
-              >
-                <View
-                  style={
-                    steerUi.modeActive || steerBusy
-                      ? {
-                          paddingHorizontal: 12,
-                          paddingVertical: 8,
-                          borderRadius: 16,
-                          backgroundColor: colors.accentSurface,
-                          borderColor: colors.accent,
-                          borderWidth: 1,
-                        }
-                      : { paddingHorizontal: 10 }
-                  }
-                >
-                  <Text
-                    style={{
-                      color: colors.accent,
-                      fontSize: steerUi.modeActive || steerBusy ? 13 : undefined,
-                      fontWeight: steerUi.modeActive || steerBusy ? "700" : undefined,
-                    }}
-                  >
-                    {steerUi.label}
-                  </Text>
-                </View>
-              </Pressable>
-            )}
-          </View>
-        )}
-
-        {sessionOutbox
-          .filter((item) => item.error)
-          .map((item) => (
-            <Card key={item.submission_id} style={{ borderColor: colors.warning, borderWidth: 1 }}>
-              <Text style={{ color: colors.warning }}>Message not sent: {item.error}</Text>
-              <Text numberOfLines={2} style={ui.muted}>
-                {item.text || "(Image message)"}
-              </Text>
-              {!!item.attachments?.length && (
-                <Text style={ui.muted}>{item.attachments.length} image attachment(s)</Text>
-              )}
-              <View style={[ui.row, { flexWrap: "wrap" }]}>
-                <Button
-                  label="Copy message"
-                  secondary
-                  onPress={() => void Clipboard.setStringAsync(item.text)}
-                />
-                <Button
-                  label="Retry"
-                  secondary
-                  disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
-                  onPress={() =>
-                    void appManager
-                      .retryOutbox(item.submission_id)
-                      .catch((e) => Alert.alert("Retry failed", String(e)))
-                  }
-                />
-                <Button
-                  label="Discard"
-                  secondary
-                  onPress={() =>
-                    void appManager
-                      .discardOutbox(item.submission_id)
-                      .catch((e) => Alert.alert("Discard failed", String(e)))
-                  }
-                />
-              </View>
-            </Card>
-          ))}
-        {sessionQueuedEdits
-          .filter((edit) => edit.error)
-          .map((edit) => (
-            <Card key={edit.submission_id} style={{ borderColor: colors.warning, borderWidth: 1 }}>
-              <Text style={{ color: colors.warning }}>Queued edit failed: {edit.error}</Text>
-              <Text numberOfLines={2} style={ui.muted}>
-                {edit.text}
-              </Text>
-              <View style={ui.row}>
-                <Button
-                  label="Copy edit"
-                  secondary
-                  onPress={() => void Clipboard.setStringAsync(edit.text)}
-                />
-                <Button
-                  label="Retry"
-                  secondary
-                  disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
-                  onPress={() =>
-                    void appManager
-                      .retryQueuedEdit(edit.submission_id)
-                      .catch((e) => Alert.alert("Retry failed", String(e)))
-                  }
-                />
-                <Button
-                  label="Discard"
-                  secondary
-                  onPress={() =>
-                    void appManager
-                      .discardQueuedEdit(edit.submission_id)
-                      .catch((e) => Alert.alert("Discard failed", String(e)))
-                  }
-                />
-              </View>
-            </Card>
-          ))}
-        {[...waitingPrompts(chat?.pending ?? []), ...unknownPrompts(chat?.pending ?? [])].map(
-          (p, i) => {
-            const q = obj(p),
-              admission = String(q.admission_id ?? "");
-            return (
-              <View key={i} style={[ui.row, { flexWrap: "wrap" }]}>
-                <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
-                  {q.status === "unknown" ? "Delivery uncertain" : "Queued"}: {text(q)}
-                </Text>
-                {q.status === "unknown" && (
-                  <Pressable
-                    onPress={() =>
-                      void appManager
-                        .request("prompt.resolve_unknown", {
-                          session_id: id,
-                          admission_id: admission,
-                          execution_generation:
-                            q.execution_generation ?? chat?.snapshot?.execution_generation,
-                        })
-                        .catch((e) => Alert.alert("Could not resolve prompt", String(e)))
-                    }
-                  >
-                    <Text style={{ color: colors.warning }}>Discard unknown</Text>
-                  </Pressable>
-                )}
-                {q.status === "queued" && (
-                  <>
-                    <Pressable
-                      onPress={() => {
-                        const captured = appManager.captureDraft(id),
-                          replacement = text(q);
-                        const apply = () =>
-                          appManager.replaceCapturedDraft(id, captured, replacement);
-                        if (captured.text.length && captured.text !== replacement)
-                          Alert.alert(
-                            "Replace your draft?",
-                            "Opening this queued message will replace your current draft.",
-                            [
-                              { text: "Cancel", style: "cancel" },
-                              { text: "Replace draft", onPress: apply },
-                            ],
-                          );
-                        else apply();
-                      }}
-                    >
-                      <Text style={{ color: colors.accent }}>Edit</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => {
-                        const captured = appManager.captureDraft(id);
-                        void appManager
-                          .replaceQueued(id, admission, captured.text)
-                          .then(() => {
-                            assertEndpoint();
-                            appManager.replaceCapturedDraft(id, captured, "");
-                          })
-                          .catch((e) => Alert.alert("Could not replace", String(e)));
-                      }}
-                    >
-                      <Text style={{ color: colors.accent }}>Replace</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() =>
-                        void appManager
-                          .steerQueued(id, admission)
-                          .catch((e) => Alert.alert("Could not steer", formatSteerError(e)))
-                      }
-                    >
-                      <Text style={{ color: colors.accent }}>Steer</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() =>
-                        void appManager
-                          .cancelQueued(id, admission)
-                          .catch((e) => Alert.alert("Could not cancel", String(e)))
-                      }
-                    >
-                      <Text style={{ color: colors.warning }}>Cancel</Text>
-                    </Pressable>
-                  </>
-                )}
-              </View>
-            );
-          },
-        )}
-        {!!attachments.length && (
-          <ScrollView horizontal>
-            {attachments.map((a, i) => (
-              <Pressable
-                key={a.path}
-                accessibilityLabel="Remove attachment"
-                onPress={() => setAttachments((old) => old.filter((_, n) => n !== i))}
-              >
-                <Image
-                  source={{ uri: a.uri }}
-                  style={{
-                    width: 60,
-                    height: 60,
-                    borderRadius: 10,
-                    marginRight: 8,
-                  }}
-                />
-                <Text style={ui.muted}>Remove</Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        )}
-        {!!suggestions.length && (
-          <View style={[ui.row, { flexWrap: "wrap" }]}>
-            {suggestions.map((s) => (
-              <Pressable
-                key={s}
-                onPress={() => appManager.setDraft(id, s.startsWith("/") ? `${s} ` : `/${s} `)}
-              >
-                <Text style={{ color: colors.accent }}>{s}</Text>
-              </Pressable>
-            ))}
-          </View>
-        )}
-        <View>
-          <TypedReplyAudio
-            playback={speechOwner.playback}
-            leaseRef={typedLease}
-            fallbackFocus={addImageButton}
-          />
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "flex-end",
-              backgroundColor: colors.surface,
-              borderRadius: 28,
-              borderWidth: 1,
-              borderColor: steerUi.modeActive ? colors.accent : "transparent",
-              minHeight: 58,
-              paddingHorizontal: 4,
-              paddingVertical: 5,
-            }}
-          >
-            <Pressable
-              ref={addImageButton}
-              accessibilityRole="button"
-              accessibilityLabel="Add image"
-              disabled={uploading || !!(chat?.sessionUnavailable || chat?.localRecovery)}
-              onPress={() =>
-                Alert.alert("Add image", "Choose a source", [
-                  { text: "Cancel", style: "cancel" },
-                  {
-                    text: "Camera",
-                    onPress: () =>
-                      void attach(true).catch((e) =>
-                        Alert.alert("Could not attach image", String(e)),
-                      ),
-                  },
-                  {
-                    text: "Photos",
-                    onPress: () =>
-                      void attach(false).catch((e) =>
-                        Alert.alert("Could not attach image", String(e)),
-                      ),
-                  },
-                ])
-              }
-              style={{
-                width: 48,
-                height: 48,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: uploading || chat?.sessionUnavailable || chat?.localRecovery ? 0.4 : 1,
-              }}
-            >
-              <Ionicons name="add" size={26} color={colors.accent} />
-            </Pressable>
-            <MessageInput
-              key={`${endpointEpoch}:${id}`}
-              inputRef={messageInput}
-              value={draft}
-              placeholder={steerUi.placeholder}
-              onChangeText={(t) => appManager.setDraft(id, t)}
-            />
-            {composerActions(draft, attachments.length).showVoice && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Talk in this chat"
-                disabled={!!(chat?.sessionUnavailable || chat?.localRecovery)}
-                onPress={() => openVoice()}
-                style={{
-                  width: 48,
-                  height: 48,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  opacity: chat?.sessionUnavailable || chat?.localRecovery ? 0.4 : 1,
-                }}
-              >
-                <Ionicons name="pulse-outline" size={22} color={colors.accent} />
-              </Pressable>
-            )}
-            {composerActions(draft, attachments.length).showSend && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={steerUi.composerSubmitLabel}
-                disabled={
-                  uploading ||
-                  submitting ||
-                  steerBusy ||
-                  draftVersionInFlight ||
-                  !!(chat?.sessionUnavailable || chat?.localRecovery) ||
-                  (!draft.trim() && !attachments.length)
-                }
-                onPress={steerUi.composerSubmitAction === "steer" ? startSteer : startSubmit}
-                style={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: 24,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: colors.accent,
-                  opacity:
-                    uploading ||
-                    submitting ||
-                    steerBusy ||
-                    draftVersionInFlight ||
-                    chat?.sessionUnavailable ||
-                    chat?.localRecovery ||
-                    (!draft.trim() && !attachments.length)
-                      ? 0.4
-                      : 1,
-                }}
-              >
-                <Ionicons
-                  name={steerUi.composerSubmitAction === "steer" ? "return-up-forward" : "send"}
-                  size={21}
-                  color={colors.ink}
-                />
-              </Pressable>
-            )}
-          </View>
-        </View>
-      </View>
+      <ChatComposer
+        id={id}
+        endpointEpoch={endpointEpoch}
+        navigationRevision={navigationRevision}
+        chat={chat}
+        connectionGrace={connectionGrace}
+        attachments={attachments}
+        setAttachments={setAttachments}
+        cancelUpload={cancelUpload}
+        attach={attach}
+        attachFile={attachFile}
+        isCurrentChat={isCurrentChat}
+        openSettings={openSettings}
+        changeModel={changeModel}
+        watchTypedSend={watchTypedSend}
+        takeBack={takeBack}
+        openVoice={() => openVoice()}
+        speechOwner={speechOwner}
+        typedLease={typedLease}
+        onSetup={onSetup}
+      />
       <MessageActionSheet
         key={`${endpointEpoch}:${id}:${navigationRevision}`}
         target={actionTarget}
         onClose={() => setActionTarget(null)}
         onQuote={onQuote}
-        onRead={onReadReply}
+        onRead={openVoice}
+        turn={turnOf(lastTurn, actionTarget?.rowId)}
+        onTakeBack={takeBack}
         isCurrent={isCurrentChat}
       />
       <TaskTray
@@ -3288,6 +2351,7 @@ export function ChatScreen() {
         endpointEpoch={endpointEpoch}
         onClose={() => setContextOpen(false)}
       />
+      {deliveriesOpen && <DeliverySheet sessionId={id} onClose={() => setDeliveriesOpen(false)} />}
       <Sheet
         visible={settings}
         title="Chat settings"
@@ -3301,6 +2365,14 @@ export function ChatScreen() {
           {!!chat?.usage && !!formatUsage(chat.usage) && (
             <Text style={ui.muted}>{formatUsage(chat.usage)}</Text>
           )}
+          <Button
+            label="Delivery history"
+            secondary
+            onPress={() => {
+              closeSettings();
+              setDeliveriesOpen(true);
+            }}
+          />
           {(chat?.localMessages ?? []).some((message) => message.status === "completed") && (
             <>
               <Button
@@ -3321,7 +2393,7 @@ export function ChatScreen() {
           )}
           {(chat?.draftAlternatives ?? []).map((aliasId) => (
             <Card key={aliasId}>
-              <Text style={ui.text}>Another saved draft for this session</Text>
+              <Text style={ui.text}>Another saved draft for this chat</Text>
               <Text selectable style={ui.muted}>
                 {aliasDrafts[aliasId] ?? ""}
               </Text>
@@ -3333,7 +2405,7 @@ export function ChatScreen() {
                     assertEndpoint();
                     appManager.swapAliasDraft(id, aliasId);
                   } catch (e) {
-                    Alert.alert("Could not restore draft", String(e));
+                    showError("Could not restore draft", e);
                   }
                 }}
               />
@@ -3348,18 +2420,19 @@ export function ChatScreen() {
             <Text style={[ui.text, { flex: 1 }]}>Show reasoning and tool activity</Text>
             <Switch
               accessibilityLabel="Show reasoning and tool activity"
+              style={ui.switch}
               value={showActivity}
               onValueChange={(value) => {
                 try {
                   setShowActivity(value);
                 } catch (e) {
-                  Alert.alert("Could not save setting", String(e));
+                  showError("Could not save setting", e);
                 }
               }}
             />
           </View>
           <TextInput
-            accessibilityLabel="Session title"
+            accessibilityLabel="Chat title"
             value={title}
             onChangeText={setTitle}
             placeholder="Title"
@@ -3375,13 +2448,13 @@ export function ChatScreen() {
               closeSettings();
               void appManager.mutate(id, "rename", { title: title.trim() }).catch((error) => {
                 if (appManager.getEndpointEpoch() === endpointEpoch)
-                  Alert.alert(
-                    "Could not rename session",
-                    error instanceof Error ? error.message : "Please try again.",
-                  );
+                  showError("Could not rename chat", error);
               });
             }}
           />
+          {!isProvisionalSessionId(id) && (
+            <ExportChat key={id} sessionId={id} title={displayedTitle ?? ""} />
+          )}
           <Text style={ui.label}>Conversation mode</Text>
           <Text style={ui.muted}>
             Current: {currentConversationMode(chat?.snapshot?.info)}. Modes apply to this shared
@@ -3402,18 +2475,13 @@ export function ChatScreen() {
                   if (!flight) return;
                   setModelBusy(true);
                   void applyConversationMode(mode)
-                    .catch(() => {
+                    .catch((error: unknown) => {
                       if (
                         settingsScope.current === scope &&
                         appManager.getEndpointEpoch() === endpointEpoch &&
                         appManager.getState().activeSessionId === id
                       )
-                        Alert.alert(
-                          "Could not change mode",
-                          appManager.getState().outbox.some((item) => item.session_id === id)
-                            ? "Wait for pending messages to be admitted before changing mode."
-                            : "Please check the connection and try again.",
-                        );
+                        showError("Could not change mode", error);
                     })
                     .finally(() => {
                       if (modeConfirmation.current.finish(flight)) setModelBusy(false);
@@ -3458,16 +2526,13 @@ export function ChatScreen() {
                 model: model.model,
                 ...(model.provider ? { provider: model.provider } : {}),
               })
-                .catch(() => {
+                .catch((error: unknown) => {
                   if (
                     settingsScope.current === scope &&
                     appManager.getEndpointEpoch() === endpointEpoch &&
                     appManager.getState().activeSessionId === id
                   )
-                    Alert.alert(
-                      "Could not change model",
-                      "Please check the connection and try again.",
-                    );
+                    showError("Could not change model", error);
                 })
                 .finally(() => {
                   if (modeConfirmation.current.finish(flight)) setModelBusy(false);

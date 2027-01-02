@@ -1,6 +1,5 @@
 package net.taild39a23.hermesmobile.missioncontrol
 
-import java.security.MessageDigest
 
 /**
  * Privacy-preserving mission-control summary persisted for the home-screen widget
@@ -25,6 +24,10 @@ data class MissionControlSnapshot(
     val ageMs = (nowMs - updatedAtMs).coerceAtLeast(0L)
     return ageMs >= STALE_THRESHOLD_MS
   }
+
+  /** When a status that nobody repeats starts to count as old. Null when it already does. */
+  fun staleAtMs(nowMs: Long = System.currentTimeMillis()): Long? =
+    if (updatedAtMs <= 0L || isStale(nowMs)) null else updatedAtMs + STALE_THRESHOLD_MS
 
   fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean =
     !isStale(nowMs) && (runningCount > 0 || attentionCount > 0)
@@ -53,9 +56,14 @@ data class MissionControlSnapshot(
     return if (age.isNotEmpty()) "Last known · $age" else "Last known"
   }
 
-  fun formatWidgetHeadline(nowMs: Long = System.currentTimeMillis()): String {
+  /** The widget can stay as it is for half an hour, which would make an age in minutes wrong. */
+  private fun staleWidgetPrefix(nowMs: Long, clock: (Long) -> String): String =
+    if (updatedAtMs > 0L && nowMs - updatedAtMs < DAY_MS) "Last known at ${clock(updatedAtMs)}" else stalePrefix(nowMs)
+
+  /** [clock] writes a time of day. The status names its time, because Android draws a widget rarely. */
+  fun formatWidgetHeadline(nowMs: Long = System.currentTimeMillis(), clock: (Long) -> String): String {
     if (isStale(nowMs)) {
-      val prefix = stalePrefix(nowMs)
+      val prefix = staleWidgetPrefix(nowMs, clock)
       return when {
         showTitles && headline.isNotEmpty() -> "$prefix · $headline"
         attentionCount == 1 -> "$prefix · 1 needed attention"
@@ -79,8 +87,12 @@ data class MissionControlSnapshot(
     }
   }
 
-  fun formatWidgetSubtitle(nowMs: Long = System.currentTimeMillis()): String {
-    val statusLead = if (isStale(nowMs)) stalePrefix(nowMs) else connectionLabel()
+  fun formatWidgetSubtitle(nowMs: Long = System.currentTimeMillis(), clock: (Long) -> String): String {
+    val statusLead = when {
+      isStale(nowMs) -> staleWidgetPrefix(nowMs, clock)
+      updatedAtMs > 0L -> "${connectionLabel()} at ${clock(updatedAtMs)}"
+      else -> connectionLabel()
+    }
     val parts = mutableListOf(statusLead)
     if (runningCount > 0) {
       parts.add("$runningCount running")
@@ -125,6 +137,7 @@ data class MissionControlSnapshot(
     const val PREFS_NAME = "hermes_mission_control"
     const val MAX_HEADLINE_LENGTH = 96
     const val STALE_THRESHOLD_MS = 15L * 60L * 1000L
+    private const val DAY_MS = 24L * 60L * 60L * 1000L
 
     const val CONNECTION_ONLINE = "online"
     const val CONNECTION_RECONNECTING = "reconnecting"
@@ -144,7 +157,6 @@ data class MissionControlSnapshot(
     const val KEY_SHOW_TITLES = "show_titles"
     const val KEY_SNAPSHOT_EPOCH = "snapshot_epoch"
     const val KEY_CLEARED = "cleared"
-    const val KEY_ORIGIN_HASH = "origin_hash"
 
     private val CONTROL_CHARS = Regex("[\\u0000-\\u001F\\u007F-\\u009F]+")
     private val WHITESPACE = Regex("\\s+")
@@ -239,22 +251,12 @@ internal data class SnapshotStoreState(
   val snapshot: MissionControlSnapshot = MissionControlSnapshot.EMPTY,
   val highWaterEpoch: Long = 0L,
   val cleared: Boolean = false,
-  val originHash: String = "",
 )
 
 internal object SnapshotStoreFence {
-  fun hashOrigin(origin: String?): String {
-    val normalized = origin?.trim().orEmpty()
-    if (normalized.isEmpty()) return ""
-    return MessageDigest.getInstance("SHA-256")
-      .digest(normalized.toByteArray(Charsets.UTF_8))
-      .joinToString("") { "%02x".format(it) }
-  }
-
   fun applyWrite(
     current: SnapshotStoreState,
     incoming: MissionControlSnapshot,
-    origin: String? = null,
   ): SnapshotStoreState? {
     val clean = MissionControlSnapshot.sanitize(
       runningCount = incoming.runningCount,
@@ -276,7 +278,6 @@ internal object SnapshotStoreFence {
         snapshot = clean,
         highWaterEpoch = incomingEpoch,
         cleared = false,
-        originHash = hashOrigin(origin),
       )
     }
     if (current.highWaterEpoch > 0L) return null
@@ -284,14 +285,12 @@ internal object SnapshotStoreFence {
       snapshot = clean,
       highWaterEpoch = 0L,
       cleared = false,
-      originHash = hashOrigin(origin),
     )
   }
 
   fun applyClear(
     current: SnapshotStoreState,
     snapshotEpoch: Long? = null,
-    origin: String? = null,
   ): SnapshotStoreState? {
     val incomingEpoch = snapshotEpoch?.takeIf { it > 0L }
     if (incomingEpoch != null) {
@@ -300,14 +299,12 @@ internal object SnapshotStoreFence {
         snapshot = MissionControlSnapshot.EMPTY,
         highWaterEpoch = incomingEpoch,
         cleared = true,
-        originHash = hashOrigin(origin),
       )
     }
     return SnapshotStoreState(
       snapshot = MissionControlSnapshot.EMPTY,
       highWaterEpoch = current.highWaterEpoch,
       cleared = true,
-      originHash = if (origin.isNullOrBlank()) current.originHash else hashOrigin(origin),
     )
   }
 }

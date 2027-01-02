@@ -105,7 +105,7 @@ describe("sinceYouLeft", () => {
       formatTime: fixedFormatTime,
     });
 
-    expect(model.headerText).toBe("Since T+10m · 1 of 2 sessions checked");
+    expect(model.headerText).toBe("Since T+10m · 1 of 2 chats checked");
     expect(model.hasGap).toBe(true);
     expect(model.canShowAllClear).toBe(false);
     expect(model.sections.map((s) => s.id)).toEqual([
@@ -182,7 +182,7 @@ describe("sinceYouLeft", () => {
       formatTime: fixedFormatTime,
     });
 
-    expect(model.headerText).toBe("First check · 1 of 1 sessions checked");
+    expect(model.headerText).toBe("First check · 1 of 1 chats checked");
     expect(model.sections.find((s) => s.id === "needs_you")?.items).toHaveLength(1);
     // Unverified fleet item routes to Open chat instead of blind Review
     expect(model.sections.find((s) => s.id === "needs_you")?.items[0].actionKind).toBe("open_chat");

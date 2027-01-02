@@ -1,5 +1,6 @@
 import type { OpsProcess } from "../state/opsStore";
 import type { PendingGroupApproval } from "../state/projectsStore";
+import { describeError } from "./describeError";
 
 export interface SessionStopConfirmation {
   title: string;
@@ -11,7 +12,7 @@ export interface SessionStopConfirmation {
 
 export function formatSessionLabel(sessionId: string, sessionTitle?: string): string {
   const cleanTitle = sessionTitle?.trim();
-  return cleanTitle && cleanTitle !== sessionId ? `${cleanTitle} (${sessionId})` : sessionId;
+  return `${cleanTitle && cleanTitle !== sessionId ? cleanTitle : "Untitled chat"} (${sessionId})`;
 }
 
 export function buildSessionStopConfirmation(
@@ -33,23 +34,23 @@ export function buildSessionStopConfirmation(
   });
 
   const lines = [
-    `Stop all background processes in session ${sessionDisplay}?`,
+    `Stop all background processes in ${sessionDisplay}?`,
     "",
-    `Known commands in this session (${commands.length}):`,
+    `Known commands in this chat (${commands.length}):`,
     ...commands.map((line) => `• ${line}`),
   ];
 
   if (options.inventoryPartial || options.stale) {
     lines.push(
       "",
-      "Inventory notice: Process list is partial or stale — additional unlisted processes in this session may also be stopped.",
+      "This list may be incomplete. Processes of this chat that are not in it stop too.",
     );
   }
 
   return {
-    title: "Stop session processes?",
+    title: "Stop the processes of this chat?",
     message: lines.join("\n"),
-    confirmLabel: "Stop session processes",
+    confirmLabel: "Stop chat processes",
     sessionDisplay,
     commands,
   };
@@ -77,11 +78,6 @@ export function formatRoomActionPreview(item: PendingGroupApproval): string | nu
 
 export function formatCronToggleError(error: unknown, targetEnabled: boolean): string {
   const verb = targetEnabled ? "resume" : "pause";
-  const reason =
-    error instanceof Error && error.message.trim().length > 0
-      ? error.message.trim()
-      : typeof error === "string" && error.trim().length > 0
-        ? error.trim()
-        : "Gateway request failed";
+  const reason = describeError(error, "Gateway request failed");
   return `Could not ${verb}: ${reason}`;
 }

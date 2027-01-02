@@ -26,7 +26,8 @@ reconstruct the exact completed response. Revision and generation conflicts get 
 with fresh fences and the original request ID. The ignored evidence includes the 64×64
 red-left and blue-right image, its SHA-256 and the response. The check requires a two-key JSON
 object with those exact color associations. Failures exit nonzero. The archived fixture and
-uploaded image remain on the gateway. A failure before the archive step can leave an open fixture.
+uploaded image remain on the gateway. The fixture is also archived when the check fails or is stopped
+with Ctrl+C. If that does not work, the `cleanup` line has its session ID, for archiving by hand.
 
 ## Attended Desktop handoff
 

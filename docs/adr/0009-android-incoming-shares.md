@@ -19,8 +19,15 @@ gateway defaults. Add the content to the selected session's existing draft only 
 chooses Add to draft; submission remains a separate action. Plain text can be drafted offline;
 images first use the existing gateway image-upload route.
 
-Validate content URIs, MIME types and image signatures. Bound text to 100,000 characters, each image
-to 25 MiB, a share to 10 images and 100 MiB, and committed inbox entries to 20. Use a 15-second
+Since December 2026 the inbox also takes PDFs, text files and JSON files. The sheet shows the name, the
+size and the start of a text. **Copy to PC and add to draft** uploads the file and attaches it to the
+chosen chat, and the draft then names the copy on the PC. The same path serves **File from this phone** in the composer,
+which takes any type of file, because there the owner picks it and Hermes only stores it.
+
+Validate content URIs, MIME types and image signatures. Refuse an address of this app's own files, except a
+chat that was shared as a file, because only this app could read them for the other app. A PDF must have the mark of one, and a text no
+zero bytes unless it is UTF-16. Bound text to 100,000 characters, each image to 25 MiB, each document to
+the 16 MiB that Hermes takes, a share to 10 files and 100 MiB, and committed inbox entries to 20. Use a 15-second
 whole-share provider deadline and at most two daemon provider workers. The aggregate native inbox
 image-copy budget is 240 MiB, including retained and in-progress copies. Writes leave a 64 MiB
 free-space reserve. A timed-out provider's reservation remains charged until it closes staging
@@ -32,9 +39,14 @@ reconciliation, and require an oversized merged draft to be reduced before sendi
 
 Relying on the sender's temporary URI grant after navigation or process death can lose access.
 Automatically choosing a conversation or sending incoming content would bypass the owner's review.
-Pretending that PDF or arbitrary file uploads work would exceed the verified image-only submit path.
+The first version took no documents, because the verified submit path had only images. Hermes now has an
+upload for files, which its own web app uses.
 
 ## Consequences
+
+Hermes keeps a file that is attached, also when the draft is discarded and no message uses it. An upload
+that was cut off or cancelled before it was attached goes after seven days. If a second image or file of a share fails,
+another try copies only what is missing, unless the app was closed in between.
 
 Independent draft preview copies use the app cache and are outside the native inbox budget.
 Android may evict those copies. Uploaded attachment references remain in the saved draft.

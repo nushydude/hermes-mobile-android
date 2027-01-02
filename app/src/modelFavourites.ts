@@ -1,29 +1,15 @@
-import { useSyncExternalStore } from "react";
-import { readPreference, writePreference } from "./preferenceDatabase";
+import { preference } from "./preferences";
 import { modelFavouriteKey, parseModelFavourites } from "./components/modelFavouriteCore";
 export { modelFavouriteKey } from "./components/modelFavouriteCore";
-let favourites = parseModelFavourites(readPreference("model_favourites"));
-const listeners = new Set<() => void>();
-export function useModelFavourites() {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    () => favourites,
-    () => favourites,
-  );
-}
+
+const favourites = preference("model_favourites", parseModelFavourites, JSON.stringify);
+export const useModelFavourites = favourites.use;
 export function toggleModelFavourite(choice: { provider: string; model: string }) {
+  // Saving a changed default would replace the list that could not be read.
+  if (!favourites.isKnown()) throw Error("Your favourites could not be read. Try again.");
   const key = modelFavouriteKey(choice);
-  if (!favourites.includes(key) && favourites.length >= 100)
+  const saved = favourites.get();
+  if (!saved.includes(key) && saved.length >= 100)
     throw Error("You can save up to 100 favourite models.");
-  const next = favourites.includes(key)
-    ? favourites.filter((v) => v !== key)
-    : [...favourites, key];
-  writePreference("model_favourites", JSON.stringify(next));
-  favourites = next;
-  listeners.forEach((listener) => listener());
+  favourites.set(saved.includes(key) ? saved.filter((v) => v !== key) : [...saved, key]);
 }

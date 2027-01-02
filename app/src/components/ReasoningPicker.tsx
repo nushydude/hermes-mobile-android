@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { appManager } from "../state";
 import { colors } from "../theme";
@@ -31,10 +31,13 @@ export function ReasoningPicker({
     flight = useRef<object | null>(null),
     notifyBusy = useRef(onBusyChange);
   notifyBusy.current = onBusyChange;
-  const valid = () =>
-    live.current &&
-    appManager.getEndpointEpoch() === endpointEpoch &&
-    appManager.getState().activeSessionId === sessionId;
+  const valid = useCallback(
+    () =>
+      live.current &&
+      appManager.getEndpointEpoch() === endpointEpoch &&
+      appManager.getState().activeSessionId === sessionId,
+    [endpointEpoch, sessionId],
+  );
   useEffect(() => {
     live.current = true;
     return () => {
@@ -64,7 +67,7 @@ export function ReasoningPicker({
     return () => {
       active = false;
     };
-  }, [sessionId, endpointEpoch, retry]);
+  }, [sessionId, valid, retry]);
   async function apply() {
     if (flight.current || disabled || loading || !current || !valid()) return;
     const work = {};
@@ -115,10 +118,7 @@ export function ReasoningPicker({
           <Pressable
             key={value ?? "default"}
             accessibilityRole="radio"
-            accessibilityState={{
-              checked: selected === value,
-              disabled: disabled || busy || loading || !current,
-            }}
+            aria-checked={selected === value}
             disabled={disabled || busy || loading || !current}
             onPress={() => setSelected(value)}
             style={{

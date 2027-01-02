@@ -310,3 +310,90 @@ it("cancels obsolete in-flight prefetch on rewind and releases late acquisition"
   p.stop();
   await done;
 });
+
+describe("a program that stays open", () => {
+  function open() {
+    const handles: ReturnType<typeof fake>[] = [];
+    const acquire = vi.fn(async (_text: string) => {
+      const next = fake();
+      handles.push(next);
+      return next.handle;
+    });
+    const p = new VoicePlayback({ acquire });
+    return { p, handles, asked: () => acquire.mock.calls.map(([text]) => text) };
+  }
+
+  it("waits for more, and ends when nothing follows", async () => {
+    const { p, handles, asked } = open();
+    const ended = vi.fn();
+    const done = p.play(["one"], new AbortController().signal, true).then(ended);
+    await flush();
+    handles[0].emit({ finished: true });
+    await flush();
+    expect(p.getState().phase).toBe("waiting");
+    expect(handles[0].handle.release).toHaveBeenCalledOnce();
+    p.append(["two"]);
+    await flush();
+    expect(handles[1].handle.play).toHaveBeenCalledOnce();
+    p.finish();
+    p.append(["too late"]);
+    expect(ended).not.toHaveBeenCalled();
+    handles[1].emit({ finished: true });
+    await done;
+    expect(ended).toHaveBeenCalledWith("finished");
+    expect(asked()).toEqual(["one", "two"]);
+    p.append(["late"]);
+    p.finish();
+    await flush();
+    expect(asked()).toEqual(["one", "two"]);
+    expect(p.getState().phase).toBe("idle");
+  });
+
+  it("ends at once when it was waiting", async () => {
+    const { p, handles } = open();
+    const done = p.play(["one"], new AbortController().signal, true);
+    await flush();
+    handles[0].emit({ finished: true });
+    p.finish();
+    expect(await done).toBe("finished");
+  });
+
+  it("asks for one part ahead, and joins what comes after it", async () => {
+    const { p, handles, asked } = open();
+    void p.play(["one"], new AbortController().signal, true);
+    p.append(["two"]); // while the first part is still prepared
+    p.append(["three"]);
+    await flush();
+    expect(asked()).toEqual(["one", "two three"]);
+    p.append(["four"]);
+    p.append(["five", "x".repeat(1995)]);
+    await flush();
+    expect(asked()).toHaveLength(2);
+    handles[0].emit({ finished: true });
+    await flush();
+    expect(asked()[2]).toBe("four five");
+    handles[1].emit({ finished: true });
+    await flush();
+    expect(asked()[3]).toHaveLength(1995);
+    expect(p.getState()).toMatchObject({ part: 2, count: 4 });
+  });
+
+  it("takes nothing more after a stop or an error", async () => {
+    const { p, handles, asked } = open();
+    const stop = new AbortController();
+    const stopped = p.play(["one"], stop.signal, true);
+    await flush();
+    handles[0].emit({ finished: true });
+    stop.abort();
+    expect(await stopped).toBe("stopped");
+    p.append(["late"]);
+    const failed = p.play(["two"], new AbortController().signal, true);
+    await flush();
+    handles[1].emit({ error: true });
+    await expect(failed).rejects.toThrow("Playback failed");
+    p.append(["late"]);
+    p.finish();
+    await flush();
+    expect(asked()).toEqual(["one", "two"]);
+  });
+});

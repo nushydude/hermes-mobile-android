@@ -4,7 +4,7 @@
 Pick up any desktop conversation, talk hands-free, and watch answers stream in, all from your Android phone.</p>
 
 <p align="center">
-  <a href="docs/releases/0.4.3.md"><img alt="Latest preview 0.4.3" src="https://img.shields.io/badge/preview-0.4.3-b5e8cf?style=flat-square&labelColor=131a1e"></a>
+  <a href="docs/releases/0.5.0.md"><img alt="Latest preview 0.5.0" src="https://img.shields.io/badge/preview-0.5.0-b5e8cf?style=flat-square&labelColor=131a1e"></a>
   <img alt="Platform Android" src="https://img.shields.io/badge/platform-Android-b5e8cf?style=flat-square&labelColor=131a1e">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-b5e8cf?style=flat-square&labelColor=131a1e"></a>
   <img alt="Private by design" src="https://img.shields.io/badge/private-by%20design-b5e8cf?style=flat-square&labelColor=131a1e">
@@ -19,7 +19,7 @@ Pick up any desktop conversation, talk hands-free, and watch answers stream in, 
 ## Why Hermes Mobile
 
 - 📱 **Continue anywhere.** Start on your PC and carry on from your phone, in the same session, model and reasoning level.
-- 🎙️ **Talk to it.** Review-first voice, or opt-in hands-free mode with spoken replies.
+- 🎙️ **Talk to it.** Hands-free voice conversations with spoken replies, in the same chat.
 - ⚡ **Live and in control.** Responses stream as they are written. Queue, steer or stop a turn, and approve actions on the go.
 - 🛟 **Never lose a thought.** Drafts and the outbox are saved on the phone and recover after dropped connections.
 - 🔒 **Yours alone.** Single-user and sideloaded, over HTTPS/WSS to your own gateway through your own tailnet. No cloud middleman.
@@ -61,12 +61,12 @@ Design renders of the hands-free states: listening, speaking, paused, attaching 
 
 ## Features
 
-- **Sessions and chat** with Desktop handoff, pinned chats, streaming Markdown and code, images, approvals, clarifications, and controls to queue, steer or stop a turn. Chat can load earlier transcript pages when the gateway supplies them. Choose models and reasoning levels, save favourites, and inspect observed background tasks.
+- **Sessions and chat** with Desktop handoff, pinned chats, streaming Markdown and code, images, files from the phone, approvals, clarifications, and controls to queue, steer or stop a turn. Chat can load earlier transcript pages when the gateway supplies them. Choose models and reasoning levels, save favourites, and inspect observed background tasks.
 - **Search and recovery** with loaded-session search, exact-title lookup when the list reaches its limit, Find in loaded chat messages, and filters for drafts and work that needs attention. Text and image drafts and the outbox persist locally. Home surfaces saved work whose session falls outside the loaded list.
-- **Android sharing** with a private, bounded share inbox. Choose a destination and review shared text or images before they become part of a draft.
-- **Foreground voice** with transcript review or opt-in hands-free mode. The app transcribes completed recordings and can read matching replies aloud. Enable **Settings → Chats → Read typed replies aloud** for playback controls above the composer.
+- **Android sharing** with a private, bounded share inbox. Choose a destination and review shared text, images, PDFs or text files before they become part of a draft.
+- **Foreground voice** that starts hands-free when you open it. The gateway transcribes what you said, the app sends it as an ordinary message without a review step, and the reply is read aloud. Pause at any time. As a trial, **Start speaking early** speaks while Hermes is still writing. Enable **Settings → Chats → Read typed replies aloud** for playback controls above the composer.
 - **Notifications and Settings** with local alerts, background monitoring options, and optional PC-to-ntfy delivery. Full-screen Settings brings chat preferences, connection, Place visits, and diagnostics together. Android background notification delivery is best-effort.
-- **Private Place Visits** with saved-place geofences and separately enabled Automatic Stops for a paired Home Dashboard. Settings shows capture and upload recovery independently. [Current status and handset acceptance](docs/STATUS.md)
+- **Private Place Visits** with saved-place geofences and separately enabled Automatic Stops for a paired Home Dashboard. Settings shows capture and upload recovery independently. An optional commute brief tells you how many items wait when you arrive at a saved place or leave it. [Current status and handset acceptance](docs/STATUS.md)
 
 ## Develop and build
 

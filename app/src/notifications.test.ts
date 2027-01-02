@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   seen: new Set<string>(),
   shown: new Map<string, any>(),
-  createChannel: vi.fn(async (_c: any) => {
+  createChannels: vi.fn(async (_c: any) => {
     if (m.gate) await m.gate;
   }),
   display: vi.fn(async (n: any) => {
@@ -24,8 +24,11 @@ const m = vi.hoisted(() => ({
     sessions: [] as Array<{ id: string; title: string }>,
   },
   mode: "off",
+  modeKnown: true,
   change: undefined as undefined | (() => void),
-  appChange: undefined as undefined | (() => void),
+  appChange: undefined as undefined | ((state: string) => void),
+  appListeners: new Set<(state: string) => void>(),
+  checkNtfy: vi.fn(),
   runner: undefined as any,
   bg: undefined as any,
   fg: undefined as any,
@@ -34,6 +37,7 @@ const m = vi.hoisted(() => ({
   gate: null as null | Promise<void>,
   stopGate: null as null | Promise<void>,
   initialFail: false,
+  initial: null as any,
   openFail: false,
   failDisplay: false,
   queries: [] as string[],
@@ -49,10 +53,13 @@ const m = vi.hoisted(() => ({
   openSession: vi.fn(async (_sessionId: string, _opts?: any) => {
     if (m.openFail) throw Error("open");
   }),
+  deny: vi.fn(async (_data: any): Promise<"denied" | "settled"> => "denied"),
+  watching: new Set<string>(),
+  findUnwatched: vi.fn(async (_epoch: number): Promise<any> => null),
 }));
 vi.mock("@notifee/react-native", () => ({
   default: {
-    createChannel: m.createChannel,
+    createChannels: m.createChannels,
     displayNotification: m.display,
     cancelNotification: m.cancel,
     getDisplayedNotifications: async () =>
@@ -70,7 +77,7 @@ vi.mock("@notifee/react-native", () => ({
     },
     getInitialNotification: async () => {
       if (m.initialFail) throw Error("initial");
-      return null;
+      return m.initial;
     },
     requestPermission: vi.fn(),
   },
@@ -85,7 +92,8 @@ vi.mock("react-native", () => ({
     currentState: "active",
     addEventListener: (_n: string, fn: any) => {
       m.appChange = fn;
-      return { remove() {} };
+      m.appListeners.add(fn);
+      return { remove: () => m.appListeners.delete(fn) };
     },
   },
   Linking: {
@@ -102,6 +110,7 @@ vi.mock("react-native", () => ({
 vi.mock("expo-sqlite", () => ({
   openDatabaseSync: () => ({
     execSync() {},
+    execAsync: async () => {},
     getFirstSync: (_sql: string, key: string) => (m.seen.has(key) ? { key } : null),
     runSync: (sql: string, key: string) => {
       m.queries.push(sql);
@@ -124,13 +133,21 @@ vi.mock("./state", () => ({
     },
     initialize: async () => {},
     openSession: m.openSession,
+    denyNotificationApproval: m.deny,
+    getEndpointEpoch: () => 1,
+    isWatching: (id: string) => m.watching.has(id),
   },
+}));
+vi.mock("./state/fleetStore", () => ({
+  fleetStore: { findUnwatchedApprovals: m.findUnwatched },
 }));
 vi.mock("./preferences", () => ({
   getMonitorMode: () => m.mode,
+  isMonitorModeKnown: () => m.modeKnown,
   subscribeMonitorMode: () => () => {},
 }));
 vi.mock("./ntfyClient", () => ({
+  checkNtfyConnection: m.checkNtfy,
   initializeNtfy: vi.fn(async () => {}),
   setNtfyActive: vi.fn((active: boolean) => {
     m.ntfyActiveCalls.push(active);
@@ -140,13 +157,14 @@ vi.mock("./ntfyClient", () => ({
   }),
 }));
 import { AppState } from "react-native";
-import {
-  getMonitorStatus,
-  notifyEvent,
-  reconcileSnapshot,
-  registerNotifications,
-  setupNotifications,
-} from "./notifications";
+// A new start of the app for each test: the channels, the monitor and its listeners belong to one.
+let alertSecureRequest: typeof import("./notifications").alertSecureRequest;
+let eraseGatewayAlerts: typeof import("./notifications").eraseGatewayAlerts;
+let getMonitorStatus: typeof import("./notifications").getMonitorStatus;
+let notifyEvent: typeof import("./notifications").notifyEvent;
+let reconcileSnapshot: typeof import("./notifications").reconcileSnapshot;
+let registerNotifications: typeof import("./notifications").registerNotifications;
+let setupNotifications: typeof import("./notifications").setupNotifications;
 const event = {
   type: "approval.request",
   session_id: "s",
@@ -155,10 +173,21 @@ const event = {
   execution_generation: 2,
   payload: { prompt_id: "p", choices: ["once", "deny", "always"] },
 };
-beforeEach(() => {
+beforeEach(async () => {
+  m.appListeners.clear();
+  m.change = undefined;
+  vi.resetModules();
+  ({
+    alertSecureRequest,
+    eraseGatewayAlerts,
+    getMonitorStatus,
+    notifyEvent,
+    reconcileSnapshot,
+    registerNotifications,
+    setupNotifications,
+  } = await import("./notifications"));
   m.seen.clear();
   m.shown.clear();
-  m.createChannel.mockClear();
   m.display.mockClear();
   m.cancel.mockClear();
   m.origin = "https://example.test";
@@ -166,6 +195,7 @@ beforeEach(() => {
   m.failDisplay = false;
   m.openFail = false;
   m.initialFail = false;
+  m.initial = null;
   m.queries = [];
   m.state.activeSessionId = null;
   m.state.sessions = [];
@@ -173,6 +203,8 @@ beforeEach(() => {
   m.state.connection = "ready";
   m.ntfyActiveCalls = [];
   m.openSession.mockClear();
+  m.deny.mockReset();
+  m.deny.mockResolvedValue("denied");
 });
 describe("native notification adapter", () => {
   it("persists a child terminal identity across replays and ignores unconfirmed outcomes", async () => {
@@ -259,26 +291,17 @@ describe("native notification adapter", () => {
     expect(failedTask.android.channelId).toBe("hermes-urgent");
     expect(failedTask.title).toBe("Prod &amp; &lt;Ops&gt; · Task failed");
 
-    expect(m.createChannel).toHaveBeenCalledWith({
-      id: "hermes-urgent",
-      name: "Hermes urgent actions",
-      importance: 4,
-    });
-    expect(m.createChannel).toHaveBeenCalledWith({
-      id: "hermes-events",
-      name: "Hermes updates",
-      importance: 3,
-    });
-    expect(m.createChannel).toHaveBeenCalledWith({
-      id: "hermes-tasks",
-      name: "Hermes background tasks",
-      importance: 2,
-    });
-    expect(m.createChannel).toHaveBeenCalledWith({
-      id: "hermes-monitor",
-      name: "Connection monitor",
-      importance: 2,
-    });
+    // Once for each start of the app, not for each alert.
+    expect(m.createChannels.mock.calls).toEqual([
+      [
+        [
+          { id: "hermes-urgent", name: "Hermes urgent actions", importance: 4 },
+          { id: "hermes-events", name: "Hermes updates", importance: 3 },
+          { id: "hermes-tasks", name: "Hermes background tasks", importance: 2 },
+          { id: "hermes-monitor", name: "Connection monitor", importance: 2 },
+        ],
+      ],
+    ]);
   });
   it("deduplicates live replay and snapshots and cancels settled prompts", async () => {
     await notifyEvent("https://example.test", event);
@@ -288,12 +311,94 @@ describe("native notification adapter", () => {
       prompts: [event.payload],
     });
     expect(m.display).toHaveBeenCalledTimes(1);
-    expect(m.display.mock.calls[0][0].android.actions.map((a: any) => a.pressAction.id)).toEqual([
-      "once",
-      "deny",
-    ]);
     await reconcileSnapshot("https://example.test", "s", { prompts: [] });
     expect(m.cancel).toHaveBeenCalledTimes(1);
+  });
+  it("offers Review and Deny on approvals, never a way to approve", async () => {
+    const actionsFor = async (seq: number, over: object) => {
+      await notifyEvent(m.origin, { ...event, seq, session_id: `s${seq}`, ...over });
+      return m.display.mock.calls.at(-1)![0].android.actions;
+    };
+    const review = { title: "Review", pressAction: { id: "review", launchActivity: "default" } };
+    const deny = { title: "Deny", pressAction: { id: "deny" } };
+    expect(await actionsFor(1, {})).toEqual([review, deny]);
+    expect(
+      await actionsFor(2, { payload: { prompt_id: "p", choices: ["once", "always"] } }),
+    ).toEqual([review]);
+    expect(await actionsFor(3, { execution_generation: undefined })).toEqual([review]);
+    expect(
+      await actionsFor(4, {
+        type: "clarify.request",
+        payload: { prompt_id: "p", question: "Which?", choices: ["once", "deny"] },
+      }),
+    ).toEqual([]);
+  });
+  it("opens the chat from Review without answering, even when opening fails", async () => {
+    registerNotifications();
+    await notifyEvent(m.origin, event);
+    const notification = m.display.mock.calls[0][0];
+    const press = { type: 2, detail: { notification, pressAction: { id: "review" } } };
+    m.openFail = true;
+    await m.bg(press);
+    expect(m.cancel).not.toHaveBeenCalled();
+    m.openFail = false;
+    await m.bg(press);
+    expect(m.openSession).toHaveBeenLastCalledWith("s", expect.anything());
+    expect(m.cancel).toHaveBeenCalledExactlyOnceWith(notification.id);
+    expect(m.deny).not.toHaveBeenCalled();
+  });
+  it("denies from an alert, and refuses to approve from one posted by an older version", async () => {
+    registerNotifications();
+    await notifyEvent(m.origin, event);
+    const notification = m.display.mock.calls[0][0];
+    const press = (id: string) => m.bg({ type: 2, detail: { notification, pressAction: { id } } });
+    await press("deny");
+    expect(m.deny).toHaveBeenCalledExactlyOnceWith(notification.data);
+    expect(m.cancel).toHaveBeenCalledExactlyOnceWith(notification.id);
+    m.display.mockClear();
+    await press("once");
+    expect(m.deny).toHaveBeenCalledTimes(1);
+    expect(m.cancel).toHaveBeenCalledTimes(1);
+    const notice = m.display.mock.calls[0][0];
+    expect(notice).toMatchObject({
+      id: notification.id,
+      title: "Could not respond to approval",
+      body: "Open the chat to check the request.",
+    });
+    await m.bg({ type: 1, detail: { notification: notice } });
+    expect(m.openSession).toHaveBeenLastCalledWith("s", expect.anything());
+    // The notice goes away with the request.
+    await reconcileSnapshot(m.origin, "s", { prompts: [] });
+    expect(m.cancel).toHaveBeenLastCalledWith(notification.id);
+    m.cancel.mockClear();
+    m.display.mockClear();
+    await press("always");
+    expect(m.deny).toHaveBeenCalledTimes(1);
+    expect(m.display).not.toHaveBeenCalled();
+  });
+  it("says that a Deny came too late, and keeps that when the request settles", async () => {
+    registerNotifications();
+    await notifyEvent(m.origin, event);
+    const notification = m.display.mock.calls[0][0];
+    m.display.mockClear();
+    m.deny.mockResolvedValueOnce("settled");
+    await m.bg({ type: 2, detail: { notification, pressAction: { id: "deny" } } });
+    expect(m.cancel).toHaveBeenCalledExactlyOnceWith(notification.id);
+    const notice = m.display.mock.calls[0][0];
+    expect(notice).toMatchObject({
+      title: "Nothing to deny",
+      data: { url: "hermesmobile://session/s", origin: m.origin },
+      android: { channelId: "hermes-events" },
+    });
+    await reconcileSnapshot(m.origin, "s", { prompts: [] });
+    await notifyEvent(m.origin, {
+      type: "approval.settled",
+      session_id: "s",
+      payload: { prompt_id: "p" },
+    });
+    expect([...m.shown.keys()]).toEqual([notice.id]);
+    await m.bg({ type: 1, detail: { notification: notice } });
+    expect(m.openSession).toHaveBeenLastCalledWith("s", expect.anything());
   });
   it("previews the final reply, replaces only that session alert, and keeps routing", async () => {
     m.state.sessions = [{ id: "s", title: "PC upgrade" }];
@@ -318,11 +423,133 @@ describe("native notification adapter", () => {
     await notifyEvent(m.origin, { ...complete, session_id: "other", seq: 3 });
     expect(m.display.mock.calls[2][0].id).not.toBe(first.id);
   });
+  describe("password, secret and code requests", () => {
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const request = (id: number, session_id: unknown = "s") => ({
+      id,
+      method: "sudo" as const,
+      params: { session_id, command: "rm -r /srv", env_var: "DEPLOY_KEY", site: "bank.test" },
+    });
+    const appState = async (state: string) => {
+      (AppState as any).currentState = state;
+      for (const listener of m.appListeners) listener(state);
+      await settled();
+    };
+    beforeEach(() => {
+      m.appListeners.clear();
+      (AppState as any).currentState = "background";
+      m.state.sessions = [{ id: "s", title: "Server <update>" }];
+      return () => {
+        (AppState as any).currentState = "active";
+      };
+    });
+
+    it("alerts once with the chat only, and clears when the request ends", async () => {
+      const clear = alertSecureRequest(m.origin, request(1));
+      await settled();
+      expect(m.display).toHaveBeenCalledTimes(1);
+      const alert = m.display.mock.calls[0][0];
+      expect(alert).toMatchObject({
+        title: "Server &lt;update&gt; · Input needed",
+        data: { url: "hermesmobile://session/s", origin: m.origin },
+        android: { channelId: "hermes-urgent", visibility: 0 },
+      });
+      expect(alert.android.actions).toBeUndefined();
+      expect(JSON.stringify(alert)).not.toMatch(/rm -r|DEPLOY_KEY|bank|sudo/);
+      clear();
+      await settled();
+      expect(m.shown.size).toBe(0);
+      expect(m.display).toHaveBeenCalledTimes(1);
+    });
+
+    it("alerts once if the owner leaves before answering", async () => {
+      (AppState as any).currentState = "active";
+      const clear = alertSecureRequest(m.origin, request(1));
+      const other = alertSecureRequest(m.origin, request(2));
+      other();
+      await appState("active");
+      expect(m.display).not.toHaveBeenCalled();
+      await appState("background");
+      expect([...m.shown.keys()]).toEqual(["secure:1"]);
+      await appState("active");
+      await appState("background");
+      expect(m.display).toHaveBeenCalledTimes(1);
+      clear();
+      await appState("active");
+      await appState("background");
+      expect(m.shown.size).toBe(0);
+      expect(m.display).toHaveBeenCalledTimes(1);
+      expect(m.appListeners.size).toBe(0);
+    });
+
+    it("tries again when Android refused to show the alert", async () => {
+      m.failDisplay = true;
+      const clear = alertSecureRequest(m.origin, request(1));
+      await settled();
+      expect(m.shown.size).toBe(0);
+      m.failDisplay = false;
+      await appState("background");
+      expect([...m.shown.keys()]).toEqual(["secure:1"]);
+      clear();
+      await settled();
+    });
+
+    it("keeps one alert for each waiting request, whatever else happens in the chat", async () => {
+      const first = alertSecureRequest(m.origin, request(1));
+      const second = alertSecureRequest(m.origin, request(2));
+      await reconcileSnapshot(m.origin, "s", { prompts: [] });
+      expect([...m.shown.keys()]).toEqual(["secure:1", "secure:2"]);
+      first();
+      await settled();
+      expect([...m.shown.keys()]).toEqual(["secure:2"]);
+      second();
+      await settled();
+      expect(m.shown.size).toBe(0);
+    });
+
+    it("stays quiet when the app is open, the request has ended or the gateway changed", async () => {
+      (AppState as any).currentState = "active";
+      alertSecureRequest(m.origin, request(1));
+      await settled();
+      (AppState as any).currentState = "background";
+      alertSecureRequest("https://other.test", request(2));
+      alertSecureRequest(m.origin, request(3))();
+      await settled();
+      // The request can also end while Android creates the channels.
+      let release!: () => void;
+      m.gate = new Promise((resolve) => (release = resolve));
+      const clear = alertSecureRequest(m.origin, request(4));
+      await settled();
+      clear();
+      release();
+      await settled();
+      expect(m.display).not.toHaveBeenCalled();
+    });
+
+    it("opens the app for a request that names no chat", async () => {
+      alertSecureRequest(m.origin, request(1, null));
+      await settled();
+      expect(m.display.mock.calls[0][0]).toMatchObject({
+        title: "A chat that is not in your list · Input needed",
+        data: {},
+        android: { pressAction: { id: "default" } },
+      });
+    });
+
+    it("removes alerts that an earlier app process left behind", async () => {
+      m.shown.set("secure:7", { id: "secure:7" });
+      m.shown.set("turn:x", { id: "turn:x" });
+      registerNotifications();
+      await settled();
+      expect([...m.shown.keys()]).toEqual(["turn:x"]);
+    });
+  });
+
   it("does not display for the visible chat", async () => {
     m.state.activeSessionId = "s";
     await notifyEvent("https://example.test", event);
     expect(m.display).not.toHaveBeenCalled();
-    expect(m.seen.size).toBe(1);
+    expect(m.seen.size).toBe(2); // with and without the generation
   });
   it("filters stream events before a blocked native operation", async () => {
     let release!: () => void;
@@ -354,7 +581,7 @@ describe("native notification adapter", () => {
     release();
     await waiting;
     expect(m.display).not.toHaveBeenCalled();
-    expect(m.seen.size).toBe(1);
+    expect(m.seen.size).toBe(2);
     m.seen.clear();
     m.state.activeSessionId = null;
     m.gate = new Promise<void>((r) => {
@@ -369,6 +596,24 @@ describe("native notification adapter", () => {
     expect(m.display).not.toHaveBeenCalled();
     expect(m.seen.size).toBe(0);
   });
+  it("creates the channels at the next alert when Android refused them", async () => {
+    m.createChannels.mockRejectedValueOnce(Error("not ready"));
+    await expect(notifyEvent(m.origin, event)).rejects.toThrow("not ready");
+    expect(m.seen.size).toBe(0);
+    await notifyEvent(m.origin, event);
+    expect(m.createChannels).toHaveBeenCalledTimes(2);
+    expect(m.display).toHaveBeenCalledOnce();
+  });
+  it("removes old entries from the ledger once in many alerts", async () => {
+    const alerts = 70;
+    for (let n = 0; n < alerts; n++)
+      await notifyEvent(m.origin, { ...event, payload: { ...event.payload, prompt_id: `p${n}` } });
+    expect(m.display).toHaveBeenCalledTimes(alerts);
+    const saved = m.queries.filter((sql) => sql.startsWith("INSERT")).length;
+    const pruned = m.queries.filter((sql) => sql.startsWith("DELETE FROM seen WHERE created"));
+    expect(saved).toBeGreaterThanOrEqual(alerts);
+    expect(pruned).toHaveLength(Math.ceil(saved / 64));
+  });
   it("retries failed display and bounds the ledger after successful display", async () => {
     m.failDisplay = true;
     await expect(notifyEvent("https://example.test", event)).rejects.toThrow();
@@ -376,7 +621,7 @@ describe("native notification adapter", () => {
     m.failDisplay = false;
     await notifyEvent("https://example.test", event);
     expect(m.display).toHaveBeenCalledTimes(2);
-    expect(m.seen.size).toBe(1);
+    expect(m.seen.size).toBe(2);
     expect(m.queries.some((sql) => sql.includes("OFFSET 4096"))).toBe(true);
   });
   it("handles initial link and foreground routing failures", async () => {
@@ -392,6 +637,87 @@ describe("native notification adapter", () => {
     });
     await new Promise((r) => setTimeout(r, 0));
     cleanup();
+  });
+  it("opens the chat that started the app, but not after an answer from its alert", async () => {
+    await notifyEvent(m.origin, event);
+    const notification = m.display.mock.calls[0][0];
+    const start = async (id: string) => {
+      vi.resetModules(); // Another start of the app.
+      ({ setupNotifications } = await import("./notifications"));
+      m.openSession.mockClear();
+      m.initial = { notification, pressAction: { id } };
+      setupNotifications()();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return m.openSession.mock.calls.length;
+    };
+    expect(await start("default")).toBe(1);
+    expect(await start("review")).toBe(1);
+    expect(await start("deny")).toBe(0);
+    expect(await start("once")).toBe(0);
+  });
+  it("follows each tap once, though Android reports it twice and keeps it", async () => {
+    const alert = (id: string, shown = "1") => ({
+      id,
+      data: { url: `hermesmobile://session/${id}`, origin: m.origin, shown },
+    });
+    const opened = () => m.openSession.mock.calls.map(([id]: any[]) => id);
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+    const tap = (id: string) => m.bg({ type: 1, detail: { notification: alert(id) } });
+    const screen = async () => {
+      const close = setupNotifications();
+      await settle();
+      return close;
+    };
+    registerNotifications();
+    // The tap starts the app. The event comes after the screen.
+    m.initial = { notification: alert("first"), pressAction: { id: "default" } };
+    (await screen())();
+    await tap("first");
+    expect(opened()).toEqual(["first"]);
+
+    // The app runs. Android keeps this tap for the next screen of the same process.
+    await tap("second");
+    m.initial = { notification: alert("second"), pressAction: { id: "default" } };
+    (await screen())();
+    expect(opened()).toEqual(["first", "second"]);
+
+    // A new alert of the same chat can be tapped again.
+    await tap("second");
+    expect(opened()).toEqual(["first", "second", "second"]);
+
+    // An event that got lost while the screen started is not lost.
+    m.initial = { notification: alert("third"), pressAction: { id: "default" } };
+    (await screen())();
+    expect(opened()).toEqual(["first", "second", "second", "third"]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    await tap("third");
+    now.mockRestore();
+    expect(opened()).toEqual(["first", "second", "second", "third", "third"]);
+
+    // The next alert of that chat has the same ID. Here its event got lost.
+    m.initial = { notification: alert("third", "2"), pressAction: { id: "default" } };
+    (await screen())();
+    expect(opened()).toHaveLength(6);
+  });
+  it("gives each showing of an alert its own mark", async () => {
+    const event = { type: "message.complete", session_id: "s", payload: { status: "complete" } };
+    const now = vi.spyOn(Date, "now");
+    for (const [seq, at] of [
+      [1, 5_000_000],
+      [2, 5_000_900],
+    ]) {
+      now.mockReturnValue(at);
+      await notifyEvent(m.origin, {
+        ...event,
+        seq,
+        replay_epoch: "e",
+        payload: { ...event.payload, turn_id: `t${seq}` },
+      });
+    }
+    now.mockRestore();
+    const [first, second] = m.display.mock.calls.map(([alert]: any[]) => alert);
+    expect(second.id).toBe(first.id);
+    expect([first.data.shown, second.data.shown]).toEqual(["5000000", "5000900"]);
   });
   it("registers headless callbacks early and starts only while activity is active", async () => {
     registerNotifications();
@@ -465,6 +791,15 @@ describe("native notification adapter", () => {
       m.display.mock.calls.filter(([n]) => n.id === "hermes-monitor").length,
     ).toBeGreaterThanOrEqual(2);
     m.stop.mockClear();
+    // Storage that cannot be read makes the mode look off. That is not the owner's choice.
+    m.mode = "off";
+    m.modeKnown = false;
+    m.change?.();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.stop).not.toHaveBeenCalled();
+    m.modeKnown = true;
+    m.mode = "always";
+    m.change?.();
     vi.useFakeTimers();
     m.mode = "whileturnruns";
     m.change?.();
@@ -478,8 +813,12 @@ describe("native notification adapter", () => {
     m.change?.();
     await vi.advanceTimersByTimeAsync(0);
     expect(m.display).not.toHaveBeenCalled();
+    m.checkNtfy.mockClear();
+    m.appChange?.("background");
+    expect(m.checkNtfy).not.toHaveBeenCalled();
     (AppState as any).currentState = "active";
-    m.appChange?.();
+    m.appChange?.("active");
+    expect(m.checkNtfy).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(0);
     expect(m.display).toHaveBeenCalledWith(expect.objectContaining({ id: "hermes-monitor" }));
     vi.useRealTimers();
@@ -717,6 +1056,55 @@ describe("native notification adapter", () => {
     });
     expect(m.display).toHaveBeenCalledTimes(4);
 
+    // After its gateway was erased, nothing remembers that an event was announced.
+    m.origin = "https://example.test";
+    const again = {
+      event: "message",
+      title: "Hermes",
+      message: "Hermes turn finished",
+      priority: 3,
+      click: "hermesmobile://session/sess-order-b",
+      sequence_id: `turn-${turnHash}`,
+      tags: ["white_check_mark", `hermes-event:turn:${turnHash}`],
+    };
+    await m.ntfyHandlers.onMessage?.({ ...again, id: "before" });
+    expect(m.display).toHaveBeenCalledTimes(4);
+    await eraseGatewayAlerts(m.origin);
+    await m.ntfyHandlers.onMessage?.({ ...again, id: "after" });
+    expect(m.display).toHaveBeenCalledTimes(5);
+
+    cleanup();
+  });
+
+  it("shows one alert for a failed background task that the PC names by its session", async () => {
+    const cleanup = setupNotifications();
+    await new Promise((r) => setTimeout(r, 0));
+    const failed = (child: string) => ({
+      type: "subagent.complete",
+      session_id: "parent",
+      replay_epoch: "e1",
+      seq: 1,
+      payload: { subagent_id: `sa-${child}`, child_session_id: child, status: "failed" },
+    });
+    const fromPc = (child: string) => {
+      const hash = createHash("sha256").update(`\0subagent\0${child}`).digest("hex").slice(0, 32);
+      return {
+        event: "message",
+        id: `ntfy-${child}`,
+        title: "Hermes",
+        message: "Hermes background task failed",
+        priority: 4,
+        click: "hermesmobile://session/another-id-of-the-parent",
+        sequence_id: `subagent-${hash}`,
+        tags: ["warning", `hermes-event:subagent:${hash}`],
+      };
+    };
+    await notifyEvent(m.origin, failed("child-1"));
+    await m.ntfyHandlers.onMessage?.(fromPc("child-1"));
+    expect(m.display).toHaveBeenCalledTimes(1);
+    await m.ntfyHandlers.onMessage?.(fromPc("child-2"));
+    await notifyEvent(m.origin, failed("child-2"));
+    expect(m.display).toHaveBeenCalledTimes(2);
     cleanup();
   });
 
@@ -836,4 +1224,198 @@ describe("native notification adapter", () => {
 
     cleanup();
   });
+});
+
+describe("approvals in chats without live events", () => {
+  const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60 * 1000);
+  const request = { kind: "approval", prompt_id: "p" };
+  const found = (approvals: object[], running = ["s"]) => ({
+    running,
+    answers: [{ sessionId: "s", title: "Backup", approvals }],
+  });
+  let cleanup = () => {};
+  const go = (state: string) => {
+    (AppState as any).currentState = state;
+    for (const listener of [...m.appListeners]) listener(state);
+  };
+  beforeEach(async () => {
+    m.state.connection = "ready";
+    vi.useFakeTimers();
+    m.mode = "off";
+    m.watching.clear();
+    m.findUnwatched.mockReset();
+    m.findUnwatched.mockResolvedValue(found([request]));
+    go("active");
+    cleanup = setupNotifications();
+    await vi.advanceTimersByTimeAsync(0);
+    m.display.mockClear();
+  });
+  afterEach(async () => {
+    m.state.connection = "offline";
+    m.change?.();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+    cleanup();
+  });
+
+  it("alerts within the interval, once, and offers only Review", async () => {
+    await minutes(2);
+    expect(m.display).toHaveBeenCalledOnce();
+    const shown = m.display.mock.calls[0][0];
+    expect(shown.title).toBe("Backup · Approval needed");
+    expect(shown.android.actions.map((action: any) => action.title)).toEqual(["Review"]);
+    expect(shown.data).toMatchObject({ url: "hermesmobile://session/s", prompt: "p" });
+    await minutes(10);
+    // The chat is opened, so live events and snapshots report the same request.
+    await notifyEvent(m.origin, event);
+    await reconcileSnapshot(m.origin, "s", {
+      execution_generation: 2,
+      prompts: [event.payload],
+    });
+    expect(m.display).toHaveBeenCalledOnce();
+    expect(m.shown.size).toBe(1);
+  });
+
+  it("still alerts when a gateway uses a request ID again in a later turn", async () => {
+    await notifyEvent(m.origin, event);
+    await notifyEvent(m.origin, { ...event, seq: 2, execution_generation: 3 });
+    expect(m.display).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not repeat an alert that a live event or ntfy already gave", async () => {
+    m.findUnwatched.mockResolvedValue(found([]));
+    await notifyEvent(m.origin, event);
+    expect(m.display).toHaveBeenCalledOnce();
+    m.findUnwatched.mockResolvedValue(found([request, { ...request, prompt_id: "q" }]));
+    const digest = createHash("sha256").update("s\0q").digest("hex").slice(0, 32);
+    await m.ntfyHandlers.onMessage?.({
+      id: "n1",
+      event: "message",
+      sequence_id: digest,
+      title: "Hermes",
+      message: "Hermes needs your input",
+      click: "hermesmobile://session/s",
+      priority: 4,
+      tags: [`hermes-event:req:${digest}`],
+    });
+    expect(m.display).toHaveBeenCalledTimes(2);
+    await minutes(5);
+    expect(m.findUnwatched.mock.calls.length).toBeGreaterThan(1);
+    expect(m.display).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks once per interval however often the state changes, and never twice at a time", async () => {
+    let answer!: () => void;
+    m.findUnwatched.mockImplementation(
+      () => new Promise((resolve) => (answer = () => resolve(found([])))),
+    );
+    for (let i = 0; i < 60; i++) {
+      m.change?.();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    await minutes(10);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    answer();
+    await minutes(2);
+    expect(m.findUnwatched).toHaveBeenCalledTimes(2);
+    answer();
+  });
+
+  it("checks in the background only while the monitor runs", async () => {
+    go("background");
+    await minutes(10);
+    expect(m.findUnwatched).not.toHaveBeenCalled();
+    m.mode = "always";
+    go("active");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getMonitorStatus()).toBe("running");
+    go("background");
+    await minutes(2);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    m.mode = "off";
+    m.change?.();
+    await minutes(10);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    m.state.connection = "reconnecting";
+    go("active");
+    await minutes(10);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+  });
+
+  it("clears an alert when its request is settled, not when the question was not answered", async () => {
+    await minutes(2);
+    expect(m.shown.size).toBe(1);
+    const [id] = m.shown.keys();
+    // The request for this chat failed, or its turn comes in a later check.
+    m.findUnwatched.mockResolvedValue({ running: ["s"], answers: [] });
+    await minutes(2);
+    // The chat now sends live events, so its snapshot decides.
+    m.findUnwatched.mockResolvedValue({ running: [], answers: [] });
+    m.watching.add("s");
+    await minutes(2);
+    m.findUnwatched.mockResolvedValue(null);
+    await minutes(2);
+    expect(m.shown.has(id)).toBe(true);
+    m.watching.clear();
+    m.findUnwatched.mockResolvedValue(found([]));
+    await minutes(2);
+    expect(m.shown.size).toBe(0);
+  });
+
+  it("clears the alert of a chat that has finished, and leaves other alerts alone", async () => {
+    await notifyEvent(m.origin, { ...event, session_id: "live" });
+    await minutes(2);
+    expect(m.shown.size).toBe(2);
+    m.findUnwatched.mockResolvedValue({ running: [], answers: [] });
+    await minutes(2);
+    expect([...m.shown.values()].map((shown) => shown.data.session)).toEqual(["live"]);
+  });
+
+  it("leaves a chat that was opened during the check to its live events", async () => {
+    m.findUnwatched.mockImplementation(async () => {
+      m.watching.add("s");
+      return found([request]);
+    });
+    await minutes(2);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    expect(m.display).not.toHaveBeenCalled();
+  });
+
+  it("drops an answer from the previous gateway", async () => {
+    m.findUnwatched.mockImplementation(async () => {
+      m.origin = "https://other.test";
+      return found([request]);
+    });
+    await minutes(2);
+    expect(m.findUnwatched).toHaveBeenCalledOnce();
+    expect(m.display).not.toHaveBeenCalled();
+  });
+});
+
+it("stops the monitor when the gateway is disconnected, and starts it with the next one", async () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  m.mode = "always";
+  const cleanup = setupNotifications();
+  await settle();
+  expect(getMonitorStatus()).toBe("running");
+  m.stop.mockClear();
+  try {
+    m.state.credentialsConfigured = false;
+    m.change?.();
+    m.change?.();
+    await settle();
+    expect(m.stop).toHaveBeenCalledTimes(1);
+    expect(getMonitorStatus()).toBe("setup");
+    m.state.credentialsConfigured = true;
+    m.change?.();
+    await settle();
+    expect(getMonitorStatus()).toBe("running");
+  } finally {
+    m.state.credentialsConfigured = true;
+    m.mode = "off";
+    m.change?.();
+    await settle();
+    cleanup();
+  }
 });

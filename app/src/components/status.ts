@@ -1,3 +1,7 @@
+/** Retrying alone may not help in these states, so offer connection setup too. */
+export const connectionNeedsSetup = (state: string): boolean =>
+  state === "auth-failed" || state === "refused" || state === "incompatible";
+
 export function connectionMessage(
   state: string,
   gatewayUsesTailscale?: boolean,
@@ -7,16 +11,18 @@ export function connectionMessage(
     case "ready":
       return "Connected";
     case "auth-failed":
-      return "Token rejected. Open Connection setup to scan a new code.";
+      return "Token rejected. Retry, or set up the connection again with a new code.";
+    case "refused":
+      return "Hermes refused the connection. Trying again every minute. If this continues, set up the connection again.";
     case "incompatible":
-      return "Hermes was updated or this endpoint does not support shared sessions. The app may need updating.";
+      return "Hermes was updated or this endpoint does not support shared chats. The app may need updating.";
   }
   if (gatewayUsesTailscale && vpnActive === false)
     return "No VPN detected. Open Tailscale and connect, then return here.";
   if (state === "connecting") return "Connecting to Hermes…";
   return gatewayUsesTailscale === false
-    ? "Connection unavailable. Check that the PC is awake. Showing saved sessions."
-    : "Connection unavailable. Check Tailscale and that the PC is awake. Showing saved sessions.";
+    ? "Connection unavailable. Check that the PC is awake. Showing saved chats."
+    : "Connection unavailable. Check Tailscale and that the PC is awake. Showing saved chats.";
 }
 
 export function localMessageStatusLabel(status: string): string {
@@ -86,14 +92,14 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
     if (input.unknownCount)
       return {
         label: "Delivery status unknown",
-        detail: "Review the queued message below",
+        detail: "Review the queued message above",
         tone: "warning",
         spinning: false,
       };
     if (input.failedCount)
       return {
         label: "Saved item needs attention",
-        detail: "Review the saved item below.",
+        detail: "Review the saved item above.",
         tone: "warning",
         spinning: false,
       };
@@ -104,8 +110,7 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
   }
   if (
     input.connection !== "ready" &&
-    input.connection !== "auth-failed" &&
-    input.connection !== "incompatible" &&
+    !connectionNeedsSetup(input.connection) &&
     input.gatewayUsesTailscale &&
     input.vpnActive === false
   )
@@ -120,22 +125,26 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
       label:
         input.connection === "auth-failed"
           ? "Token rejected"
-          : input.connection === "incompatible"
-            ? "Gateway incompatible"
-            : input.connection === "connecting" || input.connection === "reconnecting"
-              ? "Connecting to Hermes"
-              : "Offline",
+          : input.connection === "refused"
+            ? "Connection refused"
+            : input.connection === "incompatible"
+              ? "Gateway incompatible"
+              : input.connection === "connecting" || input.connection === "reconnecting"
+                ? "Connecting to Hermes"
+                : "Offline",
       detail: input.promptCount
         ? "Response needed · reconnect to respond"
         : input.connection === "auth-failed"
-          ? "Open connection setup to scan a new code"
-          : input.connection === "incompatible"
-            ? "Shared sessions are unavailable on this gateway"
-            : input.submitting
-              ? "Preparing request…"
-              : input.unsentCount
-                ? `${count(input.unsentCount, "message", "messages")} saved for delivery`
-                : "Messages are saved for delivery when sent",
+          ? "Set up again with a new code"
+          : input.connection === "refused"
+            ? "Trying again every minute"
+            : input.connection === "incompatible"
+              ? "Shared chats are unavailable on this gateway"
+              : input.submitting
+                ? "Preparing request…"
+                : input.unsentCount
+                  ? `${count(input.unsentCount, "message", "messages")} saved for delivery`
+                  : "Messages are saved for delivery when sent",
       tone: "warning",
       spinning: false,
     };
@@ -149,14 +158,14 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
   if (input.unknownCount)
     return {
       label: "Delivery status unknown",
-      detail: "Review the queued message below",
+      detail: "Review the queued message above",
       tone: "warning",
       spinning: false,
     };
   if (input.submitting) return { label: "Sending", tone: "active", spinning: true };
   if (input.uploading)
     return {
-      label: "Uploading image",
+      label: "Uploading",
       detail: "Preparing your attachment",
       tone: "active",
       spinning: true,
@@ -170,17 +179,15 @@ export function chatStatus(input: ChatStatusInput): ChatStatus | null {
     };
   if (input.running)
     return {
-      label: input.streaming ? "Hermes is responding" : "Hermes is working",
-      ...(input.queuedCount
-        ? { detail: `${count(input.queuedCount, "message", "messages")} queued` }
-        : {}),
+      // The queued messages are listed above this.
+      label: input.streaming ? "Responding" : "Working",
       tone: "active",
       spinning: true,
     };
   if (input.failedCount)
     return {
       label: "Saved item needs attention",
-      detail: "Review the saved item below.",
+      detail: "Review the saved item above.",
       tone: "warning",
       spinning: false,
     };

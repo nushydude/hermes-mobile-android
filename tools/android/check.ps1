@@ -1,6 +1,8 @@
 param(
     [switch]$SkipPrebuild,
     [switch]$Offline,
+    # Builds the shrunk arm64 release APK and checks its contents instead of running the JVM tests.
+    [switch]$Release,
     [ValidatePattern('^emulator-[0-9]{4,5}$')][string]$EmulatorSerial
 )
 $ErrorActionPreference = 'Stop'
@@ -13,6 +15,7 @@ $androidRoot = Join-Path $appRoot 'android'
 $localJava = Join-Path $workspaceRoot '.toolchain/java'
 $localSdk = Join-Path $workspaceRoot '.toolchain/android-sdk'
 
+$modules = 'hermes-app-lock', 'hermes-connectivity', 'hermes-sharing', 'hermes-mission-control', 'hermes-place-visits'
 $previousExpoOffline = $env:EXPO_OFFLINE
 $previousPreviewKeystore = $env:HERMES_PREVIEW_KEYSTORE
 $checksPassed = $false
@@ -26,11 +29,10 @@ try {
         # Expo clears a malformed native directory automatically in noninteractive
         # sessions. Ask its own path resolvers first and fail instead of deleting it.
         & node (Join-Path $PSScriptRoot 'prebuild.mjs') prebuild
-        if ($LASTEXITCODE -ne 0) { throw 'Android prebuild failed. Install workspace dependencies first.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Android prebuild failed. See the message above.' }
     } else {
         & node (Join-Path $PSScriptRoot 'prebuild.mjs') check
         if ($LASTEXITCODE -ne 0) { throw 'Android project preflight failed.' }
-        Write-Host 'Skipping prebuild; the existing generated Android project must match the current app configuration and dependencies.'
     }
 
     $wrapper = Join-Path $androidRoot $(if ($IsWindows) { 'gradlew.bat' } else { 'gradlew' })
@@ -39,13 +41,17 @@ try {
     }
 
     $gradleArgs = @(
-        ':hermes-connectivity:compileDebugKotlin',
-        ':hermes-sharing:testDebugUnitTest',
-        ':hermes-mission-control:testDebugUnitTest',
-        ':hermes-place-visits:testDebugUnitTest',
-        ':hermes-place-visits:compileDebugAndroidTestKotlin',
+        if ($Release) {
+            ':app:assembleRelease'
+            '-PreactNativeArchitectures=arm64-v8a'
+            '--max-workers=4'
+        } else {
+            $modules | ForEach-Object { ":${_}:testDebugUnitTest" }
+        }
         '--console=plain',
         '--no-daemon',
+        # Kotlin compiles inside Gradle here, and the modules together need more than Expo's 512 MB.
+        '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g',
         '-Pkotlin.compiler.execution.strategy=in-process'
     )
     if ($Offline) { $gradleArgs += '--offline' }
@@ -54,8 +60,22 @@ try {
         $env:HERMES_PREVIEW_KEYSTORE = $null
         & $wrapper @gradleArgs
         if ($LASTEXITCODE -ne 0) { throw 'Android verification failed.' }
-        $checksPassed = $true
     } finally { Pop-Location }
+
+    if ($Release) {
+        & (Join-Path $PSScriptRoot 'check-apk.ps1') -ApkPath (Join-Path $androidRoot 'app/build/outputs/apk/release/app-release.apk')
+    } else {
+        foreach ($module in $modules) {
+            $suites = @(Get-ChildItem -Path (Join-Path $appRoot "modules/$module/android/build/test-results/testDebugUnitTest/TEST-*.xml") |
+                ForEach-Object { ([xml](Get-Content -LiteralPath $_.FullName -Raw)).testsuite })
+            $tests = ($suites | Measure-Object -Property tests -Sum).Sum
+            $skipped = ($suites | Measure-Object -Property skipped -Sum).Sum
+            if (-not $tests) { throw "No test results found for $module." }
+            Write-Output "${module}: $tests tests, $skipped skipped"
+            $suites | ForEach-Object { Write-Output "  $($_.name.Split('.')[-1]): $($_.tests)" }
+        }
+    }
+    $checksPassed = $true
 } finally {
     Pop-Location
     $env:EXPO_OFFLINE = $previousExpoOffline

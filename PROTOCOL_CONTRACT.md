@@ -284,14 +284,125 @@ when that limit is reached, and offers exact-title lookup for older sessions. Lo
 therefore covers the loaded inventory, not unlimited gateway history. This refines PLAN.md's
 unqualified search requirement without changing the gateway or inventing RPC parameters.
 
+The vendored contract has since added `query`, `cursor` and `next_cursor` to `session.list`. **This
+comes from the contract types, not from a live gateway.** The app sends `cursor` and `query` only after
+the stored list has answered with a `next_cursor`. Without one it behaves as described above. What
+`query` matches besides titles is not recorded in the contract, and neither is the order of the list.
+The app assumes the last active chat first, but only to notice that a chat of the first page is gone;
+chats of later pages stay until the owner pulls down.
+
+`session.list` has no parameter or row field for archived sessions. The app therefore reads them over HTTP,
+with `GET /api/sessions?archived=only`, and puts one back with the `archive` operation of `session.mutate`, after it opens the chat. **This comes from the
+Hermes source, not from a live gateway**, and neither does the undo of an archive. `include_hidden` is about
+sessions hidden with `session.set_hidden`.
+
+Usage by chat, **from the Hermes source, not from a live gateway**: `insights.get` gives only the number of
+sessions and messages. The app therefore reads `projects.tree` with `session_limit` and `preview_limit` of 200.
+Its `previewSessions` carry the tokens and cost of each chat. Scheduled jobs, subagents, archived chats and
+chats from messaging apps are not in it. For a chat that Hermes compressed and continued under a new ID
+(`_lineage_ids` has more than one entry), the row has the tokens and cost of the first part only.
+
+The list of commands, **from the Hermes source, not from a live gateway**: `commands.catalog` gives the
+commands in groups, and `slash_exec: false` for each one that Hermes refuses from a phone. The app hides
+those, except the ones that it does itself. The owner's own commands have no such detail. Skills are in no
+group: they are only in `pairs`, the list of all commands.
+
+Files with `@`, **from the Hermes source, not from a live gateway**: Hermes puts the file or folder of
+`@file:path` and `@folder:path` into the message when it takes it. `complete.path` lists them for the word
+from its `@` on, relative to the folder of the chat. For `@` alone it names only special words such as
+`@diff`, so the app also asks for `@./`. It also offers agent profiles, which only the desktop app can use. It returns nothing when the commands of the chat run
+on another computer or in a container. A path with spaces, brackets or quotes needs quotes around it.
+
+Branch and export, **from the Hermes source, not from a live gateway**: the `branch` mutation is allowed while
+a turn runs. The copy ends before that turn. It is refused after an unknown execution or during a compression.
+A `session.mutate` with the same `request_id`, revision, generation and payload returns the first result again, so
+the app repeats a branch that got no answer as the same request, until another turn runs.
+`session.export` returns the file as text (`content`) and writes nothing on the PC. With `redact`, Hermes
+replaces secrets that it recognizes in all fields, whatever the owner's `security.redact_secrets` says.
+The app asks for `md`, which has the messages and the output of tools. `html` also has the system prompt,
+with what Hermes remembers about the owner, and the reasoning. Both cover only the stored session that is
+current: when a compression continued the chat in a new one, the messages before it are missing.
+
+Approval scopes, **from the contract types, not from a live gateway**: `ApprovalChoice` is `once`,
+`session`, `always` or `deny`, and a request carries `pattern_key`, `allow_session` and
+`allow_permanent`. The app therefore says that `session` and `always` cover commands of the same kind.
+How far `always` reaches and where it is undone are not recorded in the contract, so the app says only
+that it is permanent, is not limited to the chat and cannot be undone from the phone. An empty
+`clarify.respond` answer means skipped.
+
+The vendored files are from the Hermes source of 27 December 2026 (`704896596e`). For the methods that the app
+uses, the contract since `062877be89` only has additions. The app does not opt in to the new parts of the channel:
+the hello handshake, the device name and the count of working sessions stay off. **None of this has run against a
+live gateway.**
+
+- A Stop sends `hold_queue: true` when the gateway reports `queue_held`. Hermes then treats it as the Stop of a
+  person: it holds the queued messages and pauses a running goal. An older gateway refuses the field.
+  `prompt.resume_queue` lets the queue go on, and so does a new message.
+- A model chosen during a turn is applied after it. When Hermes then needs a confirmation or refuses it, only a
+  `session.updated` event says so. The app repeats the change with the `confirm` of that event.
+- An approval of a file has the change in `file_diff`, or both texts in `edit` when an editor started the chat.
+
+From the Hermes Agent source of 24 December 2026 (`062877be89`), **not from a live gateway**:
+
+- `approval.respond` and `clarify.respond` return `status`, `resolved` or `already_resolved`. The second
+  means that the request had an answer or ran out of time, and that this answer did nothing.
+- An approval can carry `jobs`, the scheduled jobs that it creates. An allow must then name the jobs to keep
+  in `include`, by their `index` from 1. Without it Hermes refuses the allow with `invalid_params`.
+- An approval can carry `why`, `runs_on` with `boundary` (what a command can reach there), and `effect`
+  (what a connected service will do, to whom, and whether it can be undone). `file_diff` repeats
+  what `command` already shows, so the app does not draw it.
+- A question with `multi_select` takes several answers as a JSON list in the text of `answer`. Other text is
+  one answer.
+
+The time limit of a request comes from the Hermes Agent source of 24 December 2026 (`062877be89`),
+**not from a live gateway**. The contract types have only `timeout_s`. A snapshot adds `remaining_s`,
+and an event can carry `created_at` and `deadline_at` on the clock of the PC. The app counts from
+`remaining_s` where it can. `approval.pending` and turns from messaging platforms give no limit, so
+those requests show no time.
+
+## Refused sessions (24 December 2026, client behaviour)
+
+A JSON-RPC error in reply to `session.resume` is an answer about that session, so the client keeps
+the socket and every other session. This was tested with synthetic fixtures only. Which errors a live
+gateway returns here is not yet observed.
+
+- A refused resume acquires nothing. The client keeps the session's cursor, ignores events for it and
+  asks again on the next open or reconnect. The app shows **Retry loading history** and leaves the
+  chat's queued messages waiting.
+- A refused refresh keeps the earlier subscription. A refused rebuild after a replay gap releases it
+  with `session.detach`, because continuing would leave rows missing.
+- A refused `session.events.since` costs only the live prefix: the client falls back to the resume
+  snapshot. During reconnect, `not_found` still removes the session without a second request.
+- A lost, timed-out or malformed reply still recycles the socket, because a subscription may exist
+  that the client cannot name.
+- Two IDs that are open can turn out to be one session, for example after the gateway merged them
+  while the phone was offline. The client keeps the session that already has the resolved ID, makes
+  the other ID an alias for it, and releases the second subscription. It then subscribes the kept
+  session again, in case the gateway holds one subscription per connection. If that is refused, the
+  kept session is reported as refused, so its chat offers a retry. Whether a live gateway returns a
+  second subscription here is not yet observed. A gateway that holds several per connection would
+  keep the kept session's earlier one until the socket closes. Sequenced events are still delivered
+  once, but events without a sequence number could arrive more than once.
+
+## Refused tickets (24 December 2026, client behaviour)
+
+Tested with synthetic fixtures only. Why a live gateway or the proxy in front of it would answer 403
+is not yet observed.
+
+- After a 401 on `POST /api/auth/ws-ticket`, or a gateway without session authority or the expected
+  subprotocol, the client stops. Network changes and returning to the app do not ask again. **Retry**
+  asks once.
+- A 403 can be temporary, for example while a proxy restarts, so the client asks again every minute,
+  and at once when the network changes or the app returns to the foreground.
+
 ## Adversarial recovery verification — 16 November 2026
 
 The live `recovery-live.test.ts` test used only its own disposable GUI sessions. After deleting
 one session while retaining its client subscription, `session.events.since` returned **4001**
 with structured `data.reason: "not_found"`. An initial repair that expected only 4004 failed
 this check. Recovery now isolates this specific refusal for 4001 or 4004, removes that retained
-subscription, and continues recovering other sessions. Unrelated 4001 refusals still fail the
-connection attempt. The repaired client reconnected to `ready` and submitted successfully to
+subscription, and continues recovering other sessions. (At the time, unrelated 4001 refusals still
+failed the connection attempt; the client changed on 24 December 2026, see below.) The repaired client reconnected to `ready` and submitted successfully to
 the healthy session. Its remaining own test sessions were archived.
 
 `prompt.receipt {session_id, admission_id, include_result:true}` was also exercised against the

@@ -1,13 +1,16 @@
 {
   "source": "Hermes Agent apps/shared/src",
+  "commit": "704896596e841309a8391b90950eaf8d94978221",
   "sha256": {
-    "gateway-contract.generated.ts": "29140cdca2da433c7d3792cb8dd64daa6d92a9e8bbba771e10ac604f704c0523",
+    "gateway-contract.generated.ts": "064a43f759b25c374ffdd3e80e63d21f9fd8535d93f3bde9c754610c89f457c1",
     "gateway-events.ts": "0c44bbb5b2c76a5b355654438d0cb7a77bfe85b592b7fb89d17b3f25d271ed00",
-    "gateway-canonical.ts": "9183d7396514a58367684decb2ff357189deff082f2cc8c038ed6e7c8a8b480f",
+    "gateway-canonical.ts": "e2101357a266f230e97d49ebdef09ee4f7f6ee57d1d7583253a14d04e5eced01",
     "gateway-text.ts": "6e4b223e0e5168bdfcb6035c4600f4afab0ffa8c6508e2c0de1292c246911239",
     "reconnect-backoff.ts": "066a9efab5237e47b0b892ef72ec129485622a45ff8e1b964e278999c8466328",
-    "json-rpc-channel.ts": "4d623fcab8678f427f839d67252d4cdad408d6b6deb1a09c446debfdc0399b19",
-    "json-rpc-gateway.ts": "6271ca1b034e50df8ce88a2e3f0149a66247d0a2b989880bf8a16e6df94eda8e",
-    "LICENSE": "821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6"
+    "json-rpc-channel.ts": "a21ff3947657e71904ef65550fba8ee5b884b08d1b35c26770fd0a7f19b6e81a",
+    "gateway-failure.ts": "31daaf3c835815b77c4fd49047094c8c24fe36c6518b50a2a9fa053e348fa4f9",
+    "gateway-liveness-policy.ts": "0cbc621709332e94447c223cc37442bab04ebc6a41ec5431aca958e776464f37",
+    "user-device.ts": "6ab5f10016f07bcec6bdc9474fb37f348fe0e0364815ea13f5ec839f5ac3fe4d",
+    "LICENSE": "15557f5853f3906298ffc1da1b977def39b65bd7f7c63d6cc3d5161ea5c505e3"
   }
 }

@@ -13,9 +13,13 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { JsonRpcGatewayError } from "@hermes-mobile/protocol";
 import { appManager } from "../state";
 import { colors } from "../theme";
+import { countLines } from "./diffParser";
 import { DiffView } from "./DiffView";
 import { Sheet } from "./Sheet";
 import { Button, Card, ui } from "./UI";
+import { describeError } from "./describeError";
+import { CHECK_FAILED, checkSummary, type CheckSummary } from "./checkResult";
+import { visibleText } from "./agentText";
 
 export interface ChangesSheetProps {
   visible: boolean;
@@ -35,23 +39,6 @@ interface RollbackSessionDiffResult {
   diff_lines?: number;
   empty?: boolean;
   error?: string | null;
-}
-
-interface VerificationEvidenceRow {
-  command?: string | null;
-  canonical_command?: string | null;
-  status?: string | null;
-  exit_code?: number | null;
-  output_summary?: string | null;
-}
-
-interface VerificationStatusResult {
-  verification?: {
-    status: string;
-    evidence?: VerificationEvidenceRow | null;
-    root?: string | null;
-    changed_paths?: string[] | null;
-  } | null;
 }
 
 interface ShellExecResult {
@@ -92,6 +79,17 @@ const MONO_FONT = Platform.select({
   default: "monospace",
 });
 
+/** The gateway cuts a checkpoint's diff to this many characters, and does not say so. */
+const CHECKPOINT_DIFF_LENGTH = 4000;
+
+/** The gateway cuts a session's diff to what fits in one message, and reports how long it was. */
+function sessionDiffNotice({ diff = "", diff_lines: total = 0 }: RollbackSessionDiffResult) {
+  const sent = countLines(diff);
+  if (sent >= total) return undefined;
+  const [part, whole] = [sent, total].map((value) => value.toLocaleString("en-US"));
+  return `This diff is too long to send: these are the first ${part} of ${whole} lines. More files can be missing, and the last one can be incomplete.`;
+}
+
 function isMethodNotFound(error: unknown): boolean {
   if (error instanceof JsonRpcGatewayError && error.code === -32601) return true;
   if (
@@ -105,35 +103,17 @@ function isMethodNotFound(error: unknown): boolean {
   return false;
 }
 
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
-
-function verificationTone(status: string): { bg: string; fg: string; label: string } {
-  const normalized = status.trim().toLowerCase();
-  if (normalized === "passed" || normalized === "verified" || normalized === "ok") {
-    return { bg: colors.accentSurface, fg: colors.accent, label: `Verified (${normalized})` };
-  }
-  if (normalized === "failed" || normalized === "error") {
-    return { bg: colors.peachSurface, fg: colors.danger, label: "Verification failed" };
-  }
-  if (normalized === "stale" || normalized === "unverified") {
-    return {
-      bg: colors.warningSurface,
-      fg: colors.warning,
-      label: normalized === "stale" ? "Verification stale" : "Unverified",
-    };
-  }
-  if (normalized === "disabled" || normalized === "not_applicable") {
-    return { bg: colors.raised, fg: colors.muted, label: normalized.replace("_", " ") };
-  }
-  return { bg: colors.lavenderSurface, fg: colors.lavender, label: status || "Unknown" };
-}
+const CHECK_COLORS: Record<CheckSummary["tone"], string> = {
+  good: colors.accent,
+  bad: colors.danger,
+  old: colors.warning,
+  none: colors.text,
+};
 
 function policyLabel(policy: EditApprovalPolicy | null): string {
   if (policy === "ask") return "Ask before edits";
   if (policy === "workspace_session") return "Allow workspace edits";
-  if (policy === "session") return "Allow all session edits";
+  if (policy === "session") return "Allow all edits in this chat";
   return "Gateway default";
 }
 
@@ -148,14 +128,12 @@ function readSnapshotEditPolicy(sessionId: string): EditApprovalPolicy | null {
 export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: ChangesSheetProps) {
   const [tab, setTab] = useState<ChangesTab>("diff");
 
-  // Session diff + verification state
+  // Session diff and the last check of the project
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffResult, setDiffResult] = useState<RollbackSessionDiffResult | null>(null);
   const [diffUnavailable, setDiffUnavailable] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
-  const [verification, setVerification] = useState<NonNullable<
-    VerificationStatusResult["verification"]
-  > | null>(null);
+  const [check, setCheck] = useState<{ summary: CheckSummary; output: string } | null>(null);
 
   // Quick git status state
   const [gitBusy, setGitBusy] = useState(false);
@@ -216,13 +194,11 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
     setDiffError(null);
     setDiffUnavailable(false);
 
-    const [diffSettled, verifySettled] = await Promise.allSettled([
+    const [diffSettled, checkSettled] = await Promise.allSettled([
       appManager.request<RollbackSessionDiffResult>("rollback.session_diff", {
         session_id: targetSession,
       }),
-      appManager.request<VerificationStatusResult>("verification.status", {
-        session_id: targetSession,
-      }),
+      appManager.lastCheck(targetSession),
     ]);
 
     if (diffSeqRef.current !== seq || !isCurrent(targetSession, targetEpoch)) return;
@@ -233,14 +209,17 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       setDiffUnavailable(true);
       setDiffResult(null);
     } else {
-      setDiffError(errorMessage(diffSettled.reason, "Could not load session diff."));
+      setDiffError(describeError(diffSettled.reason, "Could not load the changes of this chat."));
     }
 
-    if (verifySettled.status === "fulfilled") {
-      setVerification(verifySettled.value?.verification ?? null);
-    } else {
-      setVerification(null);
-    }
+    setCheck(
+      checkSettled.status === "fulfilled"
+        ? {
+            summary: checkSummary(checkSettled.value),
+            output: checkSettled.value?.evidence?.output_summary?.trim() ?? "",
+          }
+        : { summary: CHECK_FAILED, output: "" },
+    );
 
     setDiffLoading(false);
   }, [endpointEpoch, isCurrent, sessionId]);
@@ -267,7 +246,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
         setCheckpointsUnavailable(true);
         setCheckpoints([]);
       } else {
-        setCheckpointsError(errorMessage(error, "Could not load checkpoints."));
+        setCheckpointsError(describeError(error, "Could not load checkpoints."));
       }
     } finally {
       if (listSeqRef.current === seq && isCurrent(targetSession, targetEpoch)) {
@@ -296,7 +275,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
     }
     setTab("diff");
     setDiffResult(null);
-    setVerification(null);
+    setCheck(null);
     setGitOutput(null);
     setGitError(null);
     setPolicyNotice(null);
@@ -335,7 +314,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       if (isMethodNotFound(error)) {
         setGitError("Shell execution is not supported by this gateway.");
       } else {
-        setGitError(errorMessage(error, "Could not run git status."));
+        setGitError(describeError(error, "Could not run git status."));
       }
     } finally {
       if (gitSeqRef.current === seq && isCurrent(targetSession, targetEpoch)) {
@@ -361,14 +340,14 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       setPolicyNotice(
         enableGuardrail
           ? "Guardrail enabled: Hermes will ask before editing files."
-          : "Guardrail relaxed: workspace edits allowed for this session.",
+          : "Guardrail relaxed: workspace edits allowed for this chat.",
       );
     } catch (error) {
       if (policySeqRef.current !== seq || !isCurrent(targetSession, targetEpoch)) return;
       if (isMethodNotFound(error)) {
         setPolicyNotice("Edit policy mutation is not supported by this gateway.");
       } else {
-        setPolicyNotice(errorMessage(error, "Could not update edit guardrail."));
+        setPolicyNotice(describeError(error, "Could not update edit guardrail."));
       }
     } finally {
       if (policySeqRef.current === seq && isCurrent(targetSession, targetEpoch)) {
@@ -411,7 +390,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       if (isMethodNotFound(error)) {
         setCheckpointDiffError("Checkpoint diff is not supported by this gateway.");
       } else {
-        setCheckpointDiffError(errorMessage(error, "Could not load checkpoint diff."));
+        setCheckpointDiffError(describeError(error, "Could not load checkpoint diff."));
       }
     } finally {
       if (inspectSeqRef.current === seq && isCurrent(targetSession, targetEpoch)) {
@@ -456,7 +435,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       if (isMethodNotFound(error)) {
         setRestoreNotice("Checkpoint restore is not supported by this gateway.");
       } else {
-        setRestoreNotice(errorMessage(error, "Could not restore checkpoint."));
+        setRestoreNotice(describeError(error, "Could not restore checkpoint."));
       }
     } finally {
       if (restoreSeqRef.current === seq && isCurrent(targetSession, targetEpoch)) {
@@ -466,19 +445,19 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
   };
 
   const guardrailEnabled = editPolicy === "ask";
-  const verifyPill = verification?.status ? verificationTone(verification.status) : null;
 
   return (
     <Sheet
       visible={visible}
       title="Changes & Review"
       onClose={onClose}
+      onBack={confirmRestoreHash ? () => setConfirmRestoreHash(null) : undefined}
       closeDisabled={restoringHash !== null}
     >
       <View style={styles.tabBar}>
         {(
           [
-            { id: "diff", label: "Session diff" },
+            { id: "diff", label: "Chat changes" },
             { id: "checkpoints", label: "Checkpoints" },
           ] as const
         ).map((item) => {
@@ -504,24 +483,18 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
       >
         {tab === "diff" ? (
           <>
-            {verifyPill && (
+            {check && (
               <Card style={styles.sectionCard}>
-                <View style={styles.rowBetween}>
-                  <Text style={ui.label}>Verification</Text>
-                  <View style={[styles.badge, { backgroundColor: verifyPill.bg }]}>
-                    <Text style={[styles.badgeText, { color: verifyPill.fg }]}>
-                      {verifyPill.label}
-                    </Text>
-                  </View>
-                </View>
-                {!!verification?.evidence?.command && (
-                  <Text style={styles.monoLine} numberOfLines={2}>
-                    $ {verification.evidence.command}
-                  </Text>
+                <Text style={ui.label}>Last check</Text>
+                <Text style={[styles.checkLabel, { color: CHECK_COLORS[check.summary.tone] }]}>
+                  {check.summary.label}
+                </Text>
+                {!!check.summary.detail && (
+                  <Text style={ui.text}>{visibleText(check.summary.detail)}</Text>
                 )}
-                {!!verification?.evidence?.output_summary && (
+                {!!check.output && (
                   <Text style={ui.muted} numberOfLines={3}>
-                    {verification.evidence.output_summary}
+                    {visibleText(check.output)}
                   </Text>
                 )}
               </Card>
@@ -529,10 +502,10 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
 
             <Card style={styles.sectionCard}>
               <View style={styles.rowBetween}>
-                <Text style={ui.label}>Session diff</Text>
+                <Text style={ui.label}>Chat changes</Text>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Refresh session diff"
+                  accessibilityLabel="Refresh chat changes"
                   disabled={diffLoading}
                   onPress={() => void loadSessionDiff()}
                   style={({ pressed }) => [
@@ -551,7 +524,9 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                   <Text style={ui.muted}>Loading workspace diff…</Text>
                 </View>
               ) : diffUnavailable ? (
-                <Text style={ui.muted}>Session diff is not supported by this gateway version.</Text>
+                <Text style={ui.muted}>
+                  This gateway version cannot show the changes of a chat.
+                </Text>
               ) : diffError ? (
                 <View style={styles.gap8}>
                   <Text style={[ui.text, { color: colors.danger }]}>{diffError}</Text>
@@ -559,12 +534,12 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                 </View>
               ) : !diffResult || !diffResult.enabled ? (
                 <Text style={ui.muted}>
-                  Checkpoints are disabled for this session, so no session diff is tracked.
+                  Checkpoints are disabled for this chat, so its changes are not tracked.
                 </Text>
               ) : diffResult.error ? (
                 <Text style={[ui.muted, { color: colors.danger }]}>{diffResult.error}</Text>
               ) : diffResult.empty || !diffResult.diff?.trim() ? (
-                <Text style={ui.muted}>No uncommitted workspace changes in this session.</Text>
+                <Text style={ui.muted}>No uncommitted workspace changes in this chat.</Text>
               ) : (
                 <View style={styles.gap10}>
                   {!!diffResult.stat?.trim() && (
@@ -572,7 +547,11 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                       {diffResult.stat.trim()}
                     </Text>
                   )}
-                  <DiffView diff={diffResult.diff} defaultExpanded />
+                  <DiffView
+                    diff={diffResult.diff}
+                    notice={sessionDiffNotice(diffResult)}
+                    defaultExpanded
+                  />
                 </View>
               )}
             </Card>
@@ -617,6 +596,7 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                 </View>
                 <Switch
                   accessibilityLabel="Away-mode edit guardrail"
+                  style={ui.switch}
                   value={guardrailEnabled}
                   disabled={policyBusy}
                   onValueChange={(next) => void handleToggleGuardrail(next)}
@@ -675,9 +655,9 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                   <Button secondary label="Retry" onPress={() => void loadCheckpoints()} />
                 </View>
               ) : !checkpointsEnabled ? (
-                <Text style={ui.muted}>Checkpoints are disabled for this session.</Text>
+                <Text style={ui.muted}>Checkpoints are disabled for this chat.</Text>
               ) : checkpoints.length === 0 ? (
-                <Text style={ui.muted}>No checkpoints recorded for this session yet.</Text>
+                <Text style={ui.muted}>No checkpoints recorded for this chat yet.</Text>
               ) : (
                 <View style={styles.gap10}>
                   {checkpoints.map((cp, index) => {
@@ -741,7 +721,15 @@ export function ChangesSheet({ visible, sessionId, endpointEpoch, onClose }: Cha
                                     {checkpointDiff.stat.trim()}
                                   </Text>
                                 )}
-                                <DiffView diff={checkpointDiff.diff} compact />
+                                <DiffView
+                                  diff={checkpointDiff.diff}
+                                  notice={
+                                    [...checkpointDiff.diff].length === CHECKPOINT_DIFF_LENGTH
+                                      ? "Hermes sends only the start of a long checkpoint diff. More files can be missing, and the last one can be incomplete."
+                                      : undefined
+                                  }
+                                  compact
+                                />
                               </View>
                             ) : (
                               <Text style={ui.muted}>
@@ -808,7 +796,7 @@ const styles = StyleSheet.create({
   },
   tabButton: {
     flex: 1,
-    minHeight: 44,
+    minHeight: 48,
     borderRadius: 14,
     backgroundColor: colors.raised,
     alignItems: "center",
@@ -866,22 +854,14 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   iconBtn: {
-    width: 38,
-    height: 38,
+    width: 48,
+    height: 48,
     borderRadius: 12,
     backgroundColor: colors.raised,
     alignItems: "center",
     justifyContent: "center",
   },
-  badge: {
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  badgeText: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
+  checkLabel: { fontSize: 15, fontWeight: "700" },
   monoLine: {
     color: colors.text,
     fontFamily: MONO_FONT,

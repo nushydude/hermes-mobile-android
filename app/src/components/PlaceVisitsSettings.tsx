@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { CameraView, useCameraPermissions } from "expo-camera";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   AppState,
@@ -13,67 +12,20 @@ import {
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { readPlaceVisitsPairing, type PlaceVisitsPairing } from "../state/placeVisitsPairing";
 import { colors } from "../theme";
+import { allowCamera, QrScanner } from "./QrScanner";
+import { PreferenceSwitch } from "./PreferenceSwitch";
 import { Button, Card, ui } from "./UI";
+import { useBack } from "./useBack";
+import { useNotificationPermission } from "./useNotificationPermission";
+import { explanation } from "./placeVisitWarnings";
 import {
   placeVisitsNative,
   type AutomaticReadingsStatus,
   type PlaceKind,
+  type PlaceVisitSetting,
   type PlaceVisitsNativeModule,
   type PlaceVisitsStatus,
 } from "./placeVisitsNative";
-
-// Browser previews exercise the same actions without native alert dialogs.
-function confirmAction(
-  title: string,
-  message?: string,
-  buttons?: Parameters<typeof Alert.alert>[2],
-) {
-  if (Platform.OS !== "web") return Alert.alert(title, message, buttons);
-  if (globalThis.confirm([title, message].filter(Boolean).join("\n\n"))) {
-    buttons?.findLast((button) => button.style !== "cancel")?.onPress?.();
-  }
-}
-
-const explanations: Record<string, string> = {
-  foreground_permission_required: "Allow precise location while using the app.",
-  background_permission_required:
-    "Choose Allow all the time to record visits when the app is closed.",
-  location_disabled: "Turn on Android location services to record visits.",
-  location_fix_unavailable:
-    "A sufficiently accurate location is unavailable. Try again near the place.",
-  geofence_unavailable: "Android geofencing is unavailable on this device.",
-  overlapping_places: "That place is too close to another saved place.",
-  place_limit: "You can monitor up to eight places.",
-  queue_full: "Sync pending visits before adding another place.",
-  work_exists: "Remove the saved Work place before adding a different one.",
-  invalid_place: "Enter a place name between 1 and 40 characters.",
-  activity_unavailable: "Open Hermes Mobile to change location permissions.",
-  not_paired: "Pair with Home Dashboard first.",
-  no_places: "Add a place before enabling recording.",
-  dashboard_update_required: "Update Home Dashboard to use this feature.",
-  automatic_readings_disabled: "Enable automatic location readings in Home Dashboard Settings.",
-  automatic_capture_unavailable: "Automatic location recording is unavailable on this device.",
-  automatic_connection_unavailable: "Connect to Home Dashboard over Tailscale, then try again.",
-  automatic_tls_error:
-    "The secure connection to Home Dashboard could not be verified. Check its certificate and address, then retry upload.",
-  automatic_sync_rejected: "Home Dashboard could not accept the readings. Check its Settings.",
-  automatic_pair_again: "Pair again in Home Dashboard Settings.",
-  credential_unavailable:
-    "Encrypted credential storage is temporarily unavailable on this phone. Try again in a moment.",
-  invalid_pairing: "Create a fresh pairing code in Home Dashboard Settings.",
-  pairing_failed: "Check Tailscale, then create a fresh pairing code in Home Dashboard Settings.",
-  pairing_commit_failed:
-    "Could not save the new pairing on this phone. Your local places and data were kept, but the scanned code cannot be reused — create a fresh pairing code in Home Dashboard Settings to try again.",
-  pairing_rejected: "Create a fresh pairing code in Home Dashboard Settings.",
-  pair_again: "Pair again in Home Dashboard Settings.",
-  coverage_lost: "Some older visits could not sync. Home Dashboard may have a tracking gap.",
-  sync_rejected:
-    "Home Dashboard could not accept these visits. Open its Settings to check the connection.",
-};
-
-function explanation(code: string | null | undefined) {
-  return code && Object.hasOwn(explanations, code) ? explanations[code] : null;
-}
 
 function failureMessage(error: unknown) {
   const value = error as { code?: string; message?: string } | null;
@@ -100,7 +52,7 @@ export function PlaceVisitsSettings() {
   );
 }
 
-type ErrorSection = "places" | "automatic" | "dashboard";
+type ErrorSection = "places" | "briefs" | "automatic" | "dashboard";
 
 function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule }) {
   const [status, setStatus] = useState<PlaceVisitsStatus | null>(null);
@@ -111,13 +63,17 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
   const [scanning, setScanning] = useState(false);
   const [pairing, setPairing] = useState<PlaceVisitsPairing | null>(null);
   const [editor, setEditor] = useState(false);
+  useBack(scanning, () => setScanning(false));
+  useBack(!!pairing, () => {
+    if (!busy) setPairing(null);
+  });
+  useBack(editor, () => setEditor(false));
   const [name, setName] = useState("");
   const [kind, setKind] = useState<PlaceKind>("work");
-  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const notifications = useNotificationPermission();
   const active = useRef(false);
   const generation = useRef(0);
   const operation = useRef(false);
-  const scanLocked = useRef(false);
   const automaticAvailable =
     typeof native.automaticStatus === "function" &&
     typeof native.setAutomaticRecording === "function" &&
@@ -164,6 +120,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
     if (Platform.OS === "web") globalThis.addEventListener("focus", refreshOnFocus);
     return () => {
       active.current = false;
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- It counts the reads, and holds no view.
       generation.current++;
       subscription.remove();
       focus?.remove();
@@ -179,7 +136,9 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
     try {
       await action();
     } catch (failure) {
-      if (active.current) setError({ section, message: failureMessage(failure) });
+      const message =
+        section === "briefs" ? "Could not change this. Please try again." : failureMessage(failure);
+      if (active.current) setError({ section, message });
     } finally {
       if (active.current) await refresh();
       operation.current = false;
@@ -193,18 +152,15 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
       return;
     }
     await perform("dashboard", async () => {
-      const permission = cameraPermission?.granted
-        ? cameraPermission
-        : await requestCameraPermission();
+      const allowed = await allowCamera();
       if (!active.current) return;
-      if (!permission.granted) {
+      if (!allowed) {
         setError({
           section: "dashboard",
           message: "Allow camera access to scan the code in Home Dashboard Settings.",
         });
         return;
       }
-      scanLocked.current = false;
       setScanning(true);
     });
   }
@@ -214,6 +170,14 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
     setKind(isFirstWork ? "work" : "other");
     setName(isFirstWork ? "Work" : "");
     setEditor(true);
+  }
+
+  function setBrief(place: PlaceVisitSetting, when: "arriving" | "leaving", wanted: boolean) {
+    const briefs = { ...place.briefs, [when]: wanted };
+    void perform("briefs", async () => {
+      await native.setBriefs(place.id, briefs.arriving, briefs.leaving);
+      if (wanted && notifications.permission === "request") await notifications.change();
+    });
   }
 
   function checkStatus() {
@@ -227,6 +191,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
   const recovery = status?.recovery
     ? (explanation(status.recovery) ?? "Visit sync needs attention. Check Home Dashboard Settings.")
     : null;
+  const briefsWanted = !!status?.places.some(({ briefs }) => briefs.arriving || briefs.leaving);
   const automaticIssue = automatic?.reason
     ? (explanation(automatic.reason) ??
       "Automatic location recording needs attention. Check Home Dashboard and Android settings.")
@@ -272,7 +237,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
             color={colors.peach}
             disabled={busy}
             onPress={() =>
-              confirmAction(
+              Alert.alert(
                 "Replace your dashboard pairing?",
                 "If Home Dashboard still shows a paired phone, revoke it before creating a new code. Pairing again clears saved places and unsent visits or readings from this phone.",
                 [
@@ -285,16 +250,12 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
         </>
       ) : scanning ? (
         <>
-          <CameraView
-            style={{ height: 230, borderRadius: 12, overflow: "hidden" }}
-            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            onMountError={() => {
+          <QrScanner
+            onFail={() => {
               setScanning(false);
               setError({ section: "dashboard", message: "Could not open the camera." });
             }}
-            onBarcodeScanned={({ data }) => {
-              if (scanLocked.current) return;
-              scanLocked.current = true;
+            onCode={(data) => {
               setScanning(false);
               const record = readPlaceVisitsPairing(data);
               if (record) setPairing(record);
@@ -304,8 +265,8 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                   message: "Scan a Place visits pairing code from Home Dashboard Settings.",
                 });
             }}
+            onCancel={() => setScanning(false)}
           />
-          <Button label="Cancel scan" secondary onPress={() => setScanning(false)} />
         </>
       ) : pairing ? (
         <>
@@ -425,7 +386,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                     style={({ pressed }) => [styles.remove, (busy || pressed) && { opacity: 0.55 }]}
                     disabled={busy}
                     onPress={() => {
-                      confirmAction(
+                      Alert.alert(
                         "Remove place?",
                         "The phone will stop monitoring it. Saved visits expire after 90 days.",
                         [
@@ -516,7 +477,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                     if (status.backgroundGranted) {
                       void perform("places", () => native.setRecording(true));
                     } else {
-                      confirmAction(
+                      Alert.alert(
                         "Record visits while the app is closed?",
                         "In Android Settings, choose Allow all the time for location. Then return here to enable recording.",
                         [
@@ -630,7 +591,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                 color={colors.lavender}
                 disabled={busy}
                 onPress={() => {
-                  confirmAction(
+                  Alert.alert(
                     "Pause automatic stops?",
                     "Unsent readings will be removed from this phone. Manage uploaded history in Home Dashboard.",
                     [
@@ -658,7 +619,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                   label="Allow background location"
                   disabled={busy}
                   onPress={() => {
-                    confirmAction(
+                    Alert.alert(
                       "Allow location in the background?",
                       "In Android Settings, choose Allow all the time for location. Then return here to enable automatic stops.",
                       [
@@ -677,7 +638,7 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
                   label="Enable automatic stops"
                   disabled={busy}
                   onPress={() => {
-                    confirmAction(
+                    Alert.alert(
                       "Enable automatic stops?",
                       "The phone will send coordinates, capture times, and location accuracy to your paired Home Dashboard, including when the app is closed.",
                       [
@@ -726,7 +687,62 @@ function NativePlaceVisitsSettings({ native }: { native: PlaceVisitsNativeModule
         )}
       </Card>
 
-      {/* AUD-624: Arrival/departure briefing toggle deferred pending full native briefing consent and dispatch wiring. */}
+      {status?.paired && status.places.length > 0 && (
+        <Card style={styles.section}>
+          <SectionHeader
+            icon="walk"
+            title="Commute brief"
+            color={colors.accent}
+            background={colors.accentSurface}
+          />
+          <Text style={ui.muted}>
+            A notification with how many items need you, when you arrive at a saved place or leave
+            it. It shows only the counts that this phone knows, and comes only when something is
+            waiting.
+          </Text>
+          {error?.section === "briefs" && (
+            <Text accessibilityLiveRegion="polite" style={styles.warning}>
+              {error.message}
+            </Text>
+          )}
+          {briefsWanted && !status.recording && (
+            <Text style={styles.warning}>Turn on saved-place recording to get the brief.</Text>
+          )}
+          {briefsWanted && notifications.permission && notifications.permission !== "enabled" && (
+            <>
+              <Text style={styles.warning}>
+                Notifications from Hermes are off in Android, so the brief cannot appear.
+              </Text>
+              <PlaceAction
+                label="Allow notifications"
+                color={colors.accent}
+                disabled={busy}
+                onPress={() => void perform("briefs", notifications.change)}
+              />
+            </>
+          )}
+          {status.places.map((place) => (
+            <Fragment key={place.id}>
+              <PreferenceSwitch
+                label={`Arriving at ${place.name}`}
+                value={place.briefs.arriving}
+                disabled={busy}
+                onChange={(wanted) => setBrief(place, "arriving", wanted)}
+              />
+              <PreferenceSwitch
+                label={`Leaving ${place.name}`}
+                value={place.briefs.leaving}
+                disabled={busy}
+                onChange={(wanted) => setBrief(place, "leaving", wanted)}
+              />
+            </Fragment>
+          ))}
+          <Text style={ui.muted}>
+            Android notices an arrival after about five minutes. A stay or an absence of less than
+            half an hour does not count.
+          </Text>
+        </Card>
+      )}
 
       {status?.paired && dashboardCard}
     </>

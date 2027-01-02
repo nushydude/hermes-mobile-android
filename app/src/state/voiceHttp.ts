@@ -1,6 +1,11 @@
+export class ResponseTooLargeError extends Error {
+  constructor() {
+    super("Response too large");
+  }
+}
 export async function limitedText(response: Response, limit: number) {
   const size = Number(response.headers.get("content-length"));
-  if (Number.isFinite(size) && size > limit) throw new Error("Response too large");
+  if (Number.isFinite(size) && size > limit) throw new ResponseTooLargeError();
   const stream = response.body as ReadableStream<Uint8Array> | null;
   if (stream && typeof stream.getReader === "function") {
     const reader = stream.getReader();
@@ -14,7 +19,7 @@ export async function limitedText(response: Response, limit: number) {
         total += part.value.byteLength;
         if (total > limit) {
           await reader.cancel();
-          throw new Error("Response too large");
+          throw new ResponseTooLargeError();
         }
         text += decoder.decode(part.value, { stream: true });
       }
@@ -24,6 +29,6 @@ export async function limitedText(response: Response, limit: number) {
     }
   }
   const text = await response.text();
-  if (text.length > limit) throw new Error("Response too large");
+  if (text.length > limit) throw new ResponseTooLargeError();
   return text;
 }

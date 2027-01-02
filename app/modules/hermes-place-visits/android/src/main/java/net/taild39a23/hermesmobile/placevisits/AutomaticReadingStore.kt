@@ -189,18 +189,25 @@ internal class AutomaticReadingStore internal constructor(
   }
 
   fun status(): Map<String, Any?> = storage.transaction { tx ->
-    validateCredential(tx)
+    val paired = validateCredential(tx) is CredentialReadResult.Present
+    val reason = tx.get("reason")
     prune(tx, clock())
     val count = tx.readingCount()
     mapOf(
       "enabled" to (tx.get("enabled") == "true"),
       "captureReason" to tx.get("captureReason").ifEmpty { null },
-      "reason" to tx.get("reason").ifEmpty { null },
+      "reason" to if (paired && reason == "automatic_pair_again") "automatic_turned_off" else reason.ifEmpty { null },
       "pendingCount" to count,
       "lastCaptureAt" to tx.get("lastCapture").toLongOrNull(),
       "lastUploadAt" to tx.get("lastUpload").toLongOrNull(),
       "expiredCount" to tx.get("expired", "0").toLong(),
     )
+  }
+
+  /** Returns false when Automatic Stops was turned off, or on again, since [expected]. */
+  fun expire(expected: Long): Boolean = storage.transaction { tx ->
+    prune(tx, clock())
+    AutomaticSyncPolicy.currentGeneration(tx.get("enabled") == "true", expected, tx.get("generation").toLongOrNull())
   }
 
   fun generation(): Long? = storage.transaction { tx ->
@@ -238,6 +245,7 @@ internal class AutomaticReadingStore internal constructor(
       val last = tx.get("lastCapture").toLongOrNull() ?: 0L
       if (timestamp > last) tx.put("lastCapture", timestamp)
     }
+    tx.put("captureReason", "") // a delivery proves that capture works
     val excess = tx.trimExcessReadings(2160)
     if (excess > 0) tx.put("expired", tx.get("expired", "0").toLong() + excess)
   }
@@ -285,15 +293,9 @@ internal class AutomaticReadingStore internal constructor(
     true
   }
 
-  // A timed-out registration may complete late. Rotate the fence without
-  // discarding consent or queued readings, so its callbacks cannot be accepted.
-  fun captureFailed(expected: Long): Boolean = storage.transaction { tx ->
-    val readResult = validateCredential(tx)
-    if (readResult !is CredentialReadResult.Present) return@transaction false
-    if (!AutomaticSyncPolicy.currentGeneration(tx.get("enabled") == "true", expected, tx.get("generation").toLongOrNull())) return@transaction false
-    tx.put("generation", expected + 1)
-    tx.put("captureReason", "automatic_capture_unavailable")
-    true
+  fun captureNeedsRepair(): Boolean = storage.transaction { tx ->
+    val last = maxOf(tx.get("lastCapture").toLongOrNull() ?: 0L, tx.get("started").toLongOrNull() ?: 0L)
+    tx.get("captureReason").isNotEmpty() || clock() - last > 60 * 60_000
   }
 
   fun captureResult(expected: Long, success: Boolean) = storage.transaction { tx ->

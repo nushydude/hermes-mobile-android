@@ -7,6 +7,8 @@ export type PlaceVisitSetting = {
   name: string;
   kind: PlaceKind;
   radius: number;
+  /** When the owner wants a notification with how much waits for them. */
+  briefs: { arriving: boolean; leaving: boolean };
 };
 
 export type PlaceVisitsStatus = {
@@ -32,6 +34,9 @@ export type AutomaticReadingsStatus = {
   expiredCount: number;
 };
 
+/** Why each kind of location recording has stopped by itself. Null while it works or is off. */
+export type StoppedRecording = { visits: string | null; automatic: string | null };
+
 export type PlaceVisitsNativeModule = {
   status(): Promise<PlaceVisitsStatus>;
   pair(origin: string, code: string): Promise<void>;
@@ -39,6 +44,7 @@ export type PlaceVisitsNativeModule = {
   setRecording(enabled: boolean): Promise<void>;
   retrySync(): Promise<void>;
   removePlace(id: string): Promise<void>;
+  setBriefs(id: string, arriving: boolean, leaving: boolean): Promise<void>;
   openLocationSettings(): Promise<void>;
   requestForegroundPermission(): Promise<void>;
   requestBackgroundPermission(): Promise<void>;
@@ -46,6 +52,8 @@ export type PlaceVisitsNativeModule = {
   setAutomaticRecording?(enabled: boolean): Promise<void>;
   retryAutomaticCapture?(): Promise<void>;
   retryAutomaticUpload?(): Promise<void>;
+  resumeUploads?(): Promise<void>;
+  stopped?(): Promise<StoppedRecording>;
 };
 
 export const placeVisitsNative =

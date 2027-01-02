@@ -8,7 +8,9 @@ import {
 } from "react";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { useBackgroundAudio } from "../preferences";
 import { colors } from "../theme";
+import { useScreenOn } from "./screenAwake";
 import type { SpeechLease } from "./speechOwner";
 import { ui } from "./UI";
 import type { VoicePlayback } from "./voicePlayback";
@@ -94,7 +96,13 @@ export function TypedReplyAudio({
   ];
   const part = Number(partStr);
   const lease = leaseRef.current;
-  if (!lease?.owns() || phase === "idle" || phase === "error") return null;
+  // Reading goes on with the screen off when the owner chose that.
+  const readsWithScreenOff = useBackgroundAudio();
+  useScreenOn(
+    !readsWithScreenOff && !!lease?.owns() && (phase === "preparing" || phase === "playing"),
+  );
+  // Only a voice conversation has a program that waits for more.
+  if (!lease?.owns() || phase === "idle" || phase === "error" || phase === "waiting") return null;
 
   const stop = () => {
     if (leaseRef.current !== lease) return false;
