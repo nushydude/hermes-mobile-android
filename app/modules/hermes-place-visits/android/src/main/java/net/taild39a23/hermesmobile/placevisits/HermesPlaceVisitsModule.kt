@@ -72,6 +72,8 @@ class HermesPlaceVisitsModule : Module() {
         store.enable(credential)
         runCatching { MobileTelemetrySync.schedule(context, now = true) }
       }
+      // Return Unit explicitly so Expo JSI never serializes kotlin.Result<Unit>.
+      Unit
     }
     AsyncFunction("enqueueMobileTelemetry") Coroutine { eventsJson: String ->
       val context = context()
