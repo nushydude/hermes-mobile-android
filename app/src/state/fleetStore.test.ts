@@ -510,6 +510,63 @@ describe("fleetStore", () => {
     fleetStore.markApprovalReceived("s1", "req-1", m.epoch);
     expect(m.request).toHaveBeenCalledTimes(5);
   });
+
+  it("caps retrySessions to 12 chats, skips when refresh is in flight, and preserves rosterFailed", async () => {
+    const many = Array.from({ length: 16 }, (_, i) => ({
+      session_id: `s${String(i).padStart(2, "0")}`,
+      subagents: 0,
+      processes: 0,
+    }));
+    m.request.mockImplementation((method: string) => {
+      if (method === "subagent.roster") return Promise.resolve({ sessions: many });
+      if (method === "delegation.status") return Promise.resolve({ paused: false, active: [] });
+      if (method === "approval.pending") return Promise.resolve({ approvals: [] });
+      return Promise.resolve({});
+    });
+    await fleetStore.refresh(m.epoch);
+
+    m.request.mockClear();
+    await fleetStore.retrySessions(
+      many.map((row) => row.session_id),
+      m.epoch,
+    );
+    expect(m.request).toHaveBeenCalledTimes(12);
+
+    // Preserve rosterFailed and partialCoverage across retrySessions
+    m.request.mockImplementation((method: string) => {
+      if (method === "subagent.roster") return Promise.reject(new Error("Roster down"));
+      if (method === "delegation.status") return Promise.resolve({ paused: false, active: [] });
+      if (method === "approval.pending") return Promise.resolve({ approvals: [] });
+      return Promise.resolve({});
+    });
+    await fleetStore.refresh(m.epoch);
+    expect(fleetStore.getSnapshot().rosterFailed).toBe(true);
+    expect(fleetStore.getSnapshot().partialCoverage).toBe(true);
+
+    m.request.mockImplementation((method: string) => {
+      if (method === "approval.pending") return Promise.resolve({ approvals: [] });
+      return Promise.resolve({});
+    });
+    await fleetStore.retrySessions(["s00"], m.epoch);
+    expect(fleetStore.getSnapshot().rosterFailed).toBe(true);
+    expect(fleetStore.getSnapshot().partialCoverage).toBe(true);
+    expect(fleetStore.getSnapshot().error).toBe("Roster down");
+
+    // Ignore retrySessions while a refresh is already in flight
+    const gate = deferred<{ sessions: Array<{ session_id: string }> }>();
+    m.request.mockImplementation((method: string) => {
+      if (method === "subagent.roster") return gate.promise;
+      if (method === "delegation.status") return Promise.resolve({ paused: false, active: [] });
+      if (method === "approval.pending") return Promise.resolve({ approvals: [] });
+      return Promise.resolve({});
+    });
+    const inFlight = fleetStore.refresh(m.epoch);
+    m.request.mockClear();
+    await fleetStore.retrySessions(["s01"], m.epoch);
+    expect(m.request).not.toHaveBeenCalledWith("approval.pending", expect.anything());
+    gate.resolve({ sessions: many });
+    await inFlight;
+  });
 });
 
 describe("approvals in chats without live events", () => {

@@ -303,6 +303,110 @@ describe("sinceYouLeft", () => {
     }
   });
 
+  it("emits a plain-English gap when roster refresh failed with no failed or unchecked chats", () => {
+    const base = 1700000000000;
+    const model = buildSinceYouLeft({
+      origin: "https://gw-a.example",
+      lastReviewedAt: base,
+      now: base + 1000,
+      connected: true,
+      sessions: [],
+      chats: {},
+      attentionItems: [],
+      outbox: [],
+      queuedEdits: [],
+      fleet: {
+        sessionCoverage: {},
+        checkedCount: 0,
+        totalEligibleCount: 0,
+        failedSessionIds: [],
+        partialCoverage: true,
+        rosterFailed: true,
+        lastRefreshAt: base + 1000,
+        approvalDiscoverySupported: true,
+        error: "Roster timeout",
+      },
+      formatTime: fixedFormatTime,
+    });
+
+    expect(model.hasGap).toBe(true);
+    expect(model.canShowAllClear).toBe(false);
+    expect(model.coverageGaps).toEqual([
+      "Couldn't refresh the full list of active chats (Roster timeout).",
+    ]);
+  });
+
+  it("routes Could not check rows to Open chat when gateway cannot list requests", () => {
+    const base = 1700000000000;
+    const model = buildSinceYouLeft({
+      origin: "https://gw-a.example",
+      lastReviewedAt: base,
+      now: base + 1000,
+      connected: true,
+      sessions: [{ id: "s1", title: "Alpha" }],
+      chats: {},
+      attentionItems: [],
+      outbox: [],
+      queuedEdits: [],
+      fleet: {
+        sessionCoverage: {
+          s1: {
+            lastCheckedAt: null,
+            status: "unchecked",
+            error: "This gateway cannot list the requests of all chats",
+            pendingCount: 0,
+          },
+        },
+        checkedCount: 0,
+        totalEligibleCount: 1,
+        failedSessionIds: [],
+        partialCoverage: true,
+        rosterFailed: false,
+        lastRefreshAt: base + 1000,
+        approvalDiscoverySupported: false,
+        error: null,
+      },
+      formatTime: fixedFormatTime,
+    });
+
+    const row = model.sections.find((s) => s.id === "could_not_check")?.items[0];
+    expect(row).toMatchObject({ actionKind: "open_chat", actionLabel: "Open chat" });
+  });
+
+  it("does not misattribute a roster error to failed chats", () => {
+    const base = 1700000000000;
+    const model = buildSinceYouLeft({
+      origin: "https://gw-a.example",
+      lastReviewedAt: base,
+      now: base + 1000,
+      connected: true,
+      sessions: [],
+      chats: {},
+      attentionItems: [],
+      outbox: [],
+      queuedEdits: [],
+      fleet: {
+        sessionCoverage: {
+          s1: { lastCheckedAt: null, status: "error", pendingCount: 0 },
+        },
+        checkedCount: 0,
+        totalEligibleCount: 1,
+        failedSessionIds: ["s1"],
+        partialCoverage: true,
+        rosterFailed: true,
+        lastRefreshAt: base + 1000,
+        approvalDiscoverySupported: true,
+        error: "Roster boom",
+      },
+      formatTime: fixedFormatTime,
+    });
+
+    expect(model.coverageGaps).toEqual([
+      "Couldn't check 1 chat.",
+      "Couldn't refresh the full list of active chats (Roster boom).",
+    ]);
+  });
+
   it("sets canShowAllClear only when connected, zero gaps, and zero items", () => {
     const base = 1700000000000;
     const model = buildSinceYouLeft({

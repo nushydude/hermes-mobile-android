@@ -56,6 +56,7 @@ export interface FleetState {
   totalEligibleCount: number;
   failedSessionIds: string[];
   partialCoverage: boolean;
+  rosterFailed?: boolean;
   lastRefreshAt: number | null;
   approvalDiscoverySupported: boolean | null;
   refreshing: boolean;
@@ -79,6 +80,7 @@ function initialState(): FleetState {
     totalEligibleCount: 0,
     failedSessionIds: [],
     partialCoverage: false,
+    rosterFailed: false,
     lastRefreshAt: null,
     approvalDiscoverySupported: null,
     refreshing: false,
@@ -571,6 +573,7 @@ export const fleetStore = {
       totalEligibleCount: summary.totalEligibleCount,
       failedSessionIds: summary.failedSessionIds,
       partialCoverage: summary.partialCoverage,
+      rosterFailed,
       lastRefreshAt: now,
       approvalDiscoverySupported: reconciled.nextDiscoverySupported,
       refreshing: false,
@@ -580,7 +583,7 @@ export const fleetStore = {
   },
 
   async retrySessions(sessionIds: readonly string[], epoch: number): Promise<void> {
-    if (appManager.getEndpointEpoch() !== epoch) return;
+    if (appManager.getEndpointEpoch() !== epoch || activeRefresh !== null) return;
 
     const eligibleIds = collectEligibleSessionIds(state.roster);
     const eligibleSet = new Set(eligibleIds);
@@ -591,6 +594,7 @@ export const fleetStore = {
       if (!sid || !eligibleSet.has(sid) || seenTargets.has(sid)) continue;
       seenTargets.add(sid);
       targets.push(sid);
+      if (targets.length >= MAX_APPROVAL_SESSIONS) break;
     }
 
     if (targets.length === 0 || state.approvalDiscoverySupported === false) {
@@ -620,10 +624,11 @@ export const fleetStore = {
       now,
     });
 
+    const preserveRosterFailed = state.rosterFailed === true;
     const summary = summarizeCoverage(
       eligibleIds,
       reconciled.nextCoverage,
-      false,
+      preserveRosterFailed,
       reconciled.nextDiscoverySupported,
     );
     const remainingError =
@@ -631,7 +636,9 @@ export const fleetStore = {
       (summary.failedSessionIds.length > 0
         ? (reconciled.nextCoverage[summary.failedSessionIds[0]]?.error ??
           "Could not check the chats")
-        : null);
+        : preserveRosterFailed
+          ? state.error
+          : null);
 
     activeRefresh = null;
 
@@ -643,6 +650,7 @@ export const fleetStore = {
       totalEligibleCount: summary.totalEligibleCount,
       failedSessionIds: summary.failedSessionIds,
       partialCoverage: summary.partialCoverage,
+      rosterFailed: preserveRosterFailed,
       lastRefreshAt: now,
       approvalDiscoverySupported: reconciled.nextDiscoverySupported,
       refreshing: false,

@@ -5,6 +5,12 @@ Version numbers identify the Android app. Artifact identity and acceptance are i
 
 ## Unreleased
 
+## 0.5.1 (31) - 2 January 2027 preview
+
+- **Keyboard clears the message box:** Fixed `KeyboardAvoidingView` on Android edge-to-edge so `ChatScreen` and `SetupScreen` pass the top safe-area inset as `keyboardVerticalOffset` inside `AppLockCover`, keeping the composer pill above the keyboard.
+- **Clearer "Since you left" catch-up:** Stopped treating paginated history (>200 older chats) as a coverage warning, rewrote gap notices in plain English, kept the warning box visible when refreshing active chats fails, capped **Check missing chats** retries to 12 chats at a time while preserving roster errors, and switched unsupported-gateway rows from no-op **Retry** to **Open chat**.
+- **Dependency, Expo SDK 58, and Actions updates:** Updated GitHub Actions (`checkout` v7.0.1, `setup-node` v7.2.0, `setup-python` v7.1.0), dev tooling (`typescript` 7.1.2, `vitest` 5.1.2, `oxlint` 1.100.0, `prettier` 3.10.3, `@playwright/test` 1.66.1, `@types/node` 26.6.12), `markdown-it` 15.3.0 (removing `@types/markdown-it`), Expo SDK 58 packages with `react-native` 0.88.2 and `@types/react` 19.3.4, and scoped overrides for `ua-parser-js` 1.0.42 and `ws` 7.5.16 (0 open advisories).
+
 ## 0.5.0 (30) - 27 December 2026 local preview
 
 - **Voice conversation goes on (BL-138):** When the app missed the end of a reply, for example after a lost connection, **Resume** works again as soon as Hermes is done. Before, you had to leave the voice screen and start again.

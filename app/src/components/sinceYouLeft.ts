@@ -88,6 +88,7 @@ export interface BuildSinceYouLeftInput {
     | "totalEligibleCount"
     | "failedSessionIds"
     | "partialCoverage"
+    | "rosterFailed"
     | "lastRefreshAt"
     | "approvalDiscoverySupported"
     | "error"
@@ -429,6 +430,7 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
           ? `${lastSeen} · ${errText}`
           : lastSeen;
 
+    const discoveryUnsupported = input.fleet.approvalDiscoverySupported === false;
     addItem({
       key,
       origin,
@@ -439,8 +441,8 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
       summary,
       timestampMs: entry.lastCheckedAt,
       timeLabel: entry.lastCheckedAt !== null ? formatTime(entry.lastCheckedAt) : null,
-      actionLabel: "Retry",
-      actionKind: "retry_session",
+      actionLabel: discoveryUnsupported ? "Open chat" : "Retry",
+      actionKind: discoveryUnsupported ? "open_chat" : "retry_session",
     });
   }
 
@@ -489,8 +491,12 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
     );
   } else if (input.fleet.failedSessionIds.length > 0) {
     const n = input.fleet.failedSessionIds.length;
+    const firstSessionError = input.fleet.failedSessionIds
+      .map((sid) => input.fleet.sessionCoverage[sid]?.error)
+      .find((err) => typeof err === "string" && err.trim().length > 0);
+    const detail = firstSessionError ?? (input.fleet.rosterFailed ? null : input.fleet.error);
     coverageGaps.push(
-      `Couldn't check ${n} ${n === 1 ? "chat" : "chats"}${input.fleet.error ? ` (${sanitizeSingleLine(input.fleet.error, 70)})` : ""}.`,
+      `Couldn't check ${n} ${n === 1 ? "chat" : "chats"}${detail ? ` (${sanitizeSingleLine(detail, 70)})` : ""}.`,
     );
   }
   if (uncheckedCount > 0 && input.fleet.approvalDiscoverySupported !== false) {
@@ -507,6 +513,14 @@ export function buildSinceYouLeft(input: BuildSinceYouLeftInput): SinceYouLeftMo
   );
   if (hasTranscriptGap) {
     coverageGaps.push("Some messages missed live sync — open the chat to reload them.");
+  }
+  if (
+    input.fleet.rosterFailed === true ||
+    (input.fleet.partialCoverage && coverageGaps.length === 0)
+  ) {
+    coverageGaps.push(
+      `Couldn't refresh the full list of active chats${input.fleet.error ? ` (${sanitizeSingleLine(input.fleet.error, 70)})` : ""}.`,
+    );
   }
 
   const hasGap =
