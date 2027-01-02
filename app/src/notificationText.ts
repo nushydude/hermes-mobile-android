@@ -1,7 +1,7 @@
-import MarkdownIt from "markdown-it";
+import MarkdownIt, { type MarkdownIt as MarkdownItInstance } from "markdown-it";
 
-let markdown: MarkdownIt | null = null;
-function getMarkdown(): MarkdownIt {
+let markdown: MarkdownItInstance | null = null;
+function getMarkdown(): MarkdownItInstance {
   if (!markdown) markdown = new MarkdownIt({ html: true });
   return markdown;
 }
