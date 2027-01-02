@@ -172,7 +172,7 @@ export function BriefingSheet({
       return "Hermes is actively working";
     }
     if (sinceYouLeft.hasGap) {
-      return "Coverage incomplete across your fleet";
+      return "Couldn't check every chat";
     }
     return "All quiet across your fleet";
   }, [attentionCount, processCount, runningCount, sinceYouLeft.hasGap, subagentCount]);
@@ -311,11 +311,11 @@ export function BriefingSheet({
 
           <Text style={ui.muted}>{summaryLine}</Text>
 
-          {sinceYouLeft.hasGap ? (
+          {sinceYouLeft.hasGap && (sinceYouLeft.coverageGaps.length > 0 || !!onRetryAllFailed) ? (
             <View style={styles.gapBox}>
               <View style={styles.gapHeaderRow}>
                 <Ionicons name="warning-outline" size={16} color={colors.warning} />
-                <Text style={styles.gapTitle}>Partial coverage or replay gap</Text>
+                <Text style={styles.gapTitle}>Some updates may be missing</Text>
               </View>
               {sinceYouLeft.coverageGaps.map((gap, idx) => (
                 <Text key={idx} style={styles.gapLine}>
@@ -346,7 +346,7 @@ export function BriefingSheet({
               <Text style={ui.muted}>
                 {sinceYouLeft.canShowAllClear
                   ? "Nothing new since your last review."
-                  : "No local changes recorded, and fleet coverage is incomplete."}
+                  : "Nothing new recorded here, though some chats couldn't be checked."}
               </Text>
             </View>
           ) : (

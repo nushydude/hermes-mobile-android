@@ -1,13 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  Alert,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { Alert, KeyboardAvoidingView, ScrollView, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { safeAreaKeyboardOffset } from "../components/keyboardOffset";
 import { connectGateway, eraseGateway } from "../gatewayErasure";
 import { appManager, useAppStore } from "../state";
 import type { UnsentWork } from "../state/unsentWork";
@@ -26,6 +20,7 @@ type Leaving = {
 };
 
 export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCancel?: () => void }) {
+  const insets = useSafeAreaInsets();
   const busyRef = useRef(false);
   const [scanning, setScanning] = useState(false);
   const [baseUrl, setBaseUrl] = useState("");
@@ -113,7 +108,8 @@ export function SetupScreen({ onDone, onCancel }: { onDone?: () => void; onCance
   return (
     <KeyboardAvoidingView
       style={{ flex: 1, backgroundColor: colors.bg }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior="padding"
+      keyboardVerticalOffset={safeAreaKeyboardOffset(insets.top)}
     >
       <ScrollView
         contentContainerStyle={{

@@ -47,6 +47,8 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { safeAreaKeyboardOffset } from "../components/keyboardOffset";
 import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
@@ -717,6 +719,7 @@ function shownChat(state: StoreState): ShownChat | undefined {
   return { ...shown, streaming: !!liveText };
 }
 export function ChatScreen({ onSetup }: { onSetup: () => void }) {
+  const insets = useSafeAreaInsets();
   useRenderCounter("chat_screen");
   useBack(true, appManager.goHome);
 
@@ -1804,7 +1807,11 @@ export function ChatScreen({ onSetup }: { onSetup: () => void }) {
     .join(" · ");
   const copyDraft = () => void Clipboard.setStringAsync(appManager.getState().drafts[id] ?? "");
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior="padding">
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: colors.bg }}
+      behavior="padding"
+      keyboardVerticalOffset={safeAreaKeyboardOffset(insets.top)}
+    >
       <View
         style={{
           paddingHorizontal: 12,

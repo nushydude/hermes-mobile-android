@@ -425,6 +425,13 @@ function HomeContent({
       configuredOrigin,
     ],
   );
+  const missingCoverageIds = useMemo(
+    () =>
+      Object.entries(fleet.sessionCoverage)
+        .filter(([, entry]) => entry.status === "error" || entry.status === "unchecked")
+        .map(([sid]) => sid),
+    [fleet.sessionCoverage],
+  );
   const sinceYouLeftModel = useMemo(
     () =>
       buildSinceYouLeft({
@@ -1598,9 +1605,9 @@ function HomeContent({
           void fleetStore.retrySessions([sid], endpointEpoch);
         }}
         onRetryAllFailed={
-          fleet.failedSessionIds.length > 0
+          fleet.approvalDiscoverySupported !== false && missingCoverageIds.length > 0
             ? () => {
-                void fleetStore.retrySessions(fleet.failedSessionIds, endpointEpoch);
+                void fleetStore.retrySessions(missingCoverageIds, endpointEpoch);
               }
             : undefined
         }
