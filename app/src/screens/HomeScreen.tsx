@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import { appManager, useAppStore, type AppState, type SessionRow } from "../state";
 import { useRenderCounter } from "../state/conversationDiagnostics";
+import { mobileTelemetry } from "../state/mobileTelemetry";
 import { fleetStore, useFleetStore } from "../state/fleetStore";
 import { opsStore, useOpsStore } from "../state/opsStore";
 import { projectsStore, useProjectsStore } from "../state/projectsStore";
@@ -858,7 +859,11 @@ function HomeContent({
             <Ionicons name="sparkles" size={23} color={colors.ink} />
           </View>
           <View style={{ flex: 1 }}>
-            <Text accessibilityRole="header" style={[ui.heading, { fontSize: 31 }]}>
+            <Text
+              accessibilityRole="header"
+              style={[ui.heading, { fontSize: 31 }]}
+              onLongPress={() => mobileTelemetry.requestFrictionSheet("home")}
+            >
               Hermes
             </Text>
             {(workingCount > 0 || attentionCount > 0) && (

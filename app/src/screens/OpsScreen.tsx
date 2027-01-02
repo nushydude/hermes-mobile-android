@@ -25,6 +25,7 @@ import { Sheet } from "../components/Sheet";
 import { Button, Card } from "../components/UI";
 import { useBack } from "../components/useBack";
 import { appManager, useAppStore } from "../state";
+import { mobileTelemetry } from "../state/mobileTelemetry";
 import {
   opsStore,
   useOpsStore,
@@ -167,7 +168,11 @@ export function OpsScreen({
           >
             <Ionicons name="chevron-back" size={23} color={colors.lavender} />
           </Pressable>
-          <Text accessibilityRole="header" style={styles.title}>
+          <Text
+            accessibilityRole="header"
+            style={styles.title}
+            onLongPress={() => mobileTelemetry.requestFrictionSheet("ops")}
+          >
             Ops
           </Text>
           <Pressable

@@ -1,6 +1,7 @@
 import { Component, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { appManager } from "../state";
+import { mobileTelemetry } from "../state/mobileTelemetry";
 import { Button, ui } from "./UI";
 import { useBack } from "./useBack";
 
@@ -22,6 +23,7 @@ type Props = {
 export class ErrorBoundary extends Component<Props, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() {
+    mobileTelemetry.trackError("render_boundary");
     return { failed: true };
   }
   componentDidUpdate(previous: Props) {

@@ -1,9 +1,11 @@
 import type {
+  MobileTelemetryStatus,
   PlaceVisitsNativeModule,
   PlaceVisitsStatus,
   AutomaticReadingsStatus,
 } from "./placeVisitsNative";
 export type {
+  MobileTelemetryStatus,
   StoppedRecording,
   PlaceKind,
   PlaceVisitSetting,
@@ -63,6 +65,14 @@ if (recovery === "pairing") {
 const unavailable = async () => {
   throw new Error("Unavailable in the browser preview");
 };
+let mobileTelemetry: MobileTelemetryStatus = {
+  enabled: false,
+  paired: true,
+  reason: null,
+  pendingEvents: 0,
+  pendingFriction: 0,
+  lastUploadAt: null,
+};
 export const placeVisitsNative: PlaceVisitsNativeModule = {
   status: async () => ({ ...status }),
   automaticStatus: async () => ({ ...automatic }),
@@ -111,5 +121,33 @@ export const placeVisitsNative: PlaceVisitsNativeModule = {
   },
   retryAutomaticUpload: async () => {
     automatic = { ...automatic, reason: null, pendingCount: 0 };
+  },
+  mobileTelemetryStatus: async () => ({ ...mobileTelemetry }),
+  setMobileTelemetryEnabled: async (enabled) => {
+    mobileTelemetry = { ...mobileTelemetry, enabled, reason: null };
+  },
+  enqueueMobileTelemetry: async (eventsJson) => {
+    if (!mobileTelemetry.enabled) return 0;
+    const parsed = JSON.parse(eventsJson) as unknown[];
+    const count = Array.isArray(parsed) ? parsed.length : 0;
+    mobileTelemetry = { ...mobileTelemetry, pendingEvents: mobileTelemetry.pendingEvents + count };
+    return count;
+  },
+  enqueueMobileFriction: async () => {
+    if (!mobileTelemetry.enabled) return false;
+    mobileTelemetry = { ...mobileTelemetry, pendingFriction: mobileTelemetry.pendingFriction + 1 };
+    return true;
+  },
+  retryMobileTelemetryUpload: async () => {
+    mobileTelemetry = {
+      ...mobileTelemetry,
+      pendingEvents: 0,
+      pendingFriction: 0,
+      lastUploadAt: Date.now(),
+      reason: null,
+    };
+  },
+  clearMobileTelemetry: async () => {
+    mobileTelemetry = { ...mobileTelemetry, pendingEvents: 0, pendingFriction: 0, reason: null };
   },
 };

@@ -1,3 +1,12 @@
+import { mobileTelemetry, type MobileTimingStage } from "./mobileTelemetry";
+
+const STAGE_TO_MOBILE: Partial<Record<DiagnosticSampleName, MobileTimingStage>> = {
+  persist_ms: "persist_ms",
+  session_open_ms: "session_open_ms",
+  connect_ready_ms: "connect_ready_ms",
+  cache_restore_ms: "cache_restore_ms",
+};
+
 /** Opt-in, in-memory, content-free timing collection. Never accepts external identifiers or text. */
 export type DiagnosticStage =
   | "capture_end"
@@ -133,6 +142,8 @@ export class ConversationDiagnostics {
     this.samples.push(sample);
     if (this.samples.length > this.capacity)
       this.samples.splice(0, this.samples.length - this.capacity);
+    const mobileStage = STAGE_TO_MOBILE[name];
+    if (mobileStage) mobileTelemetry.trackTiming(mobileStage, sample.ms);
   }
   /** Count one render of a named component or render path. */
   countRender(name: RenderCounterName) {

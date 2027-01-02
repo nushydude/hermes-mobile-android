@@ -16,6 +16,9 @@ import { SecureRequestModal } from "./src/components/SecureRequestModal";
 import { AppLockCover, watchAppLock } from "./src/components/AppLockCover";
 import { IncomingShareSheet } from "./src/sharing/IncomingShareSheet";
 import { watchLauncherChats } from "./src/sharing/launcherChats";
+import { FrictionReportSheet } from "./src/components/FrictionReportSheet";
+import { mobileTelemetry, type MobileScreenId } from "./src/state/mobileTelemetry";
+import { watchMobileTelemetry } from "./src/state/mobileTelemetryWatch";
 export default function App() {
   return (
     <SafeAreaProvider>
@@ -40,6 +43,7 @@ function Screens() {
   }));
   const [setup, setSetup] = useState(false);
   const [initFailed, setInitFailed] = useState(false);
+  const [frictionScreen, setFrictionScreen] = useState<MobileScreenId | null>(null);
   useEffect(() => {
     startConnectionGrace();
   }, []);
@@ -47,6 +51,14 @@ function Screens() {
   useEffect(() => watchTemporaryFiles(), []);
   useEffect(() => watchAppLock(), []);
   useEffect(() => watchLauncherChats(), []);
+  useEffect(() => watchMobileTelemetry(), []);
+  useEffect(() => mobileTelemetry.onFrictionRequested((screen) => setFrictionScreen(screen)), []);
+  useEffect(() => {
+    if (!state.started) return;
+    if (!state.credentialsConfigured || setup) mobileTelemetry.trackScreen("setup");
+    else if (state.activeSessionId) mobileTelemetry.trackScreen("chat");
+    else mobileTelemetry.trackScreen("home");
+  }, [state.started, state.credentialsConfigured, setup, state.activeSessionId]);
   const initialize = () => {
     setInitFailed(false);
     void appManager.initialize().catch(() => setInitFailed(true));
@@ -110,6 +122,11 @@ function Screens() {
           enabled={state.started && state.credentialsConfigured && !setup && !state.secureRequested}
         />
       </ErrorBoundary>
+      <FrictionReportSheet
+        visible={frictionScreen !== null}
+        screenId={frictionScreen ?? "home"}
+        onClose={() => setFrictionScreen(null)}
+      />
     </>
   );
 }
